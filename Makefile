@@ -6,8 +6,8 @@ mac_zip_path := ./dist/Buzz-${version}-mac.zip
 mac_dmg_path := ./dist/Buzz-${version}-mac.dmg
 
 bundle_windows: dist/Buzz
-	# Sanity-check: both halves of OpenSSL must ship together, otherwise users with
-	# a system OpenSSL on PATH hit "CRYPTO_calloc not found" from a mismatched pair.
+# Sanity-check: both halves of OpenSSL must ship together, otherwise users with
+# a system OpenSSL on PATH hit "CRYPTO_calloc not found" from a mismatched pair.
 	powershell -NoProfile -Command "if (-not (Get-ChildItem -Path 'dist\Buzz' -Recurse -Filter 'libssl-3-x64.dll' -ErrorAction SilentlyContinue)) { Write-Error 'Missing libssl-3-x64.dll in dist\Buzz'; exit 1 }; if (-not (Get-ChildItem -Path 'dist\Buzz' -Recurse -Filter 'libcrypto-3-x64.dll' -ErrorAction SilentlyContinue)) { Write-Error 'Missing libcrypto-3-x64.dll in dist\Buzz'; exit 1 }"
 	iscc installer.iss
 
@@ -62,12 +62,12 @@ version:
 
 buzz/whisper_cpp: translation_mo
 ifeq ($(OS), Windows_NT)
-	# Build Whisper with Vulkan support.
-	# The _DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR is needed to prevent mutex lock issues on Windows
-	# https://github.com/actions/runner-images/issues/10004#issuecomment-2156109231
-	# -DCMAKE_[C|CXX]_COMPILER_WORKS=TRUE is used to prevent issue in building test program that fails on CI
-	# GGML_NATIVE=OFF ensures we don't use -march=native (which would target the build machine's CPU)
-	cmake -S whisper.cpp -B whisper.cpp/build/ -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DCMAKE_INSTALL_RPATH='$$ORIGIN' -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON -DCMAKE_C_FLAGS="-D_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR"  -DCMAKE_CXX_FLAGS="-D_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR" -DCMAKE_C_COMPILER_WORKS=TRUE -DCMAKE_CXX_COMPILER_WORKS=TRUE -DGGML_VULKAN=1 -DGGML_NATIVE=OFF
+# Build Whisper with Vulkan support.
+# The _DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR is needed to prevent mutex lock issues on Windows
+# https://github.com/actions/runner-images/issues/10004#issuecomment-2156109231
+# -DCMAKE_[C|CXX]_COMPILER_WORKS=TRUE is used to prevent issue in building test program that fails on CI
+# GGML_NATIVE=OFF ensures we don't use -march=native (which would target the build machine's CPU)
+	cmake -S whisper.cpp -B whisper.cpp/build/ -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DCMAKE_INSTALL_RPATH='$$ORIGIN' -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON -DCMAKE_C_FLAGS="-D_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR"  -DCMAKE_CXX_FLAGS="-D_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR" -DCMAKE_C_COMPILER_WORKS=TRUE -DCMAKE_CXX_COMPILER_WORKS=TRUE -DGGML_VULKAN=1 -DGGML_NATIVE=OFF -DVulkan_GLSLC_EXECUTABLE="$(VULKAN_SDK)/Bin/glslc.exe" -DVulkan_INCLUDE_DIR="$(VULKAN_SDK)/Include" -DVulkan_LIBRARY="$(VULKAN_SDK)/Lib/vulkan-1.lib" -DSPIRV-Headers_DIR="$(VULKAN_SDK)/Lib/cmake/SPIRV-Headers"
 	cmake --build whisper.cpp/build -j --config Release --verbose
 
 	-mkdir buzz/whisper_cpp
@@ -78,17 +78,17 @@ ifeq ($(OS), Windows_NT)
 endif
 
 ifeq ($(shell uname -s), Linux)
-	# Build Whisper with Vulkan support
-	# GGML_NATIVE=OFF ensures we don't use -march=native (which would target the build machine's CPU)
-	# This enables portable SSE4.2/AVX/AVX2 optimizations that work on most x86_64 CPUs
+# Build Whisper with Vulkan support
+# GGML_NATIVE=OFF ensures we don't use -march=native (which would target the build machine's CPU)
+# This enables portable SSE4.2/AVX/AVX2 optimizations that work on most x86_64 CPUs
 	rm -rf whisper.cpp/build || true
 	-mkdir -p buzz/whisper_cpp
 	cmake -S whisper.cpp -B whisper.cpp/build/ -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DCMAKE_INSTALL_RPATH='$$ORIGIN' -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON -DGGML_VULKAN=1 -DGGML_NATIVE=OFF
-	# Cap parallel jobs at the CPU count. A bare -j lets make start every Vulkan
-	# shader target at once, and each one runs several glslc processes. That can
-	# run a CI runner out of memory. When that happens, the shader generator skips
-	# the shaders it could not fork for and still exits successfully, so the build
-	# only fails later, at link time, with undefined matmul_*_cm1 symbols.
+# Cap parallel jobs at the CPU count. A bare -j lets make start every Vulkan
+# shader target at once, and each one runs several glslc processes. That can
+# run a CI runner out of memory. When that happens, the shader generator skips
+# the shaders it could not fork for and still exits successfully, so the build
+# only fails later, at link time, with undefined matmul_*_cm1 symbols.
 	cmake --build whisper.cpp/build -j $(shell nproc) --config Release --verbose
 	cp whisper.cpp/build/bin/whisper-cli buzz/whisper_cpp/ || true
 	cp whisper.cpp/build/bin/whisper-server buzz/whisper_cpp/ || true

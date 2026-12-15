@@ -1,5 +1,7 @@
+import datetime
 import logging
 import os
+import re
 import sys
 import subprocess
 import shutil
@@ -126,7 +128,20 @@ class FileTranscriber(QObject):
             )
 
             write_output(
-                path=default_path, segments=segments, output_format=output_format
+                path=default_path,
+                segments=segments,
+                output_format=output_format,
+                source_file=self.transcription_task.file_path,
+                source_datetime=(
+                    self.transcription_task.file_transcription_options.source_datetime
+                ),
+                gmail_message_id=(
+                    self.transcription_task.file_transcription_options.gmail_message_id
+                ),
+                include_details=(
+                    output_format == OutputFormat.TXT
+                    and self.transcription_task.file_transcription_options.include_txt_details
+                ),
             )
 
     def _identify_speakers(self, segments: List[Segment]) -> List[Segment]:
@@ -316,7 +331,11 @@ def write_output(
     path: str,
     segments: List[Segment],
     output_format: OutputFormat,
-    segment_key: str = 'text'
+    segment_key: str = 'text',
+    source_file: str | None = None,
+    source_datetime: datetime.datetime | None = None,
+    gmail_message_id: str | None = None,
+    include_details: bool = False,
 ):
     logging.debug(
         "Writing transcription output, path = %s, output format = %s, number of segments = %s",
@@ -332,6 +351,17 @@ def write_output(
             return f"{speaker}: {content}" if speaker else content
 
         if output_format == OutputFormat.TXT:
+            if include_details:
+                file.write(
+                    _format_txt_details(
+                        source_file,
+                        source_datetime,
+                        gmail_message_id,
+                        segments,
+                    )
+                )
+                file.write("\n\nTranscript:\n")
+
             combined_text = ""
             previous_end_time = None
 
@@ -362,6 +392,61 @@ def write_output(
                 file.write(f"{segment_content(segment)}\n\n")
 
     logging.debug("Written transcription output")
+
+
+def _format_txt_details(
+    source_file: str | None,
+    source_datetime: datetime.datetime | None,
+    gmail_message_id: str | None,
+    segments: List[Segment],
+) -> str:
+    transcript = " ".join(segment.text.strip() for segment in segments)
+    lines = []
+
+    if source_file:
+        lines.append(f"Source file: {source_file}")
+        try:
+            stat = os.stat(source_file)
+            created = getattr(stat, "st_birthtime", stat.st_ctime)
+            lines.append(f"Source created: {_format_timestamp(created)}")
+            lines.append(f"Source modified: {_format_timestamp(stat.st_mtime)}")
+        except OSError:
+            lines.append("Source metadata: unavailable")
+
+    if source_datetime:
+        lines.append(f"Email date: {source_datetime.isoformat(' ')}")
+    if gmail_message_id:
+        lines.append(f"Gmail message ID: {gmail_message_id}")
+
+    lines.append(f"Extracted date: {_find_first(transcript, _DATE_PATTERNS)}")
+    lines.append(f"Extracted time: {_find_first(transcript, _TIME_PATTERNS)}")
+    lines.append(f"Extracted phone: {_find_first(transcript, _PHONE_PATTERNS)}")
+    return "\n".join(lines)
+
+
+def _format_timestamp(timestamp: float) -> str:
+    return datetime.datetime.fromtimestamp(timestamp).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _find_first(text: str, patterns: List[str]) -> str:
+    for pattern in patterns:
+        match = re.search(pattern, text, flags=re.IGNORECASE)
+        if match:
+            return match.group(0).strip()
+    return "not detected"
+
+
+_DATE_PATTERNS = [
+    r"\b(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2}[-/]\d{2,4})\b",
+    r"\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+\d{1,2}(?:st|nd|rd|th)?(?:,\s*|\s+)\d{4}\b",
+]
+_TIME_PATTERNS = [
+    r"\b(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?:\s*[AP]M)?\b",
+    r"\b(?:[01]?\d|2[0-3])\s*[AP]M\b",
+]
+_PHONE_PATTERNS = [
+    r"(?<!\d)(?:\+\d{1,3}[\s,.:-]+)?(?:\(\d{2,4}\)|\d{2,4})[\s,.:-]+\d{3,4}[\s,.:-]+\d{4}\b",
+]
 
 
 def to_timestamp(ms: float, ms_separator=".") -> str:

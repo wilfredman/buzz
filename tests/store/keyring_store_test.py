@@ -1,5 +1,4 @@
 import importlib.util
-import json
 import os
 import sys
 import tempfile
@@ -22,6 +21,9 @@ from buzz.store.keyring_store import (
     get_password,
     set_password,
     delete_password,
+    get_secret,
+    set_secret,
+    delete_secret,
 )
 from buzz.settings.settings import APP_NAME
 
@@ -498,6 +500,34 @@ class TestDeletePassword:
 
         # Should not raise
         delete_password(Key.OPENAI_API_KEY)
+
+
+class TestChunkedSecrets:
+    @patch("buzz.store.keyring_store._is_linux", return_value=False)
+    @patch("buzz.store.keyring_store.keyring")
+    def test_large_secret_roundtrip(self, mock_keyring, mock_is_linux):
+        values = {}
+
+        def get_password(service, username):
+            return values.get((service, username))
+
+        def set_password(service, username, password):
+            values[(service, username)] = password
+
+        mock_keyring.get_password.side_effect = get_password
+        mock_keyring.set_password.side_effect = set_password
+        mock_keyring.delete_password.side_effect = (
+            lambda service, username: values.pop((service, username), None)
+        )
+        mock_keyring.errors.PasswordDeleteError = KeyError
+
+        secret = "x" * 4000
+        set_secret("large.secret", secret)
+
+        assert get_secret("large.secret") == secret
+
+        delete_secret("large.secret")
+        assert get_secret("large.secret") == ""
 
 
 class TestIntegration:

@@ -1,10 +1,14 @@
+from __future__ import annotations
+
 import enum
+import datetime
 import sys
 import typing
 import urllib.parse
 
-from PyQt6.QtCore import QCommandLineParser, QCommandLineOption
+from PyQt6.QtCore import QCommandLineParser, QCommandLineOption, QCoreApplication
 
+from buzz.gmail import GmailError
 from buzz.model_loader import (
     ModelType,
     WhisperModelSize,
@@ -20,9 +24,6 @@ from buzz.transcriber.transcriber import (
     LANGUAGES,
     OutputFormat,
 )
-from buzz.widgets.application import Application
-
-
 class CommandLineError(Exception):
     def __init__(self, message: str):
         super().__init__(message)
@@ -44,11 +45,14 @@ class CommandLineDiarizer(enum.Enum):
 DEFAULT_DIARIZER = CommandLineDiarizer.MSDD.value
 
 
-def parse_command_line(app: Application):
+def parse_command_line(app: QCoreApplication):
     parser = QCommandLineParser()
     try:
         parse(app, parser)
-    except CommandLineError as exc:
+    except (CommandLineError, GmailError) as exc:
+        cleanup = getattr(app, "cleanup", None)
+        if cleanup:
+            cleanup()
         print(f"Error: {str(exc)}\n", file=sys.stderr)
         print(parser.helpText())
         sys.exit(1)
@@ -127,8 +131,11 @@ def _add_command_options(parser: QCommandLineParser):
     srt_option = QCommandLineOption(["srt"], "Output result in an SRT file.")
     vtt_option = QCommandLineOption(["vtt"], "Output result in a VTT file.")
     txt_option = QCommandLineOption("txt", "Output result in a TXT file.")
+    txt_details_option = QCommandLineOption(
+        "txt-details",
+        "Output TXT with source metadata and detected date, time, and phone.",
+    )
     hide_gui_option = QCommandLineOption("hide-gui", "Hide the main application window.")
-
     parser.addOptions(
         [
             task_option,
@@ -148,6 +155,7 @@ def _add_command_options(parser: QCommandLineParser):
             srt_option,
             vtt_option,
             txt_option,
+            txt_details_option,
             hide_gui_option,
         ]
     )
@@ -170,6 +178,7 @@ def _add_command_options(parser: QCommandLineParser):
         "srt": srt_option,
         "vtt": vtt_option,
         "txt": txt_option,
+        "txt_details": txt_details_option,
         "hide_gui": hide_gui_option,
     }
 
@@ -198,22 +207,29 @@ def _resolve_model(
 
 
 def _add_transcription_tasks(
-    app: Application,
+    app: QCoreApplication,
     file_paths: typing.List[str],
     model_path: str,
     transcription_options: TranscriptionOptions,
     output_formats: typing.Set[OutputFormat],
     output_directory: str = "",
+    include_txt_details: bool = False,
+    source_datetimes: typing.Optional[typing.List[datetime.datetime]] = None,
+    display_names: typing.Optional[typing.List[str]] = None,
     identify_speakers: bool = False,
     speaker_count: typing.Optional[int] = None,
     speaker_diarizer: str = DEFAULT_DIARIZER,
 ):
-    for file_path in file_paths:
+    for index, file_path in enumerate(file_paths):
         path_is_url = is_url(file_path)
         file_transcription_options = FileTranscriptionOptions(
             file_paths=[file_path] if not path_is_url else None,
             url=file_path if path_is_url else None,
             output_formats=output_formats,
+            include_txt_details=include_txt_details,
+            source_datetime=(
+                source_datetimes[index] if source_datetimes else None
+            ),
         )
         transcription_task = FileTranscriptionTask(
             file_path=file_path if not path_is_url else None,
@@ -225,6 +241,7 @@ def _add_transcription_tasks(
             transcription_options=transcription_options,
             file_transcription_options=file_transcription_options,
             output_directory=output_directory if output_directory != "" else None,
+            display_name=display_names[index] if display_names else None,
             identify_speakers=identify_speakers,
             speaker_count=speaker_count,
             speaker_diarizer=speaker_diarizer,
@@ -240,10 +257,12 @@ def _process_add_output_formats(parser, opts) -> typing.Set[OutputFormat]:
         output_formats.add(OutputFormat.VTT)
     if parser.isSet(opts["txt"]):
         output_formats.add(OutputFormat.TXT)
+    if parser.isSet(opts["txt_details"]):
+        output_formats.add(OutputFormat.TXT)
     return output_formats
 
 
-def _handle_add_command(app: Application, parser: QCommandLineParser):
+def _handle_add_command(app, parser: QCommandLineParser):
     parser.clearPositionalArguments()
     parser.addPositionalArgument("files", "Input file paths", "[file file file...]")
 
@@ -274,6 +293,7 @@ def _handle_add_command(app: Application, parser: QCommandLineParser):
         raise CommandLineError("Invalid language option")
 
     output_formats = _process_add_output_formats(parser, opts)
+    include_txt_details = parser.isSet(opts["txt_details"])
 
     openai_access_token = parser.value(opts["openai_token"])
     if model.model_type == ModelType.OPEN_AI_WHISPER_API and openai_access_token == "":
@@ -314,6 +334,7 @@ def _handle_add_command(app: Application, parser: QCommandLineParser):
         transcription_options,
         output_formats,
         parser.value(opts["output_directory"]),
+        include_txt_details=include_txt_details,
         identify_speakers=identify_speakers,
         speaker_count=speaker_count,
         speaker_diarizer=diarizer,
@@ -323,8 +344,139 @@ def _handle_add_command(app: Application, parser: QCommandLineParser):
         app.hide_main_window = True
 
 
-def parse(app: Application, parser: QCommandLineParser):
-    parser.addPositionalArgument("<command>", "One of the following commands:\n- add")
+def _handle_gmail_command(app, parser: QCommandLineParser):
+    from buzz.gmail import (
+        create_gmail_service,
+        create_gmail_temp_directory,
+        download_gmail_attachments,
+    )
+
+    parser.clearPositionalArguments()
+    parser.addPositionalArgument("files", "Input file paths", "[file file file...]")
+
+    opts = _add_command_options(parser)
+    query_option = QCommandLineOption(
+        "query", "Gmail search query.", "query", "subject:voicemail"
+    )
+    credentials_option = QCommandLineOption(
+        "credentials", "OAuth credentials JSON file.", "file", "credentials.json"
+    )
+    token_option = QCommandLineOption(
+        "token", "OAuth token JSON file.", "file", "token.json"
+    )
+    max_results_option = QCommandLineOption(
+        "max-results", "Maximum Gmail messages to search.", "count", "10"
+    )
+    parser.addOptions(
+        [query_option, credentials_option, token_option, max_results_option]
+    )
+    parser.addHelpOption()
+    parser.addVersionOption()
+    parser.process(app)
+
+    task = parse_enum_option(opts["task"], parser, Task)
+    model_type = parse_enum_option(opts["model_type"], parser, CommandLineModelType)
+    model_size = parse_enum_option(opts["model_size"], parser, WhisperModelSize)
+    model_path, model = _resolve_model(
+        model_type,
+        model_size,
+        parser.value(opts["hugging_face_model_id"]),
+        parser.value(opts["custom_model_id"]),
+    )
+
+    language = parser.value(opts["language"])
+    if language == "":
+        language = None
+    elif LANGUAGES.get(language) is None:
+        raise CommandLineError("Invalid language option")
+
+    output_formats = _process_add_output_formats(parser, opts)
+    include_txt_details = parser.isSet(opts["txt_details"])
+
+    openai_access_token = parser.value(opts["openai_token"])
+    if model.model_type == ModelType.OPEN_AI_WHISPER_API and openai_access_token == "":
+        openai_access_token = get_password(key=Key.OPENAI_API_KEY)
+        if openai_access_token == "":
+            raise CommandLineError("No OpenAI access token found")
+
+    transcription_options = TranscriptionOptions(
+        model=model,
+        task=task,
+        language=language,
+        initial_prompt=parser.value(opts["initial_prompt"]),
+        word_level_timings=parser.isSet(opts["word_timestamps"]),
+        extract_speech=parser.isSet(opts["extract_speech"]),
+        openai_access_token=openai_access_token,
+    )
+
+    identify_speakers = (
+        parser.isSet(opts["identify_speakers"])
+        or parser.isSet(opts["speaker_count"])
+        or parser.isSet(opts["speaker_diarizer"])
+    )
+    speaker_count_str = parser.value(opts["speaker_count"])
+    speaker_count = None
+    if speaker_count_str:
+        try:
+            speaker_count = int(speaker_count_str)
+        except ValueError:
+            raise CommandLineError("--speaker-count must be an integer")
+
+    diarizer = parse_enum_option(
+        opts["speaker_diarizer"], parser, CommandLineDiarizer
+    ).value
+
+    try:
+        max_results = int(parser.value(max_results_option))
+    except ValueError:
+        raise CommandLineError("--max-results must be an integer")
+    if max_results < 1:
+        raise CommandLineError("--max-results must be greater than zero")
+
+    temp_directory = create_gmail_temp_directory()
+    register_cleanup = getattr(app, "register_cleanup", None)
+    if register_cleanup:
+        register_cleanup(temp_directory.cleanup)
+
+    service = create_gmail_service(
+        parser.value(credentials_option), parser.value(token_option)
+    )
+    attachments = download_gmail_attachments(
+        service=service,
+        query=parser.value(query_option),
+        output_directory=temp_directory.name,
+        max_results=max_results,
+    )
+    if not attachments:
+        raise CommandLineError(
+            "No supported voicemail attachments found for the Gmail query"
+        )
+
+    _add_transcription_tasks(
+        app,
+        [attachment.path for attachment in attachments],
+        model_path,
+        transcription_options,
+        output_formats,
+        parser.value(opts["output_directory"]),
+        include_txt_details=include_txt_details,
+        source_datetimes=[
+            attachment.email_datetime for attachment in attachments
+        ],
+        display_names=[attachment.filename for attachment in attachments],
+        identify_speakers=identify_speakers,
+        speaker_count=speaker_count,
+        speaker_diarizer=diarizer,
+    )
+
+
+def parse(app, parser: QCommandLineParser):
+    parser.addOption(
+        QCommandLineOption("headless", "Run transcription without a GUI.")
+    )
+    parser.addPositionalArgument(
+        "<command>", "One of the following commands:\n- add\n- gmail"
+    )
     parser.parse(app.arguments())
 
     args = parser.positionalArguments()
@@ -337,6 +489,8 @@ def parse(app: Application, parser: QCommandLineParser):
     command = args[0]
     if command == "add":
         _handle_add_command(app, parser)
+    elif command == "gmail":
+        _handle_gmail_command(app, parser)
 
 T = typing.TypeVar("T", bound=enum.Enum)
 

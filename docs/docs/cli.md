@@ -77,7 +77,10 @@ Options:
   --srt                          Output result in an SRT file.
   --vtt                          Output result in a VTT file.
   --txt                          Output result in a TXT file.
+  --txt-details                       Output TXT with source metadata and
+                                      detected date, time, and phone.
   --hide-gui                     Hide the main application window.
+  --headless                     Run transcription without a GUI.
   -h, --help                     Displays help on commandline options.
   --help-all                     Displays help including Qt specific options.
   -v, --version                  Displays version information.
@@ -117,4 +120,127 @@ buzz add --txt --speaker-diarizer sortformer podcast.mp3
 
 # Transcribe a YouTube video without opening the app window
 buzz add --txt --hide-gui https://www.youtube.com/watch?v=dQw4w9WgXcQ
+
+# Run a transcription with no GUI or Qt application window
+buzz add --txt --headless interview.mp3
+
+# Export TXT with source metadata and detected date, time, and phone
+buzz add --txt-details --headless interview.mp3
 ```
+
+### `gmail`
+
+Read Gmail messages matching a Gmail search query, download supported audio/video
+attachments, and transcribe them headlessly.
+
+```shell
+uv run --no-sync python -m buzz gmail --query "subject:voicemail" --txt-details
+```
+
+The first run opens a browser for Google OAuth authorization. `credentials.json`
+must be a Gmail OAuth desktop client downloaded from Google Cloud. On the first
+run, the credentials and authorized token are migrated to Windows Credential
+Manager through the Python `keyring` package. The plaintext JSON files are then
+deleted.
+
+Options:
+
+- `--query <query>` — Gmail search query. Default: `subject:voicemail`.
+- `--credentials <file>` — OAuth credentials JSON used for one-time migration.
+- `--token <file>` — Authorized token JSON used for one-time migration.
+- `--max-results <count>` — Maximum Gmail messages to search. Default: `10`.
+- `--txt-details` — Include the email `Date` header in the TXT output.
+
+The command downloads only supported audio/video attachments. The email's
+`Date` header is written as `Email date:` in TXT details.
+
+### Private transcript web app
+
+Start a password-protected local web page that searches the generated TXT files:
+
+```powershell
+& "$env:USERPROFILE\Downloads\start-buzz-services.ps1"
+```
+
+The startup script prompts for the web username and password, stores the
+password in Windows Credential Manager, and starts the listener, Waitress
+server, and Caddy HTTPS proxy.
+
+Open `http://127.0.0.1:8000` in a browser. The app provides text search,
+date filtering, phone filtering, transcript detail pages, and exact Gmail
+message reprocessing.
+
+To reprocess a deleted or missing transcript, expand **Reprocess a Gmail
+message** on the main page and enter the Gmail message ID. The listener
+downloads and transcribes that exact message again. The message ID is also
+shown in TXT details for transcripts created by the Gmail listener.
+
+The web command uses Waitress instead of Flask's development server. It binds
+to `127.0.0.1` by default. Use `--source-directory` when source audio/video is
+stored in a separate trusted folder. It defaults to `--directory`. Source
+deletion is allowed only inside the configured source directory.
+
+Use `--host 0.0.0.0` only on a trusted internal network.
+
+For HTTPS, run Caddy as a reverse proxy in front of Waitress:
+
+```powershell
+& "$env:USERPROFILE\Downloads\start-buzz-https.ps1"
+```
+
+The Caddy configuration uses `tls internal` and exposes the app at
+`https://localhost:8443`. Caddy manages its local certificate and private key.
+The Caddyfile adds `X-Content-Type-Options`, `Referrer-Policy`, and
+`X-Frame-Options` response headers. It also enables HSTS for five minutes,
+which is intentionally short for this localhost-only testing setup. For an
+internal network, use a certificate issued by your organization's certificate
+authority, verify HTTPS works for every relevant hostname, and then choose an
+appropriate HSTS duration. Do not enable `includeSubDomains` or preload unless
+all affected domains are permanently HTTPS-only.
+
+### Gmail event listener (no polling)
+
+Use a Pub/Sub pull subscription to receive Gmail changes without polling Gmail.
+The listener keeps an internal connection to Pub/Sub and transcribes new
+voicemail attachments as notifications arrive.
+
+Create a Google Cloud service account for Pub/Sub, grant it permission to
+manage the topic and subscription, and save its JSON file. Then run:
+
+```powershell
+uv run --no-sync python -m buzz gmail-listen `
+  --credentials "$env:USERPROFILE\Documents\credentials.json" `
+  --token "$env:USERPROFILE\Documents\gmail-token.json" `
+  --project-id "your-google-cloud-project" `
+  --topic "buzz-gmail" `
+  --subscription "buzz-gmail-transcripts" `
+  --pubsub-credentials "$env:USERPROFILE\Documents\pubsub-service-account.json" `
+  --setup-pubsub `
+  --model-size "small" `
+  --output-directory "$env:USERPROFILE\Downloads"
+```
+
+To reprocess one existing Gmail message, add its exact message ID:
+
+```powershell
+--reprocess-message-id "1a272d96baa819b4"
+```
+
+The listener:
+
+- Creates the Pub/Sub topic and pull subscription when `--setup-pubsub` is used
+- Grants Gmail's publisher service account access to the topic
+- Starts Gmail watch notifications
+- Receives Pub/Sub notifications through a streaming pull
+- Fetches only changed Gmail history
+- Transcribes new supported attachments
+- Writes the email `Date` header into the TXT details
+- Migrates credentials and tokens to Windows Credential Manager and removes
+  the plaintext JSON files
+- Uses the `small` Whisper model by default; `--model-size` can select another
+  model and `--prompt` can guide recognition of names or letter sequences
+- For an existing Gmail message, `--reprocess-message-id` bypasses the
+  processed-message cache and transcribes that exact message ID
+
+The service account needs Pub/Sub Admin permissions for the one-time setup.
+After setup, the listener can use a narrower Pub/Sub Subscriber role.

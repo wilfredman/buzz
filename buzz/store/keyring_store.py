@@ -336,6 +336,71 @@ def _set_portal_secret_by_name(name: str, password: str) -> bool:
         return False
 
 
+KEYRING_CHUNK_SIZE = 100
+KEYRING_CHUNK_COUNT_SUFFIX = ":chunk-count"
+KEYRING_CHUNK_SUFFIX = ":chunk:"
+KEYRING_CHUNK_SERVICE_PREFIX = f"{APP_NAME}:chunk:"
+
+
+def _delete_keyring_password(
+    name: str,
+    username: str | None = None,
+    service_name: str = APP_NAME,
+) -> None:
+    try:
+        keyring.delete_password(service_name, username or name)
+    except keyring.errors.PasswordDeleteError:
+        pass
+    except Exception as exc:
+        logging.warning("Unable to delete from keyring: %s", exc)
+
+
+def _set_chunked_secret(name: str, password: str) -> None:
+    password_bytes = password.encode("utf-8")
+    chunks = [
+        password_bytes[index:index + KEYRING_CHUNK_SIZE]
+        for index in range(0, len(password_bytes), KEYRING_CHUNK_SIZE)
+    ]
+    keyring.set_password(
+        APP_NAME,
+        f"{name}{KEYRING_CHUNK_COUNT_SUFFIX}",
+        str(len(chunks)),
+    )
+    for index, chunk in enumerate(chunks):
+        keyring.set_password(
+            f"{KEYRING_CHUNK_SERVICE_PREFIX}{index}",
+            name,
+            base64.b64encode(chunk).decode("ascii"),
+        )
+
+
+def _get_chunked_secret(name: str) -> str:
+    chunk_count = keyring.get_password(
+        APP_NAME,
+        f"{name}{KEYRING_CHUNK_COUNT_SUFFIX}",
+    )
+    if chunk_count is None:
+        return ""
+    try:
+        count = int(chunk_count)
+    except ValueError:
+        return ""
+
+    chunks = []
+    for index in range(count):
+        chunk = keyring.get_password(
+            f"{KEYRING_CHUNK_SERVICE_PREFIX}{index}",
+            name,
+        )
+        if chunk is None:
+            return ""
+        try:
+            chunks.append(base64.b64decode(chunk))
+        except Exception:
+            return ""
+    return b"".join(chunks).decode("utf-8")
+
+
 def get_secret(name: str) -> str:
     """Get a secret stored under an arbitrary string name. Returns "" if unset."""
     if _is_linux():
@@ -344,7 +409,9 @@ def get_secret(name: str) -> str:
             return result
     try:
         password = keyring.get_password(APP_NAME, username=name)
-        return password if password is not None else ""
+        if password is not None:
+            return password
+        return _get_chunked_secret(name)
     except Exception as exc:
         logging.warning("Unable to read from keyring: %s", exc)
         return ""
@@ -355,7 +422,12 @@ def set_secret(name: str, password: str) -> None:
     if _is_linux():
         if _set_portal_secret_by_name(name, password):
             return
-    keyring.set_password(APP_NAME, name, password)
+    if len(password.encode("utf-8")) <= KEYRING_CHUNK_SIZE:
+        _delete_keyring_password(f"{name}{KEYRING_CHUNK_COUNT_SUFFIX}")
+        keyring.set_password(APP_NAME, name, password)
+        return
+    _delete_keyring_password(name)
+    _set_chunked_secret(name, password)
 
 
 def delete_secret(name: str) -> None:
@@ -365,9 +437,19 @@ def delete_secret(name: str) -> None:
         if name in secrets:
             del secrets[name]
             _save_local_secrets(secrets)
-    try:
-        keyring.delete_password(APP_NAME, name)
-    except keyring.errors.PasswordDeleteError:
-        pass
-    except Exception as exc:
-        logging.warning("Unable to delete from keyring: %s", exc)
+    _delete_keyring_password(name)
+    chunk_count = keyring.get_password(
+        APP_NAME,
+        f"{name}{KEYRING_CHUNK_COUNT_SUFFIX}",
+    )
+    if chunk_count is not None:
+        try:
+            for index in range(int(chunk_count)):
+                _delete_keyring_password(
+                    name,
+                    username=name,
+                    service_name=f"{KEYRING_CHUNK_SERVICE_PREFIX}{index}",
+                )
+        except ValueError:
+            pass
+    _delete_keyring_password(f"{name}{KEYRING_CHUNK_COUNT_SUFFIX}")

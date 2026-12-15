@@ -167,6 +167,9 @@ class FileTranscriptionOptions:
     file_paths: Optional[List[str]] = None
     url: Optional[str] = None
     output_formats: Set["OutputFormat"] = field(default_factory=set)
+    include_txt_details: bool = False
+    source_datetime: Optional[datetime.datetime] = None
+    gmail_message_id: Optional[str] = None
 
 
 @dataclass_json

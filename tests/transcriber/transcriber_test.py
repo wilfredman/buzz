@@ -1,3 +1,4 @@
+import datetime
 import pathlib
 
 import pytest
@@ -61,3 +62,88 @@ def test_write_output(
 
     with open(output_file_path, encoding="utf-8") as output_file:
         assert output_text == output_file.read()
+
+
+def test_write_output_with_txt_details(tmp_path: pathlib.Path):
+    output_file_path = tmp_path / "details.txt"
+    source_file = tmp_path / "source.mp3"
+    source_file.write_bytes(b"audio")
+    segments = [
+        Segment(
+            0,
+            5000,
+            "The appointment is December 11, 2026 at 3:30 PM. "
+            "Call (555) 123-4567.",
+        )
+    ]
+
+    write_output(
+        path=str(output_file_path),
+        segments=segments,
+        output_format=OutputFormat.TXT,
+        source_file=str(source_file),
+        include_details=True,
+    )
+
+    output = output_file_path.read_text(encoding="utf-8")
+    assert "Source file:" in output
+    assert "Source created:" in output
+    assert "Source modified:" in output
+    assert "Extracted date: December 11, 2026" in output
+    assert "Extracted time: 3:30 PM" in output
+    assert "Extracted phone: (555) 123-4567" in output
+
+
+def test_write_output_detects_comma_separated_phone(tmp_path: pathlib.Path):
+    output_file_path = tmp_path / "phone.txt"
+    segments = [Segment(0, 1000, "The number is 613, 377, 1287.")]
+
+    write_output(
+        path=str(output_file_path),
+        segments=segments,
+        output_format=OutputFormat.TXT,
+        include_details=True,
+    )
+
+    output = output_file_path.read_text(encoding="utf-8")
+    assert "Extracted phone: 613, 377, 1287" in output
+
+
+def test_write_output_includes_email_date(tmp_path: pathlib.Path):
+    output_file_path = tmp_path / "email-date.txt"
+    segments = [Segment(0, 1000, "A voicemail transcript.")]
+    email_datetime = datetime.datetime(
+        2026,
+        12,
+        11,
+        10,
+        30,
+        tzinfo=datetime.timezone(datetime.timedelta(hours=-5)),
+    )
+
+    write_output(
+        path=str(output_file_path),
+        segments=segments,
+        output_format=OutputFormat.TXT,
+        source_datetime=email_datetime,
+        include_details=True,
+    )
+
+    output = output_file_path.read_text(encoding="utf-8")
+    assert "Email date: 2026-12-11 10:30:00-05:00" in output
+
+
+def test_write_output_includes_gmail_message_id(tmp_path: pathlib.Path):
+    output_file_path = tmp_path / "gmail-message-id.txt"
+    segments = [Segment(0, 1000, "A voicemail transcript.")]
+
+    write_output(
+        path=str(output_file_path),
+        segments=segments,
+        output_format=OutputFormat.TXT,
+        gmail_message_id="1a2752b0d775f8e9",
+        include_details=True,
+    )
+
+    output = output_file_path.read_text(encoding="utf-8")
+    assert "Gmail message ID: 1a2752b0d775f8e9" in output

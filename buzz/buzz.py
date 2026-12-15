@@ -96,12 +96,32 @@ def main():
         logging.getLogger().addHandler(stdout_handler)
 
     from buzz.cli import parse_command_line
-    from buzz.widgets.application import Application
 
     logging.debug("app_dir: %s", APP_BASE_DIR)
     logging.debug("log_dir: %s", log_dir)
     logging.debug("cache_dir: %s", user_cache_dir("Buzz"))
     logging.debug("data_dir: %s", user_data_dir("Buzz"))
+
+    if len(sys.argv) > 1 and sys.argv[1] == "web":
+        from buzz.webapp import run_web_app
+
+        sys.exit(run_web_app(sys.argv[2:]))
+
+    if len(sys.argv) > 1 and sys.argv[1] == "gmail-listen":
+        from buzz.gmail_pubsub import run_gmail_listener
+
+        sys.exit(run_gmail_listener(sys.argv[2:]))
+
+    if "--headless" in sys.argv or (
+        len(sys.argv) > 1 and sys.argv[1] == "gmail"
+    ):
+        from buzz.headless import HeadlessApplication
+
+        app = HeadlessApplication(sys.argv)
+        parse_command_line(app)
+        sys.exit(app.run())
+
+    from buzz.widgets.application import Application
 
     app = Application(sys.argv)
     parse_command_line(app)

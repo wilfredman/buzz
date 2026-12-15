@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="refresh" content="30">
+  <title>Buzz transcripts</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 2rem auto; max-width: 1100px; padding: 0 1rem; color: #222; }
+    form { display: flex; gap: .75rem; flex-wrap: wrap; margin-bottom: 1.5rem; }
+    input, button { font: inherit; padding: .55rem .7rem; }
+    article { border: 1px solid #ddd; border-radius: .5rem; padding: 1rem; margin: .75rem 0; }
+    article p { white-space: pre-wrap; }
+    .meta { color: #555; font-size: .9rem; }
+  </style>
+</head>
+<body>
+  <h1>Buzz transcripts</h1>
+  <p>{{ records|length }} of {{ total }} transcripts shown</p>
+  <form method="get">
+    <input name="q" value="{{ query }}" placeholder="Search transcript text">
+    <input name="date" value="{{ date }}" placeholder="Date (YYYY-MM-DD)">
+    <input name="phone" value="{{ phone }}" placeholder="Phone number">
+    <select name="sort" aria-label="Sort transcripts by date">
+      <option value="newest" {% if sort_order == 'newest' %}selected{% endif %}>Newest first</option>
+      <option value="oldest" {% if sort_order == 'oldest' %}selected{% endif %}>Oldest first</option>
+    </select>
+    <button type="submit">Search</button>
+  </form>
+  <details>
+    <summary>Reprocess a Gmail message</summary>
+    <form method="post" action="/reprocess"
+          onsubmit="return confirm('Reprocess this Gmail message?');">
+      <input name="message_id" required placeholder="Gmail message ID">
+      <input type="hidden" name="reprocess_token" value="{{ reprocess_token }}">
+      <input type="hidden" name="confirm" value="REPROCESS">
+      <button type="submit">Reprocess message</button>
+    </form>
+  </details>
+  {% for record in records %}
+  <article>
+    <h2><a href="/transcript/{{ record.record_id }}">{{ record.filename }}</a></h2>
+    <div class="meta">
+      {% if record.email_date %}Email date: {{ record.email_date }}<br>{% endif %}
+      {% if record.gmail_message_id %}Gmail message ID: {{ record.gmail_message_id }}<br>{% endif %}
+      {% if record.extracted_phone %}Phone: {{ record.extracted_phone }}<br>{% endif %}
+      {% if record.extracted_date %}Extracted date: {{ record.extracted_date }}<br>{% endif %}
+      {% if record.extracted_time %}Extracted time: {{ record.extracted_time }}{% endif %}
+    </div>
+    <p>{{ record.transcript[:500] }}{% if record.transcript|length > 500 %}...{% endif %}</p>
+  </article>
+  {% else %}
+  <p>No transcripts match these filters.</p>
+  {% endfor %}
+</body>
+</html>
