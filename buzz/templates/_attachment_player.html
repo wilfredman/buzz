@@ -1,0 +1,7 @@
+<div>
+  <p>Download to play original audio/video:</p>
+  <audio controls preload="none" aria-label="Download to play original audio/video"
+         src="/transcript/{{ record.record_id }}/attachment"
+         onerror="this.nextElementSibling.hidden = false"></audio>
+  <p role="alert" hidden>Unable to play the attachment. Check Gmail access and whether your browser supports this format.</p>
+</div>

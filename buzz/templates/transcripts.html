@@ -3,7 +3,6 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="refresh" content="30">
   <title>Buzz transcripts</title>
   <style>
     body { font-family: system-ui, sans-serif; margin: 2rem auto; max-width: 1100px; padding: 0 1rem; color: #222; }
@@ -47,10 +46,21 @@
       {% if record.extracted_date %}Extracted date: {{ record.extracted_date }}<br>{% endif %}
       {% if record.extracted_time %}Extracted time: {{ record.extracted_time }}{% endif %}
     </div>
+    {% if record.gmail_attachment_filename %}
+    {% include "_attachment_player.html" %}
+    {% endif %}
     <p>{{ record.transcript[:500] }}{% if record.transcript|length > 500 %}...{% endif %}</p>
   </article>
   {% else %}
   <p>No transcripts match these filters.</p>
   {% endfor %}
+  <script>
+    setInterval(() => {
+      const playing = Array.from(document.querySelectorAll("audio")).some(
+        audio => !audio.ended && (!audio.paused || audio.currentTime > 0)
+      );
+      if (!playing) window.location.reload();
+    }, 30000);
+  </script>
 </body>
 </html>

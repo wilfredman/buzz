@@ -1,9 +1,15 @@
 import base64
 import datetime
+from unittest.mock import MagicMock
+
+import pytest
 
 from buzz.gmail import (
+    GmailError,
     _load_or_migrate_secret,
+    create_gmail_service,
     download_gmail_attachments,
+    get_message_attachment,
     resolve_latest_message_ids,
 )
 
@@ -110,6 +116,50 @@ def test_download_gmail_attachment_uses_email_date(tmp_path):
         2026, 12, 11, 10, 30, tzinfo=datetime.timezone(datetime.timedelta(hours=-5))
     )
     assert (tmp_path / "message-123-voicemail.mp3").read_bytes() == b"voicemail"
+
+
+def test_get_message_attachment_matches_original_filename():
+    assert get_message_attachment(Service(), "message-123", "voicemail.mp3") == b"voicemail"
+    assert get_message_attachment(Service(), "message-123", "other.mp3") is None
+
+
+def test_get_message_attachment_fetches_external_attachment_data():
+    service = MagicMock()
+    messages = service.users.return_value.messages.return_value
+    messages.get.return_value.execute.return_value = {
+        "payload": {"parts": [{
+            "filename": "voicemail.mp3", "body": {"attachmentId": "attachment-1"}
+        }]}
+    }
+    messages.attachments.return_value.get.return_value.execute.return_value = {
+        "data": base64.urlsafe_b64encode(b"original audio").decode()
+    }
+
+    assert get_message_attachment(service, "message-123", "voicemail.mp3") == b"original audio"
+    messages.attachments.return_value.get.assert_called_once_with(
+        userId="me", messageId="message-123", id="attachment-1"
+    )
+
+
+def test_get_message_attachment_rejects_duplicate_filenames():
+    service = MagicMock()
+    part = {
+        "filename": "voicemail.mp3",
+        "body": {"data": base64.urlsafe_b64encode(b"audio").decode()},
+    }
+    service.users.return_value.messages.return_value.get.return_value.execute.return_value = {
+        "payload": {"parts": [part, part]}
+    }
+
+    with pytest.raises(GmailError, match="Multiple Gmail attachments"):
+        get_message_attachment(service, "message-123", "voicemail.mp3")
+
+
+def test_noninteractive_gmail_service_does_not_start_authorization(monkeypatch):
+    monkeypatch.setattr("buzz.gmail._load_or_migrate_secret", lambda *args: "")
+
+    with pytest.raises(GmailError, match="authorize the listener first"):
+        create_gmail_service(allow_interactive=False)
 
 
 def test_resolve_latest_message_ids_uses_latest_thread_message():

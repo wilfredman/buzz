@@ -1,6 +1,7 @@
 import base64
 import hmac
 
+from buzz.gmail import GmailError
 from buzz.webapp import create_app, load_transcripts, parse_transcript
 
 
@@ -109,6 +110,94 @@ def test_web_app_main_page_displays_gmail_message_id(tmp_path):
     assert response.status_code == 200
     assert b"Gmail message ID" in response.data
     assert b"1a2752b0d775f8e9" in response.data
+
+
+def test_web_app_plays_original_gmail_attachment(tmp_path, monkeypatch):
+    message_id = "1a2752b0d775f8e9"
+    transcript_path = tmp_path / "voicemail.txt"
+    transcript_path.write_text(
+        f"Source file: {tmp_path / (message_id[:12] + '-voicemail.mp3')}\n"
+        f"Gmail message ID: {message_id}\n\n"
+        "Transcript:\nA voicemail transcript.",
+        encoding="utf-8",
+    )
+    record = parse_transcript(transcript_path)
+    service = object()
+    monkeypatch.setattr(
+        "buzz.webapp.create_gmail_service",
+        lambda *, allow_interactive: service if not allow_interactive else None,
+    )
+    requests = []
+
+    def get_attachment(gmail_service, requested_id, filename):
+        requests.append((gmail_service, requested_id, filename))
+        return b"original audio"
+
+    monkeypatch.setattr("buzz.webapp.get_message_attachment", get_attachment)
+    app = create_app(str(tmp_path), "admin", "secret")
+    client = app.test_client()
+    url = f"/transcript/{record.record_id}/attachment"
+
+    assert client.get(url).status_code == 401
+    for page in ("/", f"/transcript/{record.record_id}"):
+        page_data = client.get(page, headers=_auth_header()).data
+        assert url.encode() in page_data
+        assert b'Download to play' in page_data
+        assert b'<audio controls preload="none"' in page_data
+    response = client.get(url, headers=_auth_header())
+
+    assert response.status_code == 200
+    assert response.data == b"original audio"
+    assert 'inline; filename=voicemail.mp3' in response.headers["Content-Disposition"]
+    assert response.mimetype == "audio/mpeg"
+    assert response.headers["Cache-Control"] == "no-store"
+    assert requests == [(service, message_id, "voicemail.mp3")]
+    response = client.get(url, headers={**_auth_header(), "Range": "bytes=0-7"})
+    assert response.status_code == 206
+    assert response.data == b"original"
+
+
+def test_web_app_attachment_unavailable_without_matching_metadata(tmp_path):
+    transcript_path = tmp_path / "voicemail.txt"
+    transcript_path.write_text(
+        "Source file: voicemail.mp3\nGmail message ID: message-123\n\n"
+        "Transcript:\nA voicemail transcript.",
+        encoding="utf-8",
+    )
+    record = parse_transcript(transcript_path)
+    client = create_app(str(tmp_path), "admin", "secret").test_client()
+
+    assert b"Download to play" not in client.get("/", headers=_auth_header()).data
+    response = client.get(
+        f"/transcript/{record.record_id}/attachment", headers=_auth_header()
+    )
+    assert response.status_code == 404
+
+
+def test_web_app_reports_gmail_attachment_errors(tmp_path, monkeypatch):
+    transcript_path = tmp_path / "voicemail.txt"
+    transcript_path.write_text(
+        f"Source file: {tmp_path / 'message-123-voicemail.mp3'}\n"
+        "Gmail message ID: message-123\n\n"
+        "Transcript:\nA voicemail transcript.",
+        encoding="utf-8",
+    )
+    record = parse_transcript(transcript_path)
+    client = create_app(str(tmp_path), "admin", "secret").test_client()
+    monkeypatch.setattr("buzz.webapp.create_gmail_service", lambda **kwargs: object())
+    monkeypatch.setattr(
+        "buzz.webapp.get_message_attachment", lambda *args: None
+    )
+    url = f"/transcript/{record.record_id}/attachment"
+    assert client.get(url, headers=_auth_header()).status_code == 404
+
+    def fail(*args):
+        raise GmailError("Gmail unavailable")
+
+    monkeypatch.setattr("buzz.webapp.get_message_attachment", fail)
+    response = client.get(url, headers=_auth_header())
+    assert response.status_code == 502
+    assert b"Could not retrieve the original Gmail attachment" in response.data
 
 
 def test_phone_search_falls_back_to_transcript_digits(tmp_path):
@@ -284,6 +373,36 @@ def test_web_app_rejects_source_outside_transcript_directory(tmp_path):
     assert response.status_code == 500
     assert transcript_path.exists()
     assert source_path.read_bytes() == b"audio"
+
+
+def test_web_app_deletes_transcript_when_external_source_is_missing(tmp_path):
+    transcript_directory = tmp_path / "transcripts"
+    transcript_directory.mkdir()
+    source_path = tmp_path / "removed-temporary-directory" / "voicemail.mp3"
+    transcript_path = transcript_directory / "voicemail.txt"
+    transcript_path.write_text(
+        f"Source file: {source_path}\n\n"
+        "Transcript:\n"
+        "A voicemail transcript.",
+        encoding="utf-8",
+    )
+    record = parse_transcript(transcript_path)
+    app = create_app(str(transcript_directory), "admin", "secret")
+    client = app.test_client()
+    token = hmac.new(
+        app.config["DELETE_SECRET"],
+        f"delete:{record.record_id}".encode("utf-8"),
+        digestmod="sha256",
+    ).hexdigest()
+
+    response = client.post(
+        f"/transcript/{record.record_id}/delete",
+        data={"delete_token": token, "confirm": "DELETE"},
+        headers=_auth_header(),
+    )
+
+    assert response.status_code == 302
+    assert not transcript_path.exists()
 
 
 def test_web_app_allows_source_in_separate_trusted_directory(tmp_path):

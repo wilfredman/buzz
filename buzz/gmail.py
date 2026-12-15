@@ -61,6 +61,8 @@ def _load_or_migrate_secret(
 def create_gmail_service(
     credentials_file: str | None = None,
     token_file: str | None = None,
+    *,
+    allow_interactive: bool = True,
 ) -> Any:
     credentials = None
     try:
@@ -80,6 +82,10 @@ def create_gmail_service(
             if credentials and credentials.expired and credentials.refresh_token:
                 credentials.refresh(Request())
             else:
+                if not allow_interactive:
+                    raise GmailError(
+                        "Gmail authorization is unavailable; authorize the listener first"
+                    )
                 if not credentials_json:
                     raise GmailError(
                         "Gmail OAuth credentials are not available"
@@ -148,16 +154,7 @@ def download_message_attachments(
     message_id: str,
     output_directory: str,
 ) -> list[GmailAttachment]:
-    try:
-        message = (
-            service.users()
-            .messages()
-            .get(userId="me", id=message_id, format="full")
-            .execute()
-        )
-    except HttpError as exc:
-        raise GmailError(f"Could not read Gmail message {message_id}: {exc}") from exc
-
+    message = _get_message(service, message_id)
     email_datetime = _get_email_datetime(message)
     attachments = []
     for part in _iter_parts(message.get("payload", {})):
@@ -182,6 +179,38 @@ def download_message_attachments(
             )
         )
     return attachments
+
+
+def get_message_attachment(
+    service: Any,
+    message_id: str,
+    filename: str,
+) -> bytes | None:
+    message = _get_message(service, message_id)
+    matches = [
+        part
+        for part in _iter_parts(message.get("payload", {}))
+        if part.get("filename")
+        and Path(part["filename"]).name == filename
+        and Path(filename).suffix.lower() in SUPPORTED_EXTENSIONS
+    ]
+    if not matches:
+        return None
+    if len(matches) != 1:
+        raise GmailError("Multiple Gmail attachments have the same filename")
+    return _get_attachment_data(service, message_id, matches[0])
+
+
+def _get_message(service: Any, message_id: str) -> dict[str, Any]:
+    try:
+        return (
+            service.users()
+            .messages()
+            .get(userId="me", id=message_id, format="full")
+            .execute()
+        )
+    except HttpError as exc:
+        raise GmailError(f"Could not read Gmail message {message_id}: {exc}") from exc
 
 
 def resolve_latest_message_ids(

@@ -2,7 +2,9 @@ import argparse
 import datetime
 import hashlib
 import hmac
+import io
 import json
+import mimetypes
 import os
 import re
 import secrets
@@ -11,9 +13,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from flask import Flask, Response, abort, jsonify, redirect, render_template, request
+from flask import (
+    Flask, Response, abort, jsonify, redirect, render_template, request, send_file,
+)
 from waitress import serve
 
+from buzz.gmail import GmailError, create_gmail_service, get_message_attachment
 from buzz.headless import current_memory_usage
 from buzz.store.keyring_store import get_secret
 from buzz.transcriber.transcriber import SUPPORTED_EXTENSIONS
@@ -37,6 +42,22 @@ class TranscriptRecord:
     extracted_time: str
     extracted_phone: str
     transcript: str
+
+    @property
+    def gmail_attachment_filename(self) -> str | None:
+        if (
+            not self.source_file
+            or not re.fullmatch(r"[A-Za-z0-9_-]+", self.gmail_message_id)
+        ):
+            return None
+        prefix = f"{self.gmail_message_id[:12]}-"
+        source_name = Path(self.source_file).name
+        if not source_name.startswith(prefix):
+            return None
+        filename = source_name[len(prefix):]
+        if Path(filename).suffix.lower() not in SUPPORTED_EXTENSIONS:
+            return None
+        return filename
 
     def searchable_text(self) -> str:
         return " ".join(
@@ -163,6 +184,41 @@ def create_app(
             ),
             gmail_message_id=record.gmail_message_id,
         )
+
+    @app.get("/transcript/<record_id>/attachment")
+    def transcript_attachment(record_id: str):
+        records = load_transcripts(transcript_directory)
+        record = next(
+            (item for item in records if item.record_id == record_id), None
+        )
+        if record is None or not record.gmail_attachment_filename:
+            abort(404, description="Original Gmail attachment is unavailable.")
+
+        filename = record.gmail_attachment_filename
+        try:
+            service = create_gmail_service(allow_interactive=False)
+            data = get_message_attachment(service, record.gmail_message_id, filename)
+        except GmailError:
+            app.logger.exception("Could not retrieve the original Gmail attachment")
+            abort(502, description="Could not retrieve the original Gmail attachment. "
+                  "Check Gmail authorization and server logs.")
+        if data is None:
+            abort(404, description="Original Gmail attachment was not found.")
+
+        response = send_file(
+            io.BytesIO(data),
+            mimetype=(
+                {".aac": "audio/aac", ".flac": "audio/flac", ".m4b": "audio/mp4"}
+                .get(Path(filename).suffix.lower())
+                or mimetypes.guess_type(filename)[0]
+                or "application/octet-stream"
+            ),
+            as_attachment=False,
+            download_name=filename,
+        )
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        return response
 
     @app.post("/transcript/<record_id>/delete")
     def delete_transcript(record_id: str):
@@ -359,6 +415,10 @@ def _safe_transcript_path(directory: str, transcript_path: str) -> Path:
 
 def _source_audio_path(directory: str, source_file: str) -> Path | None:
     if not source_file:
+        return None
+    try:
+        Path(source_file).lstat()
+    except FileNotFoundError:
         return None
     root = Path(directory).resolve()
     path = Path(source_file).resolve()

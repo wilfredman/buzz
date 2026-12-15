@@ -24,6 +24,9 @@
     {% if record.extracted_time %}<dt>Extracted time</dt><dd>{{ record.extracted_time }}</dd>{% endif %}
     {% if record.extracted_phone %}<dt>Extracted phone</dt><dd>{{ record.extracted_phone }}</dd>{% endif %}
   </dl>
+  {% if record.gmail_attachment_filename %}
+  {% include "_attachment_player.html" %}
+  {% endif %}
   <h2>Transcript</h2>
   <pre>{{ record.transcript }}</pre>
   <hr>

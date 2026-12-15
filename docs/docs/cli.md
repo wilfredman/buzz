@@ -170,6 +170,12 @@ Open `http://127.0.0.1:8000` in a browser. The app provides text search,
 date filtering, phone filtering, transcript detail pages, and exact Gmail
 message reprocessing.
 
+For Gmail listener transcripts with a message ID and source filename, use
+**Download to play original audio/video** to play the attachment on the page.
+This retrieves it from Gmail and requires Gmail authorization, network access,
+and a browser that supports the audio format. Older transcripts without the
+required metadata cannot provide the player.
+
 To reprocess a deleted or missing transcript, expand **Reprocess a Gmail
 message** on the main page and enter the Gmail message ID. The listener
 downloads and transcribes that exact message again. The message ID is also
@@ -179,6 +185,9 @@ The web command uses Waitress instead of Flask's development server. It binds
 to `127.0.0.1` by default. Use `--source-directory` when source audio/video is
 stored in a separate trusted folder. It defaults to `--directory`. Source
 deletion is allowed only inside the configured source directory.
+If the source file has already been removed, the transcript can still be
+deleted. Gmail attachment files in temporary directories are normally removed
+after transcription.
 
 Use `--host 0.0.0.0` only on a trusted internal network.
 
