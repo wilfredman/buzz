@@ -8,8 +8,16 @@
     body { font-family: system-ui, sans-serif; margin: 2rem auto; max-width: 1100px; padding: 0 1rem; color: #222; }
     form { display: flex; gap: .75rem; flex-wrap: wrap; margin-bottom: 1.5rem; }
     input, button { font: inherit; padding: .55rem .7rem; }
+    .calendar { max-width: 32rem; margin: 1rem 0; }
+    .calendar nav { display: flex; justify-content: space-between; align-items: center; gap: .75rem; }
+    .calendar table { width: 100%; border-collapse: collapse; text-align: center; }
+    .calendar th, .calendar td { padding: .3rem; }
+    .calendar td a { display: block; padding: .4rem; border-radius: .35rem; }
+    .calendar a[aria-current="date"] { background: #e2edff; font-weight: bold; }
+    .calendar .count { display: block; font-size: .75rem; }
     article { border: 1px solid #ddd; border-radius: .5rem; padding: 1rem; margin: .75rem 0; }
-    article p { white-space: pre-wrap; }
+    .transcript + .transcript { border-top: 1px solid #ddd; margin-top: 1.5rem; }
+    .transcript p { white-space: pre-wrap; }
     .meta { color: #555; font-size: .9rem; }
   </style>
 </head>
@@ -17,18 +25,54 @@
   <h1>Buzz transcripts</h1>
   <p>{{ records|length }} of {{ total }} transcripts shown</p>
   <form method="get">
+    <input type="hidden" name="date" value="{{ date }}">
+    <input type="hidden" name="month" value="{{ month }}">
     <input name="q" value="{{ query }}" placeholder="Search transcript text">
-    <input name="date" value="{{ date }}" placeholder="Date (YYYY-MM-DD)">
     <input name="phone" value="{{ phone }}" placeholder="Phone number">
     <select name="sort" aria-label="Sort transcripts by date">
       <option value="newest" {% if sort_order == 'newest' %}selected{% endif %}>Newest first</option>
       <option value="oldest" {% if sort_order == 'oldest' %}selected{% endif %}>Oldest first</option>
     </select>
-    <button type="submit">Search</button>
+    <button type="submit">Search selected day</button>
   </form>
+  <section class="calendar" aria-label="Transcript calendar">
+    <nav aria-label="Choose month">
+      {% if previous_month %}
+      <a href="{{ url_for('index', date=date, month=previous_month, q=query, phone=phone, sort=sort_order) }}">Previous month</a>
+      {% else %}<span></span>{% endif %}
+      <h2>{{ month_date.strftime('%B %Y') }}</h2>
+      {% if next_month %}
+      <a href="{{ url_for('index', date=date, month=next_month, q=query, phone=phone, sort=sort_order) }}">Next month</a>
+      {% else %}<span></span>{% endif %}
+    </nav>
+    <p>Numbers show matching transcripts on each day.</p>
+    <table>
+      <thead><tr><th scope="col">Sun</th><th scope="col">Mon</th><th scope="col">Tue</th><th scope="col">Wed</th><th scope="col">Thu</th><th scope="col">Fri</th><th scope="col">Sat</th></tr></thead>
+      <tbody>
+      {% for week in weeks %}
+      <tr>
+        {% for day in week %}
+        <td>
+          {% if day %}
+          <a href="{{ url_for('index', date=day.isoformat(), month=month, q=query, phone=phone, sort=sort_order) }}"
+             aria-label="{{ day.isoformat() }}, {{ date_counts.get(day, 0) }} transcripts"
+             {% if day.isoformat() == date %}aria-current="date"{% endif %}>
+            {{ day.day }}{% if date_counts.get(day) %}<span class="count">{{ date_counts[day] }}</span>{% endif %}
+          </a>
+          {% endif %}
+        </td>
+        {% endfor %}
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    {% if date_counts.get(none) %}
+    <p><a href="{{ url_for('index', date='undated', month=month, q=query, phone=phone, sort=sort_order) }}">Undated transcripts ({{ date_counts[none] }})</a></p>
+    {% endif %}
+  </section>
   <details>
     <summary>Reprocess a Gmail message</summary>
-    <form method="post" action="/reprocess"
+    <form method="post" action="{{ url_for('reprocess_gmail_message', date=date, month=month, q=query, phone=phone, sort=sort_order) }}"
           onsubmit="return confirm('Reprocess this Gmail message?');">
       <input name="message_id" required placeholder="Gmail message ID">
       <input type="hidden" name="reprocess_token" value="{{ reprocess_token }}">
@@ -36,24 +80,25 @@
       <button type="submit">Reprocess message</button>
     </form>
   </details>
-  {% for record in records %}
   <article>
-    <h2><a href="/transcript/{{ record.record_id }}">{{ record.filename }}</a></h2>
+    <h2>{% if date == 'undated' %}Undated transcripts{% else %}{{ date }}{% endif %}</h2>
+    {% for record in records %}
+    <section class="transcript">
+    <h3><a href="{{ url_for('transcript_detail', record_id=record.record_id, date=date, month=month, q=query, phone=phone, sort=sort_order) }}">{{ record.filename }}</a></h3>
     <div class="meta">
       {% if record.email_date %}Email date: {{ record.email_date }}<br>{% endif %}
       {% if record.gmail_message_id %}Gmail message ID: {{ record.gmail_message_id }}<br>{% endif %}
       {% if record.extracted_phone %}Phone: {{ record.extracted_phone }}<br>{% endif %}
-      {% if record.extracted_date %}Extracted date: {{ record.extracted_date }}<br>{% endif %}
-      {% if record.extracted_time %}Extracted time: {{ record.extracted_time }}{% endif %}
     </div>
     {% if record.gmail_attachment_filename %}
     {% include "_attachment_player.html" %}
     {% endif %}
     <p>{{ record.transcript[:500] }}{% if record.transcript|length > 500 %}...{% endif %}</p>
+    </section>
+    {% else %}
+    <p>No transcripts match this day and these filters.</p>
+    {% endfor %}
   </article>
-  {% else %}
-  <p>No transcripts match these filters.</p>
-  {% endfor %}
   <script>
     setInterval(() => {
       const playing = Array.from(document.querySelectorAll("audio")).some(

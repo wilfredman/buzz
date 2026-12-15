@@ -153,6 +153,9 @@ Options:
 
 The command downloads only supported audio/video attachments. The email's
 `Date` header is written as `Email date:` in TXT details.
+Extracted dates, times, and phone numbers are best-effort matches from the
+transcript text. Spoken dates without a year are shown as written; the app
+does not infer a year or resolve relative dates.
 
 ### Private transcript web app
 
@@ -168,7 +171,10 @@ server, and Caddy HTTPS proxy.
 
 Open `http://127.0.0.1:8000` in a browser. The app provides text search,
 date filtering, phone filtering, transcript detail pages, and exact Gmail
-message reprocessing.
+message reprocessing. The calendar initially shows today's transcripts in the
+server's local time zone; select another day or navigate months to view its
+transcripts. Text and phone searches apply to the selected day. Transcripts
+without a usable date are available under **Undated transcripts**.
 
 For Gmail listener transcripts with a message ID and source filename, use
 **Download to play original audio/video** to play the attachment on the page.

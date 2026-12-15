@@ -109,6 +109,41 @@ def test_write_output_detects_comma_separated_phone(tmp_path: pathlib.Path):
     assert "Extracted phone: 613, 377, 1287" in output
 
 
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        (
+            "Come January the 21st at 10 a.m. Call 4165550123.",
+            ("January the 21st", "10 a.m.", "4165550123"),
+        ),
+        (
+            "Come October the 10th, 2027 at 3:30 p.m.",
+            ("October the 10th, 2027", "3:30 p.m.", "not detected"),
+        ),
+        (
+            "Wednesday the 16th. Reach me at 647? 2 0 0 5706.",
+            ("Wednesday the 16th", "not detected", "647? 2 0 0 5706"),
+        ),
+        (
+            "The reference is 123456789012 and the year is May 2027.",
+            ("not detected", "not detected", "not detected"),
+        ),
+    ],
+)
+def test_write_output_extracts_common_spoken_formats(tmp_path, text, expected):
+    output_file_path = tmp_path / "details.txt"
+    write_output(
+        path=str(output_file_path),
+        segments=[Segment(0, 1000, text)],
+        output_format=OutputFormat.TXT,
+        include_details=True,
+    )
+
+    output = output_file_path.read_text(encoding="utf-8")
+    for field, value in zip(("date", "time", "phone"), expected):
+        assert f"Extracted {field}: {value}\n" in output
+
+
 def test_write_output_includes_email_date(tmp_path: pathlib.Path):
     output_file_path = tmp_path / "email-date.txt"
     segments = [Segment(0, 1000, "A voicemail transcript.")]

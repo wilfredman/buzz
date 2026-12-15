@@ -1,5 +1,8 @@
 import base64
+import datetime
 import hmac
+
+import pytest
 
 from buzz.gmail import GmailError
 from buzz.webapp import create_app, load_transcripts, parse_transcript
@@ -74,6 +77,35 @@ def test_web_app_detail_page(tmp_path):
     assert b"A voicemail transcript." in response.data
 
 
+def test_web_pages_hide_extracted_date_and_time(tmp_path):
+    transcript_path = tmp_path / "voicemail.txt"
+    content = (
+        "Email date: 2026-12-11 10:30:00-05:00\n"
+        "Extracted date: January 21st\n"
+        "Extracted time: 7:42 p.m.\n"
+        "Extracted phone: 416-555-0123\n\n"
+        "Transcript:\nA voicemail transcript."
+    )
+    transcript_path.write_text(content, encoding="utf-8")
+    record = parse_transcript(transcript_path)
+    client = create_app(str(tmp_path), "admin", "secret").test_client()
+
+    for path in ("/?date=2026-12-11", f"/transcript/{record.record_id}"):
+        response = client.get(path, headers=_auth_header())
+        assert response.status_code == 200
+        assert b"Extracted date" not in response.data
+        assert b"Extracted time" not in response.data
+        assert b"January 21st" not in response.data
+        assert b"7:42 p.m." not in response.data
+        assert b"416-555-0123" in response.data
+        assert b"2026-12-11" in response.data
+
+    data = client.get("/api/transcripts", headers=_auth_header()).get_json()
+    assert data[0]["extracted_date"] == "January 21st"
+    assert data[0]["extracted_time"] == "7:42 p.m."
+    assert transcript_path.read_text(encoding="utf-8") == content
+
+
 def test_web_app_displays_gmail_message_id(tmp_path):
     transcript_path = tmp_path / "voicemail.txt"
     transcript_path.write_text(
@@ -105,7 +137,7 @@ def test_web_app_main_page_displays_gmail_message_id(tmp_path):
     app = create_app(str(tmp_path), "admin", "secret")
     client = app.test_client()
 
-    response = client.get("/", headers=_auth_header())
+    response = client.get("/?date=undated", headers=_auth_header())
 
     assert response.status_code == 200
     assert b"Gmail message ID" in response.data
@@ -139,7 +171,7 @@ def test_web_app_plays_original_gmail_attachment(tmp_path, monkeypatch):
     url = f"/transcript/{record.record_id}/attachment"
 
     assert client.get(url).status_code == 401
-    for page in ("/", f"/transcript/{record.record_id}"):
+    for page in ("/?date=undated", f"/transcript/{record.record_id}"):
         page_data = client.get(page, headers=_auth_header()).data
         assert url.encode() in page_data
         assert b'Download to play' in page_data
@@ -198,6 +230,126 @@ def test_web_app_reports_gmail_attachment_errors(tmp_path, monkeypatch):
     response = client.get(url, headers=_auth_header())
     assert response.status_code == 502
     assert b"Could not retrieve the original Gmail attachment" in response.data
+
+
+def test_calendar_defaults_to_today_and_groups_selected_day(tmp_path):
+    today = datetime.date.today()
+    yesterday = today - datetime.timedelta(days=1)
+    for name, date, text in (
+        ("today-1", today, "First today"),
+        ("today-2", today, "Second today"),
+        ("yesterday", yesterday, "Yesterday only"),
+    ):
+        (tmp_path / f"{name}.txt").write_text(
+            f"Email date: {date.isoformat()} 12:00:00-05:00\n\n"
+            f"Transcript:\n{text}",
+            encoding="utf-8",
+        )
+    client = create_app(str(tmp_path), "admin", "secret").test_client()
+
+    response = client.get("/", headers=_auth_header())
+    assert response.status_code == 200
+    assert today.isoformat().encode() in response.data
+    assert b"First today" in response.data
+    assert b"Second today" in response.data
+    assert b"Yesterday only" not in response.data
+    assert response.data.count(b"<article>") == 1
+
+    response = client.get(f"/?date={yesterday.isoformat()}", headers=_auth_header())
+    assert b"Yesterday only" in response.data
+    assert b"First today" not in response.data
+    assert b"Second today" not in response.data
+
+
+def test_calendar_navigation_search_date_priority_and_undated(tmp_path):
+    fixtures = {
+        "first.txt": (
+            "Email date: 2028-02-29 10:00:00-05:00\n"
+            "Source created: 2028-03-01 10:00:00\n\n"
+            "Transcript:\nFirst match."
+        ),
+        "second.txt": (
+            "Source created: 2028-02-29 16:00:00\n\n"
+            "Transcript:\nSecond match."
+        ),
+        "different-day.txt": (
+            "Email date: 2028-03-01 12:00:00-05:00\n\n"
+            "Transcript:\nOther day match."
+        ),
+        "undated.txt": "Transcript without date.",
+    }
+    for name, content in fixtures.items():
+        (tmp_path / name).write_text(content, encoding="utf-8")
+    client = create_app(str(tmp_path), "admin", "secret").test_client()
+
+    response = client.get(
+        "/?date=2028-02-29&q=match&sort=oldest", headers=_auth_header()
+    )
+    assert response.status_code == 200
+    assert b"February 2028" in response.data
+    assert b"month=2028-01" in response.data
+    assert b"month=2028-03" in response.data
+    assert b"2028-02-29, 2 transcripts" in response.data
+    assert b"First match." in response.data
+    assert b"Second match." in response.data
+    assert response.data.index(b"First match.") < response.data.index(b"Second match.")
+    assert b"Other day match." not in response.data
+    assert b"q=match" in response.data
+    assert b"sort=oldest" in response.data
+
+    response = client.get(
+        "/?date=2028-02-29&month=2028-03&q=match", headers=_auth_header()
+    )
+    assert b"March 2028" in response.data
+    assert b"First match." in response.data
+    assert b"Other day match." not in response.data
+
+    response = client.get("/?date=2028-02-28", headers=_auth_header())
+    assert b"No transcripts match this day and these filters." in response.data
+
+    response = client.get("/?date=undated", headers=_auth_header())
+    assert b"Transcript without date." in response.data
+    assert b"First match." not in response.data
+
+
+@pytest.mark.parametrize(
+    "query", ["date=2028-02-30", "date=20280229", "month=2028-13", "month=2028-2"]
+)
+def test_calendar_rejects_invalid_date_or_month(tmp_path, query):
+    client = create_app(str(tmp_path), "admin", "secret").test_client()
+    assert client.get(f"/?{query}", headers=_auth_header()).status_code == 400
+
+
+def test_calendar_context_survives_detail_and_delete(tmp_path):
+    transcript_path = tmp_path / "voicemail.txt"
+    transcript_path.write_text(
+        "Email date: 2028-02-29 10:00:00-05:00\n\nTranscript:\nA message.",
+        encoding="utf-8",
+    )
+    record = parse_transcript(transcript_path)
+    app = create_app(str(tmp_path), "admin", "secret")
+    client = app.test_client()
+    context = "date=2028-02-29&month=2028-02&q=message&sort=oldest"
+    detail = client.get(
+        f"/transcript/{record.record_id}?{context}", headers=_auth_header()
+    )
+    assert b'date=2028-02-29&amp;month=2028-02&amp;q=message' in detail.data
+    token = hmac.new(
+        app.config["DELETE_SECRET"],
+        f"delete:{record.record_id}".encode("utf-8"),
+        digestmod="sha256",
+    ).hexdigest()
+
+    response = client.post(
+        f"/transcript/{record.record_id}/delete?{context}",
+        data={"delete_token": token, "confirm": "DELETE"},
+        headers=_auth_header(),
+    )
+    assert response.status_code == 302
+    assert "date=2028-02-29" in response.location
+    assert "month=2028-02" in response.location
+    assert "q=message" in response.location
+    assert "sort=oldest" in response.location
 
 
 def test_phone_search_falls_back_to_transcript_digits(tmp_path):

@@ -439,13 +439,17 @@ def _find_first(text: str, patterns: List[str]) -> str:
 _DATE_PATTERNS = [
     r"\b(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2}[-/]\d{2,4})\b",
     r"\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+\d{1,2}(?:st|nd|rd|th)?(?:,\s*|\s+)\d{4}\b",
+    r"\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+(?:the\s+)?(?:0?[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?\b(?:(?:,\s*|\s+)\d{4}\b)?",
+    r"\b(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\s+(?:the\s+)?(?:0?[1-9]|[12]\d|3[01])(?:st|nd|rd|th)\b",
 ]
 _TIME_PATTERNS = [
-    r"\b(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?:\s*[AP]M)?\b",
-    r"\b(?:[01]?\d|2[0-3])\s*[AP]M\b",
+    r"\b(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?:\s*(?:[AP]\.\s*M\.?|[AP]M))?(?!\w)",
+    r"\b(?:[01]?\d|2[0-3])\s*(?:[AP]\.\s*M\.?|[AP]M)(?!\w)",
 ]
 _PHONE_PATTERNS = [
     r"(?<!\d)(?:\+\d{1,3}[\s,.:-]+)?(?:\(\d{2,4}\)|\d{2,4})[\s,.:-]+\d{3,4}[\s,.:-]+\d{4}\b",
+    r"(?<!\w)(?:\+?1[ .-]?)?\d{10}(?!\w)",
+    r"(?<!\d)(?:\+?1[\s.-]+)?(?:\(\d{3}\)|\d{3})[\s,?.:-]+(?:\d[\s,?.:-]+){3}\d{4}(?!\d)",
 ]
 
 

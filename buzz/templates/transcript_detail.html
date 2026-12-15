@@ -12,7 +12,7 @@
   </style>
 </head>
 <body>
-  <p><a href="/">← Back to transcripts</a></p>
+  <p><a href="{{ url_for('index', **calendar_args) }}">← Back to transcripts</a></p>
   <h1>{{ record.filename }}</h1>
   <dl>
     {% if record.source_file %}<dt>Source file</dt><dd>{{ record.source_file }}</dd>{% endif %}
@@ -20,8 +20,6 @@
     {% if record.source_modified %}<dt>Source modified</dt><dd>{{ record.source_modified }}</dd>{% endif %}
     {% if record.email_date %}<dt>Email date</dt><dd>{{ record.email_date }}</dd>{% endif %}
     {% if gmail_message_id %}<dt>Gmail message ID</dt><dd>{{ gmail_message_id }}</dd>{% endif %}
-    {% if record.extracted_date %}<dt>Extracted date</dt><dd>{{ record.extracted_date }}</dd>{% endif %}
-    {% if record.extracted_time %}<dt>Extracted time</dt><dd>{{ record.extracted_time }}</dd>{% endif %}
     {% if record.extracted_phone %}<dt>Extracted phone</dt><dd>{{ record.extracted_phone }}</dd>{% endif %}
   </dl>
   {% if record.gmail_attachment_filename %}
@@ -32,7 +30,7 @@
   <hr>
   <h2>Delete transcript</h2>
   <p>This deletes the TXT transcript and the source audio/video file when it still exists. It does not delete the Gmail email.</p>
-  <form method="post" action="/transcript/{{ record.record_id }}/delete"
+  <form method="post" action="{{ url_for('delete_transcript', record_id=record.record_id, **calendar_args) }}"
         onsubmit="return confirm('Delete this transcript permanently?');">
     <input type="hidden" name="delete_token" value="{{ delete_token }}">
     <input type="hidden" name="confirm" value="DELETE">
@@ -42,7 +40,7 @@
   <hr>
   <h2>Reprocess Gmail message</h2>
   <p>Download and transcribe this exact Gmail message again.</p>
-  <form method="post" action="/transcript/{{ record.record_id }}/reprocess"
+  <form method="post" action="{{ url_for('reprocess_transcript', record_id=record.record_id, **calendar_args) }}"
         onsubmit="return confirm('Reprocess this Gmail message?');">
     <input type="hidden" name="reprocess_token" value="{{ reprocess_token }}">
     <input type="hidden" name="confirm" value="REPROCESS">

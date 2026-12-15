@@ -1,4 +1,5 @@
 import argparse
+import calendar
 import datetime
 import hashlib
 import hmac
@@ -15,6 +16,7 @@ from typing import Any
 
 from flask import (
     Flask, Response, abort, jsonify, redirect, render_template, request, send_file,
+    url_for,
 )
 from waitress import serve
 
@@ -151,16 +153,51 @@ def create_app(
     def index():
         records = load_transcripts(transcript_directory)
         query = request.args.get("q", "").strip().lower()
-        date = request.args.get("date", "").strip()
+        date = request.args.get("date", "").strip() or datetime.date.today().isoformat()
         phone = request.args.get("phone", "").strip()
         sort_order = request.args.get("sort", "newest").strip().lower()
-        filtered = _filter_records(records, query, date, phone)
-        filtered = _sort_records(filtered, sort_order)
+        try:
+            selected_date = None if date == "undated" else _parse_calendar_date(date)
+            month = request.args.get("month", "").strip()
+            if month:
+                if not re.fullmatch(r"\d{4}-\d{2}", month):
+                    raise ValueError("Month must be in YYYY-MM format.")
+                month_date = _parse_calendar_date(f"{month}-01")
+            else:
+                month_date = (selected_date or datetime.date.today()).replace(day=1)
+                month = f"{month_date.year:04d}-{month_date.month:02d}"
+        except ValueError as exc:
+            return Response(str(exc), status=400)
+
+        matching = _filter_records(records, query, "", phone)
+        date_counts: dict[datetime.date | None, int] = {}
+        for record in matching:
+            record_date = _record_date(record)
+            date_counts[record_date] = date_counts.get(record_date, 0) + 1
+        filtered = _sort_records(
+            [record for record in matching if _record_date(record) == selected_date],
+            sort_order,
+        )
+        weeks = [
+            [
+                datetime.date(month_date.year, month_date.month, day) if day else None
+                for day in week
+            ]
+            for week in calendar.Calendar(firstweekday=6).monthdayscalendar(
+                month_date.year, month_date.month
+            )
+        ]
         return render_template(
             "transcripts.html",
             records=filtered,
             query=query,
             date=date,
+            month=month,
+            month_date=month_date,
+            weeks=weeks,
+            date_counts=date_counts,
+            previous_month=_adjacent_month(month_date, -1),
+            next_month=_adjacent_month(month_date, 1),
             phone=phone,
             sort_order=sort_order,
             total=len(records),
@@ -183,6 +220,7 @@ def create_app(
                 app, record.record_id, "reprocess"
             ),
             gmail_message_id=record.gmail_message_id,
+            calendar_args=_calendar_query_args(),
         )
 
     @app.get("/transcript/<record_id>/attachment")
@@ -252,7 +290,7 @@ def create_app(
             raise WebAppError(
                 f"Could not delete transcript '{transcript_path}': {exc}"
             ) from exc
-        return redirect("/")
+        return redirect(url_for("index", **_calendar_query_args()))
 
     @app.post("/reprocess")
     def reprocess_gmail_message():
@@ -271,7 +309,7 @@ def create_app(
             raise WebAppError(
                 f"Could not queue Gmail reprocessing: {exc}"
             ) from exc
-        return redirect("/")
+        return redirect(url_for("index", **_calendar_query_args()))
 
     @app.post("/transcript/<record_id>/reprocess")
     def reprocess_transcript(record_id: str):
@@ -300,7 +338,7 @@ def create_app(
             raise WebAppError(
                 f"Could not queue Gmail reprocessing: {exc}"
             ) from exc
-        return redirect("/")
+        return redirect(url_for("index", **_calendar_query_args()))
 
     @app.get("/api/transcripts")
     def transcript_api():
@@ -326,6 +364,40 @@ def create_app(
         )
 
     return app
+
+
+def _calendar_query_args() -> dict[str, str]:
+    return {
+        key: request.args[key]
+        for key in ("date", "month", "q", "phone", "sort")
+        if key in request.args
+    }
+
+
+def _parse_calendar_date(value: str) -> datetime.date:
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        raise ValueError("Date must be in YYYY-MM-DD format.")
+    try:
+        return datetime.date.fromisoformat(value)
+    except ValueError as exc:
+        raise ValueError("Invalid calendar date.") from exc
+
+
+def _adjacent_month(month: datetime.date, offset: int) -> str | None:
+    month_index = (month.year - 1) * 12 + month.month - 1 + offset
+    if not 0 <= month_index < 9999 * 12:
+        return None
+    year, month_number = divmod(month_index, 12)
+    return f"{year + 1:04d}-{month_number + 1:02d}"
+
+
+def _record_date(record: TranscriptRecord) -> datetime.date | None:
+    for value in (record.email_date, record.source_created):
+        try:
+            return datetime.datetime.fromisoformat(value).date()
+        except ValueError:
+            continue
+    return None
 
 
 def _filter_records(
