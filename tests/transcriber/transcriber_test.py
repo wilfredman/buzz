@@ -168,13 +168,14 @@ def test_write_output_includes_email_date(tmp_path: pathlib.Path):
     assert "Email date: 2026-12-11 10:30:00-05:00" in output
 
 
-def test_write_output_separates_received_and_voicemail_times(tmp_path: pathlib.Path):
+def test_write_output_orders_voicemail_metadata(tmp_path: pathlib.Path):
     output_file_path = tmp_path / "voicemail.txt"
     write_output(
         path=str(output_file_path),
-        segments=[Segment(0, 1000, "Call me tomorrow at 3 PM.")],
+        segments=[Segment(0, 1000, "Call me tomorrow at 3 PM at 416-555-0123.")],
         output_format=OutputFormat.TXT,
         include_details=True,
+        gmail_message_id="1a2752b0d775f8e9",
         received_datetime=datetime.datetime(
             2026, 11, 5, 14, 0,
             tzinfo=datetime.timezone(datetime.timedelta(hours=-5)),
@@ -183,9 +184,16 @@ def test_write_output_separates_received_and_voicemail_times(tmp_path: pathlib.P
         voicemail_time="01:53 PM",
     )
     output = output_file_path.read_text(encoding="utf-8")
-    assert "Received date: 2026-11-05 14:00:00-05:00\n" in output
-    assert "Voicemail date: November 05, 2026\n" in output
-    assert "Voicemail time: 01:53 PM\n" in output
+    expected_order = [
+        "Voicemail date: November 05, 2026",
+        "Voicemail time: 01:53 PM",
+        "Extracted phone: 416-555-0123",
+        "Received date: 2026-11-05 14:00:00-05:00",
+        "Gmail message ID: 1a2752b0d775f8e9",
+    ]
+    assert [
+        line for line in output.splitlines() if line in expected_order
+    ] == expected_order
     assert "Extracted time: 3 PM\n" in output
 
 
