@@ -18,6 +18,9 @@ class HeadlessTaskRunner:
     def __init__(self, stop_event: threading.Event | None = None) -> None:
         self.stop_event = stop_event or threading.Event()
 
+    def prepare(self) -> None:
+        pass
+
     def run(self, tasks: List[FileTranscriptionTask]) -> None:
         for task in tasks:
             if self.stop_event.is_set():

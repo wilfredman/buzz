@@ -29,6 +29,9 @@ class FakeTaskRunner:
     def run(self, tasks):
         self.tasks.extend(tasks)
 
+    def prepare(self):
+        pass
+
 
 def test_listener_rejects_another_listener_for_the_same_subscription(
     monkeypatch, tmp_path, caplog
@@ -83,8 +86,8 @@ def test_listener_reports_successful_watch_registration(monkeypatch, tmp_path):
         lambda *args: {"historyId": "123", "expiration": "9999999999999"},
     )
     monkeypatch.setattr(
-        "buzz.gmail_pubsub.HeadlessTaskRunner",
-        lambda: SimpleNamespace(stop=lambda: None),
+        "buzz.gmail_pubsub.GmailTranscriptionRunner",
+        lambda size: SimpleNamespace(start=lambda: None, stop=lambda: None),
     )
     monkeypatch.setattr(
         "buzz.gmail_pubsub.create_pubsub_subscriber_client",

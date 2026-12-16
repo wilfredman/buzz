@@ -31,6 +31,7 @@ from buzz.gmail import (
 from buzz.headless import HeadlessTaskRunner
 from buzz.headless import cleanup_interrupted_transcription
 from buzz.gmail_job_queue import GmailJobQueue, run_gmail_jobs
+from buzz.gmail_transcriber import GmailTranscriptionRunner
 from buzz.model_loader import (
     ModelDownloader,
     TranscriptionModel,
@@ -175,6 +176,8 @@ class GmailHistoryProcessor:
                     )
                 )
 
+            if attachments:
+                self.task_runner.prepare()
             tasks = [
                 create_transcription_task(
                     attachment.path,
@@ -558,6 +561,7 @@ def run_gmail_listener(argv: list[str]) -> int:
 
     listener_lock = None
     queue_lock = None
+    task_runner = None
     watch_status = GmailWatchStatus(os.environ.get("BUZZ_GMAIL_WATCH_STATUS_FILE"))
     watch_registered = False
     try:
@@ -594,11 +598,13 @@ def run_gmail_listener(argv: list[str]) -> int:
         watch_registered = True
         watch_status.report("registered", expiration=watch_response.get("expiration"))
 
+        task_runner = GmailTranscriptionRunner(WhisperModelSize(args.model_size))
+        task_runner.start()
         processor = GmailHistoryProcessor(
             service=service,
             state_file=state_file,
             output_directory=args.output_directory,
-            task_runner=HeadlessTaskRunner(),
+            task_runner=task_runner,
             model_size=WhisperModelSize(args.model_size),
             prompt=args.prompt,
         )
@@ -662,6 +668,8 @@ def run_gmail_listener(argv: list[str]) -> int:
         print(f"Error: {exc}")
         return 1
     finally:
+        if task_runner:
+            task_runner.stop()
         if queue_lock and queue_lock.isLocked():
             queue_lock.unlock()
         if listener_lock and listener_lock.isLocked():

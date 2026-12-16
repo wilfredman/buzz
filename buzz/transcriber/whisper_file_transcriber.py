@@ -16,7 +16,7 @@ from buzz.transcriber.cuda_device import cuda_works
 from platformdirs import user_cache_dir
 from multiprocessing.connection import Connection
 from threading import Lock, Thread
-from typing import Optional, List
+from typing import Any, Optional, List
 
 import psutil
 from PyQt6.QtCore import QObject
@@ -413,8 +413,8 @@ class WhisperFileTranscriber(FileTranscriber):
 
         return segments
 
-    @classmethod
-    def transcribe_openai_whisper(cls, task: FileTranscriptionTask) -> List[Segment]:
+    @staticmethod
+    def load_openai_whisper(model_path: str) -> tuple[Any, bool]:
         force_cpu = os.getenv("BUZZ_FORCE_CPU", "false")
         if force_cpu != "false":
             os.environ["CUDA_VISIBLE_DEVICES"] = ""
@@ -432,9 +432,19 @@ class WhisperFileTranscriber(FileTranscriber):
 
         torch.load = patched_torch_load
         try:
-            model = whisper.load_model(task.model_path, device=device)
+            model = whisper.load_model(model_path, device=device)
         finally:
             torch.load = original_torch_load
+        return model, use_cuda
+
+    @classmethod
+    def transcribe_openai_whisper(
+        cls, task: FileTranscriptionTask, loaded_model: tuple[Any, bool] | None = None,
+    ) -> List[Segment]:
+        model, use_cuda = (
+            loaded_model if loaded_model is not None
+            else cls.load_openai_whisper(task.model_path)
+        )
 
         if task.transcription_options.word_level_timings:
             stable_whisper.modify_model(model)

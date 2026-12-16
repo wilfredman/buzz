@@ -274,6 +274,9 @@ Gmail history checkpoint. Failed jobs retry automatically with increasing delays
 up to five minutes, and interrupted jobs resume after restart. Job errors are
 recorded in the listener log and queue. Keep this database with the existing
 history and processed-message files when moving the transcript folder.
+The listener loads its Whisper model in a separate worker at startup and reuses
+it for subsequent messages. This keeps the model in memory while the listener
+is running; after a worker failure the next job reloads it.
 Processing is at least once: an interruption after a transcript is written but
 before completion is recorded can result in a duplicate transcript.
 If Gmail history expires before a notification can be expanded into message
