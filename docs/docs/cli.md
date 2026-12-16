@@ -280,8 +280,11 @@ are for a source checkout.
 
 Gmail notifications and reprocess requests are saved in
 `.gmail-history.jobs.sqlite3` in the transcript folder before they are
-acknowledged or removed. Individual message jobs are saved before advancing the
-Gmail history checkpoint. Failed jobs retry automatically with increasing delays
+acknowledged or removed. Individual message-resolution jobs are saved before
+advancing the Gmail history checkpoint. New notifications take priority over
+recovery; recovery resolves one candidate at a time, with regular opportunities
+for both recovery and transcription even when new work keeps arriving.
+Failed jobs retry automatically with increasing delays
 up to five minutes, and interrupted jobs resume after restart. Job errors are
 recorded in the listener log and queue. Keep this database with the existing
 history and processed-message files when moving the transcript folder.

@@ -8,6 +8,16 @@ from pathlib import Path
 from typing import Callable
 
 
+FAIRNESS_INTERVAL = 5
+JOB_PRIORITIES = {
+    "recovery": ("recovery", "reconcile"),
+    "transcription": ("message", "reprocess"),
+    "new_message": ("new_message",),
+    "resolve": ("resolve",),
+    "history": ("history",),
+}
+
+
 class GmailJobQueue:
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -39,25 +49,69 @@ class GmailJobQueue:
                 (job_id or uuid.uuid4().hex, kind, value, now, now),
             )
 
-    def enqueue_messages(self, message_ids: set[str]) -> None:
+    def enqueue_messages(self, message_ids: set[str], urgent: bool = False) -> None:
         now = time.time()
+        kind = "new_message" if urgent else "message"
         with closing(self._connect()) as db, db:
             db.executemany(
-                "INSERT OR IGNORE INTO jobs "
+                "INSERT INTO jobs "
                 "(id, kind, value, status, created_at, updated_at) "
-                "VALUES (?, 'message', ?, 'pending', ?, ?)",
-                [(f"message:{message_id}", message_id, now, now)
+                "VALUES (?, ?, ?, 'pending', ?, ?) "
+                "ON CONFLICT(id) DO UPDATE SET kind = 'new_message' "
+                "WHERE excluded.kind = 'new_message' AND jobs.kind = 'message' "
+                "AND jobs.status = 'pending'",
+                [(f"message:{message_id}", kind, message_id, now, now)
                  for message_id in sorted(message_ids)],
             )
 
-    def claim(self, now: float) -> tuple[str, str, str, int] | None:
+    def enqueue_resolutions(self, message_ids: set[str], recovery: bool = False) -> None:
+        kind = "recovery" if recovery else "resolve"
+        now = time.time()
+        with closing(self._connect()) as db, db:
+            db.executemany(
+                "INSERT INTO jobs "
+                "(id, kind, value, status, created_at, updated_at) "
+                "VALUES (?, ?, ?, 'pending', ?, ?) "
+                "ON CONFLICT(id) DO UPDATE SET status = 'pending', attempts = 0, "
+                "retry_at = 0, last_error = NULL, created_at = excluded.created_at, "
+                "updated_at = excluded.updated_at WHERE jobs.status = 'completed'",
+                [(f"{kind}:{message_id}", kind, message_id, now, now)
+                 for message_id in sorted(message_ids)],
+            )
+
+    def enqueue_reconciliation(self) -> None:
+        now = time.time()
+        with closing(self._connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            outstanding = db.execute(
+                "SELECT 1 FROM jobs WHERE kind = 'reconcile' "
+                "AND status IN ('pending', 'running') LIMIT 1"
+            ).fetchone()
+            if outstanding is None:
+                db.execute(
+                    "INSERT INTO jobs "
+                    "(id, kind, value, status, created_at, updated_at) "
+                    "VALUES (?, 'reconcile', '', 'pending', ?, ?)",
+                    (uuid.uuid4().hex, now, now),
+                )
+
+    def claim(
+        self, now: float, preferred: tuple[str, ...] = (),
+    ) -> tuple[str, str, str, int] | None:
+        priority_names = dict.fromkeys(
+            (*preferred, "history", "resolve", "new_message", "transcription", "recovery")
+        )
+        order = " ".join(
+            f"WHEN '{kind}' THEN {index}"
+            for index, name in enumerate(priority_names) for kind in JOB_PRIORITIES[name]
+        )
         with closing(self._connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute(
                 "SELECT id, kind, value, attempts FROM jobs "
                 "WHERE status = 'pending' AND retry_at <= ? "
-                "ORDER BY CASE WHEN kind = 'history' THEN 0 "
-                "WHEN kind = 'reconcile' THEN 1 ELSE 2 END, created_at, id LIMIT 1",
+                f"ORDER BY CASE kind {order} ELSE {len(priority_names)} END, "
+                "created_at, id LIMIT 1",
                 (now,),
             ).fetchone()
             if row is not None:
@@ -92,18 +146,30 @@ def run_gmail_jobs(
     stop_event: threading.Event,
     idle_callback: Callable[[], None] | None = None,
 ) -> None:
+    skipped = {name: 0 for name in JOB_PRIORITIES if name != "history"}
     while not stop_event.is_set():
         if idle_callback is not None:
             idle_callback()
-        job = queue.claim(time.time())
+        job = queue.claim(
+            time.time(),
+            preferred=tuple(
+                name for name, count in skipped.items() if count >= FAIRNESS_INTERVAL
+            ),
+        )
         if job is None:
             stop_event.wait(2)
             continue
         job_id, kind, value, attempts = job
+        for name, count in skipped.items():
+            skipped[name] = (
+                0 if kind in JOB_PRIORITIES[name] else min(count + 1, FAIRNESS_INTERVAL)
+            )
         try:
             if kind == "history":
                 processor.process_history_id(value, queue)
-            elif kind == "message":
+            elif kind in ("resolve", "recovery"):
+                processor.process_queued_resolution(value, queue, recovery=kind == "recovery")
+            elif kind in ("message", "new_message"):
                 processor.process_queued_message(value)
             elif kind == "reprocess":
                 processor.reprocess_message_id(value)

@@ -88,7 +88,7 @@ class GmailHistoryProcessor:
             )
             new_message_ids = message_ids - self.processed_message_ids
             if new_message_ids:
-                self._handle_message_ids(new_message_ids, queue)
+                self._handle_message_ids(new_message_ids, queue, recovery=True)
 
     def process_history_id(
         self, history_id: str, queue: GmailJobQueue | None = None
@@ -114,7 +114,7 @@ class GmailHistoryProcessor:
             except GmailHistoryExpired:
                 recovered_ids = find_recent_voicemail_message_ids(self.service)
                 if recovered_ids:
-                    self._handle_message_ids(recovered_ids, queue)
+                    self._handle_message_ids(recovered_ids, queue, recovery=True)
                 self._write_history_id(history_id)
                 return
             message_ids = set()
@@ -134,17 +134,27 @@ class GmailHistoryProcessor:
             self._write_history_id(history_id)
 
     def _handle_message_ids(
-        self, message_ids: set[str], queue: GmailJobQueue | None
+        self, message_ids: set[str], queue: GmailJobQueue | None,
+        recovery: bool = False,
     ) -> None:
+        if queue is not None:
+            queue.enqueue_resolutions(message_ids, recovery=recovery)
+            return
         latest_message_ids = resolve_latest_message_ids(
             self.service, message_ids
         )
         latest_message_ids -= self.processed_message_ids
-        if queue is not None:
-            queue.enqueue_messages(latest_message_ids)
-            return
         for message_id in sorted(latest_message_ids):
             self._process_message(message_id)
+
+    def process_queued_resolution(
+        self, message_id: str, queue: GmailJobQueue, recovery: bool = False,
+    ) -> None:
+        with self._lock:
+            latest_message_ids = resolve_latest_message_ids(self.service, {message_id})
+            queue.enqueue_messages(
+                latest_message_ids - self.processed_message_ids, urgent=not recovery
+            )
 
     def _process_message(self, message_id: str) -> None:
         if message_id in self.processed_message_ids:
@@ -724,7 +734,7 @@ def run_gmail_listener(argv: list[str]) -> int:
         )
         processor.initialize(str(history_id))
         queue = GmailJobQueue(Path(state_file).with_suffix(".jobs.sqlite3"))
-        queue.enqueue("reconcile", "")
+        queue.enqueue_reconciliation()
         for message_id in args.reprocess_message_id:
             queue.enqueue("reprocess", message_id)
 

@@ -1051,7 +1051,7 @@ def test_history_persists_message_jobs_before_advancing_checkpoint(tmp_path, mon
     processor.process_history_id("101", queue)
     assert json.loads(state.read_text(encoding="utf-8"))["history_id"] == "101"
     recovered = GmailJobQueue(tmp_path / "jobs.sqlite3")
-    assert recovered.claim(10**12)[:3] == ("message:message-1", "message", "message-1")
+    assert recovered.claim(10**12)[:3] == ("resolve:message-1", "resolve", "message-1")
 
 
 def test_history_does_not_advance_if_message_enqueue_fails(tmp_path, monkeypatch):
@@ -1064,7 +1064,9 @@ def test_history_does_not_advance_if_message_enqueue_fails(tmp_path, monkeypatch
     )
     monkeypatch.setattr("buzz.gmail_pubsub.resolve_latest_message_ids", lambda _, ids: ids)
     queue = SimpleNamespace(
-        enqueue_messages=lambda ids: (_ for _ in ()).throw(sqlite3.OperationalError("disk"))
+        enqueue_resolutions=lambda *args, **kwargs: (
+            _ for _ in ()
+        ).throw(sqlite3.OperationalError("disk"))
     )
     try:
         processor.process_history_id("101", queue)
@@ -1103,8 +1105,208 @@ def test_worker_expands_and_completes_message_job(tmp_path, monkeypatch):
     assert transcribed == ["message-1"]
     with sqlite3.connect(queue.path) as db:
         jobs = db.execute("SELECT kind, status FROM jobs ORDER BY kind").fetchall()
-    assert jobs == [("history", "completed"), ("message", "completed")]
+    assert jobs == [
+        ("history", "completed"), ("new_message", "completed"), ("resolve", "completed"),
+    ]
     assert "message-1" in processor.processed_message_ids
+
+
+def test_reconciliation_saves_small_resolution_jobs_without_bulk_resolution(
+    tmp_path, monkeypatch
+):
+    processor = GmailHistoryProcessor(
+        object(), str(tmp_path / "history.json"), str(tmp_path), FakeTaskRunner()
+    )
+    queue = GmailJobQueue(tmp_path / "jobs.sqlite3")
+    monkeypatch.setattr(
+        "buzz.gmail_pubsub.find_recent_voicemail_message_ids",
+        lambda *args, **kwargs: {"old-1", "old-2"},
+    )
+    monkeypatch.setattr(
+        "buzz.gmail_pubsub.resolve_latest_message_ids",
+        lambda *args: (_ for _ in ()).throw(AssertionError("bulk resolution")),
+    )
+    processor.reconcile_recent_voicemails(queue=queue)
+    recovered = GmailJobQueue(queue.path)
+    with sqlite3.connect(recovered.path) as db:
+        jobs = db.execute("SELECT kind, value, status FROM jobs ORDER BY value").fetchall()
+    assert jobs == [("recovery", "old-1", "pending"), ("recovery", "old-2", "pending")]
+
+
+def test_resolution_enqueues_latest_thread_message_and_is_durable(tmp_path, monkeypatch):
+    processor = GmailHistoryProcessor(
+        object(), str(tmp_path / "history.json"), str(tmp_path), FakeTaskRunner()
+    )
+    queue = GmailJobQueue(tmp_path / "jobs.sqlite3")
+    resolved = []
+
+    def resolve(service, ids):
+        resolved.append(ids)
+        return {"latest"}
+
+    monkeypatch.setattr("buzz.gmail_pubsub.resolve_latest_message_ids", resolve)
+    processor.process_queued_resolution("old-1", queue)
+    processor.process_queued_resolution("old-2", queue)
+    assert resolved == [{"old-1"}, {"old-2"}]
+    recovered = GmailJobQueue(queue.path)
+    assert recovered.claim(10**12)[:3] == ("message:latest", "new_message", "latest")
+    assert recovered.claim(10**12) is None
+
+
+def test_queue_prioritizes_new_work_and_guarantees_recovery_progress(tmp_path):
+    queue = GmailJobQueue(tmp_path / "jobs.sqlite3")
+    queue.enqueue("history", "0", "history:0")
+    queue.enqueue("message", "waiting", "message:waiting")
+    queue.enqueue("recovery", "older", "recovery:older")
+    stop = threading.Event()
+    events = []
+
+    class Processor:
+        def process_history_id(self, value, queue):
+            events.append("history")
+            queue.enqueue("history", str(int(value) + 1), f"history:{int(value) + 1}")
+            if len(events) >= 8:
+                stop.set()
+
+        def process_queued_message(self, value):
+            events.append("message")
+
+        def process_queued_resolution(self, value, queue, recovery=False):
+            events.append("recovery")
+
+    run_gmail_jobs(queue, Processor(), stop)
+    assert events[0] == "history"
+    assert "recovery" in events[:7]
+    assert "message" in events[:8]
+
+
+def test_reconciliation_enqueue_coalesces_only_outstanding_scans(tmp_path):
+    queue = GmailJobQueue(tmp_path / "jobs.sqlite3")
+    queue.enqueue_reconciliation()
+    queue.enqueue_reconciliation()
+    with sqlite3.connect(queue.path) as db:
+        assert db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0] == 1
+    job = queue.claim(10**12)
+    queue.complete(job[0], 10**12)
+    queue.enqueue_reconciliation()
+    with sqlite3.connect(queue.path) as db:
+        assert db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0] == 2
+
+
+def test_new_message_outranks_old_backlog_and_upgrades_pending_job(tmp_path):
+    queue = GmailJobQueue(tmp_path / "jobs.sqlite3")
+    queue.enqueue_messages({"old", "new"})
+    queue.enqueue_messages({"new"}, urgent=True)
+    assert queue.claim(10**12)[:3] == ("message:new", "new_message", "new")
+    assert queue.claim(10**12)[:3] == ("message:old", "message", "old")
+
+
+def test_recovery_coalesces_pending_candidates_but_revisits_completed(tmp_path, monkeypatch):
+    processor = GmailHistoryProcessor(
+        object(), str(tmp_path / "history.json"), str(tmp_path), FakeTaskRunner()
+    )
+    queue = GmailJobQueue(tmp_path / "jobs.sqlite3")
+    latest = {"first"}
+    monkeypatch.setattr("buzz.gmail_pubsub.resolve_latest_message_ids", lambda *_: latest)
+    queue.enqueue_resolutions({"candidate"}, recovery=True)
+    queue.enqueue_resolutions({"candidate"}, recovery=True)
+    job = queue.claim(10**12)
+    processor.process_queued_resolution(job[2], queue, recovery=True)
+    queue.complete(job[0], 10**12)
+    latest.clear()
+    latest.add("second")
+    queue.enqueue_resolutions({"candidate"}, recovery=True)
+    job = queue.claim(10**12, preferred=("recovery",))
+    assert job[:3] == ("recovery:candidate", "recovery", "candidate")
+    processor.process_queued_resolution(job[2], queue, recovery=True)
+    with sqlite3.connect(queue.path) as db:
+        messages = db.execute(
+            "SELECT value FROM jobs WHERE kind = 'message' ORDER BY value"
+        ).fetchall()
+    assert messages == [("first",), ("second",)]
+
+
+def test_resolution_failure_retries_without_losing_candidate(tmp_path, monkeypatch):
+    processor = GmailHistoryProcessor(
+        object(), str(tmp_path / "history.json"), str(tmp_path), FakeTaskRunner()
+    )
+    queue = GmailJobQueue(tmp_path / "jobs.sqlite3")
+    queue.enqueue_resolutions({"candidate"}, recovery=True)
+    stop = threading.Event()
+
+    def fail(*args):
+        stop.set()
+        raise GmailError("temporary failure")
+
+    monkeypatch.setattr("buzz.gmail_pubsub.resolve_latest_message_ids", fail)
+    run_gmail_jobs(queue, processor, stop)
+    with sqlite3.connect(queue.path) as db:
+        status, attempts, retry_at = db.execute(
+            "SELECT status, attempts, retry_at FROM jobs WHERE id = 'recovery:candidate'"
+        ).fetchone()
+    assert (status, attempts) == ("pending", 1)
+    monkeypatch.setattr(
+        "buzz.gmail_pubsub.resolve_latest_message_ids", lambda *_: {"latest"}
+    )
+    job = queue.claim(retry_at)
+    processor.process_queued_resolution(job[2], queue, recovery=True)
+    queue.complete(job[0], retry_at)
+    assert queue.claim(10**12)[:3] == ("message:latest", "message", "latest")
+
+
+def test_new_resolution_and_message_progress_under_continuous_history(tmp_path):
+    queue = GmailJobQueue(tmp_path / "jobs.sqlite3")
+    queue.enqueue("history", "0", "history:0")
+    queue.enqueue_resolutions({"candidate"})
+    stop = threading.Event()
+    events = []
+
+    class Processor:
+        def process_history_id(self, value, queue):
+            events.append("history")
+            queue.enqueue("history", str(int(value) + 1), f"history:{int(value) + 1}")
+            if len(events) >= 20:
+                stop.set()
+
+        def process_queued_resolution(self, value, queue, recovery=False):
+            events.append("resolve")
+            queue.enqueue_messages({"new"}, urgent=True)
+
+        def process_queued_message(self, value):
+            events.append("new_message")
+            stop.set()
+
+    run_gmail_jobs(queue, Processor(), stop)
+    assert events[0] == "history"
+    assert "resolve" in events
+    assert "new_message" in events
+    assert events.index("resolve") <= 5
+    assert events.index("new_message") <= 7
+
+
+def test_recovery_and_old_transcriptions_progress_under_continuous_new_messages(tmp_path):
+    queue = GmailJobQueue(tmp_path / "jobs.sqlite3")
+    queue.enqueue_messages({"new-0"}, urgent=True)
+    queue.enqueue_messages({"old"})
+    queue.enqueue_resolutions({"candidate"}, recovery=True)
+    stop = threading.Event()
+    events = []
+
+    class Processor:
+        def process_queued_message(self, value):
+            events.append(value)
+            if value.startswith("new-"):
+                queue.enqueue_messages({f"new-{len(events)}"}, urgent=True)
+            if len(events) >= 10:
+                stop.set()
+
+        def process_queued_resolution(self, value, queue, recovery=False):
+            events.append("recovery")
+
+    run_gmail_jobs(queue, Processor(), stop)
+    assert events[0] == "new-0"
+    assert "recovery" in events[:7]
+    assert "old" in events[:8]
 
 
 def test_watch_renewal_delay_uses_expiration(monkeypatch):
