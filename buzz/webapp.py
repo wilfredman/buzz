@@ -665,12 +665,19 @@ def _adjacent_month(month: datetime.date, offset: int) -> str | None:
     return f"{year + 1:04d}-{month_number + 1:02d}"
 
 
-def _record_date(record: TranscriptRecord) -> datetime.date | None:
+def _voicemail_date(record: TranscriptRecord) -> datetime.date | None:
     if record.voicemail_date:
         try:
             return datetime.datetime.strptime(record.voicemail_date, "%B %d, %Y").date()
         except ValueError:
             logging.warning("Invalid voicemail date in transcript %s", record.filename)
+    return None
+
+
+def _record_date(record: TranscriptRecord) -> datetime.date | None:
+    voicemail_date = _voicemail_date(record)
+    if voicemail_date:
+        return voicemail_date
     for value in (record.received_date, record.email_date, record.source_created):
         try:
             return datetime.datetime.fromisoformat(value).date()
@@ -759,17 +766,28 @@ def _sort_records(
 
 
 def _record_timestamp(record: TranscriptRecord) -> datetime.datetime:
+    fallback = datetime.datetime.min
     for value in (record.received_date, record.email_date, record.source_created):
         if not value:
             continue
         try:
-            parsed = datetime.datetime.fromisoformat(value)
-            if parsed.tzinfo is None:
-                parsed = parsed.replace(tzinfo=datetime.timezone.utc)
-            return parsed
+            fallback = datetime.datetime.fromisoformat(value).replace(tzinfo=None)
+            break
         except ValueError:
             continue
-    return datetime.datetime.min.replace(tzinfo=datetime.timezone.utc)
+
+    voicemail_date = _voicemail_date(record)
+    if voicemail_date is None:
+        return fallback
+    voicemail_time = fallback.time()
+    if record.voicemail_time:
+        try:
+            voicemail_time = datetime.datetime.strptime(
+                record.voicemail_time, "%I:%M %p"
+            ).time()
+        except ValueError:
+            logging.warning("Invalid voicemail time in transcript %s", record.filename)
+    return datetime.datetime.combine(voicemail_date, voicemail_time)
 
 
 def _record_to_dict(record: TranscriptRecord) -> dict[str, Any]:

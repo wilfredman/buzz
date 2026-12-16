@@ -188,6 +188,59 @@ def test_received_and_voicemail_dates_in_web_and_index(tmp_path):
     assert data["voicemail_time"] == "01:53 PM"
 
 
+def test_transcripts_sort_by_voicemail_date_and_time(tmp_path):
+    fixtures = {
+        "morning.txt": (
+            "Received date: 2026-11-06 15:00:00-05:00\n"
+            "Voicemail date: November 05, 2026\nVoicemail time: 09:00 AM"
+        ),
+        "afternoon.txt": (
+            "Received date: 2026-11-06 10:00:00-05:00\n"
+            "Voicemail date: November 05, 2026\nVoicemail time: 01:53 PM"
+        ),
+        "fallback.txt": "Received date: 2026-11-05 12:00:00-05:00",
+        "next-day.txt": (
+            "Received date: 2026-11-05 08:00:00-05:00\n"
+            "Voicemail date: November 06, 2026\nVoicemail time: 12:01 AM"
+        ),
+    }
+    for name, metadata in fixtures.items():
+        (tmp_path / name).write_text(
+            f"{metadata}\n\nTranscript:\n{name}", encoding="utf-8"
+        )
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+
+    page = client.get("/?date=2026-11-05").data
+    assert page.index(b"afternoon.txt") < page.index(b"fallback.txt") < page.index(b"morning.txt")
+    page = client.get("/?date=2026-11-05&sort=oldest").data
+    assert page.index(b"morning.txt") < page.index(b"fallback.txt") < page.index(b"afternoon.txt")
+    records = client.get("/api/transcripts").get_json()
+    assert [record["filename"] for record in records] == [
+        "next-day.txt", "afternoon.txt", "fallback.txt", "morning.txt",
+    ]
+
+
+@pytest.mark.parametrize("time", ["", "invalid"])
+def test_sort_uses_received_time_when_voicemail_time_unavailable(tmp_path, time, caplog):
+    (tmp_path / "fallback.txt").write_text(
+        "Received date: 2026-11-06 12:00:00-05:00\n"
+        f"Voicemail date: November 05, 2026\nVoicemail time: {time}\n\n"
+        "Transcript:\nFallback.",
+        encoding="utf-8",
+    )
+    (tmp_path / "afternoon.txt").write_text(
+        "Received date: 2026-11-05 11:00:00-05:00\n"
+        "Voicemail date: November 05, 2026\nVoicemail time: 01:53 PM\n\n"
+        "Transcript:\nAfternoon.",
+        encoding="utf-8",
+    )
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+    page = client.get("/?date=2026-11-05").data
+    assert page.index(b"afternoon.txt") < page.index(b"fallback.txt")
+    if time:
+        assert "Invalid voicemail time" in caplog.text
+
+
 def test_calendar_refreshes_cached_date_when_transcript_is_unchanged(tmp_path):
     (tmp_path / "voicemail.txt").write_text(
         "Received date: 2026-11-05 14:00:00-05:00\n"

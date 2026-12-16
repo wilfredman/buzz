@@ -318,8 +318,12 @@ message reprocessing. The calendar initially shows today's transcripts in the
 server's local time zone; select another day or navigate months to view its
 transcripts. The calendar uses the voicemail date when available, otherwise
 the received date, email date, or source creation date. Text and phone searches
-apply to the selected day. Transcripts without a usable date are available
-under **Undated transcripts**.
+apply to the selected day. Listings sort newest first by voicemail date and
+time by default, using the displayed wall-clock values without assuming a
+voicemail timezone. When the voicemail date or time is unavailable, the
+corresponding received, email, or source time is used; a date without any
+available time sorts at the start of that day. Transcripts without a usable
+date are available under **Undated transcripts**.
 
 The web app caches transcript contents in a SQLite index under Buzz's
 current-user cache directory, in `transcript-indexes`. The index contains
