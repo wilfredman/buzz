@@ -5,11 +5,13 @@ import os
 import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from PyQt6.QtCore import QLockFile
 
-from buzz.gmail import GmailHistoryExpired
+from buzz.gmail import GmailError, GmailHistoryExpired
 from buzz.gmail_job_queue import GmailJobQueue, run_gmail_jobs
 from buzz.gmail_pubsub import (
     GmailHistoryProcessor,
@@ -581,7 +583,13 @@ def test_history_processor_reprocesses_exact_message(monkeypatch, tmp_path):
                 email_datetime=datetime.datetime(2026, 12, 11, 10, 30),
                 filename="voicemail.mp3",
                 message_id="message-1",
-            )
+            ),
+            SimpleNamespace(
+                path=f"{output_directory}/second.mp3",
+                email_datetime=datetime.datetime(2026, 12, 11, 10, 30),
+                filename="voicemail.mp3",
+                message_id="message-1",
+            ),
         ],
     )
     monkeypatch.setattr(
@@ -602,13 +610,37 @@ def test_history_processor_reprocesses_exact_message(monkeypatch, tmp_path):
             gmail_message_id,
         ),
     )
+    old = tmp_path / "voicemail.txt"
+    old.write_text("Gmail message ID: message-1\n\nTranscript:\nold", encoding="utf-8")
+    other = tmp_path / "other.txt"
+    other.write_text("Gmail message ID: message-2\n\nTranscript:\nother", encoding="utf-8")
+    staged = tmp_path / ".buzz-gmail-reprocess-interrupted" / "incomplete.txt"
+    staged.parent.mkdir()
+    staged.write_text("Gmail message ID: message-1\n\nTranscript:\npartial", encoding="utf-8")
+
+    def run(tasks):
+        runner.tasks.extend(tasks)
+        assert old.exists()
+        for index, task in enumerate(tasks):
+            (Path(task[3]) / old.name).write_text(
+                f"Gmail message ID: message-1\n\nTranscript:\nnew {index}",
+                encoding="utf-8",
+            )
+
+    monkeypatch.setattr(runner, "run", run)
 
     processor.reprocess_message_id("message-1")
 
-    assert len(runner.tasks) == 1
+    assert len(runner.tasks) == 2
+    assert not old.exists()
+    assert other.exists()
+    assert staged.exists()
+    replacement = tmp_path / "voicemail (1).txt"
+    assert replacement.read_text(encoding="utf-8").endswith("new 0")
+    assert (tmp_path / "voicemail (2).txt").read_text(encoding="utf-8").endswith("new 1")
 
 
-def test_reprocess_exact_message_keeps_id_unprocessed_on_failure(
+def test_reprocess_exact_message_preserves_processed_state_on_failure(
     monkeypatch, tmp_path
 ):
     state_file = tmp_path / "history.json"
@@ -632,7 +664,7 @@ def test_reprocess_exact_message_keeps_id_unprocessed_on_failure(
     monkeypatch.setattr(
         processor,
         "_transcribe_messages",
-        lambda message_ids: (_ for _ in ()).throw(
+        lambda message_ids, directory: (_ for _ in ()).throw(
             RuntimeError("transcription failed")
         ),
     )
@@ -644,7 +676,50 @@ def test_reprocess_exact_message_keeps_id_unprocessed_on_failure(
     else:
         raise AssertionError("Expected RuntimeError")
 
-    assert "message-1" not in processor.processed_message_ids
+    assert "message-1" in processor.processed_message_ids
+
+
+def test_reprocess_failure_or_missing_audio_preserves_old_transcript(monkeypatch, tmp_path):
+    old = tmp_path / "old.txt"
+    old.write_text("Gmail message ID: message-1\n\nTranscript:\nold", encoding="utf-8")
+    processor = GmailHistoryProcessor(object(), str(tmp_path / "history.json"), str(tmp_path),
+                                      FakeTaskRunner())
+
+    def fail(message_ids, directory):
+        (Path(directory) / "partial.txt").write_text("partial", encoding="utf-8")
+        raise RuntimeError("transcription failed")
+
+    monkeypatch.setattr(processor, "_transcribe_messages", fail)
+    with pytest.raises(RuntimeError, match="transcription failed"):
+        processor.reprocess_message_id("message-1")
+    assert old.read_text(encoding="utf-8").endswith("old")
+
+    monkeypatch.setattr(processor, "_transcribe_messages", lambda ids, directory: [])
+    with pytest.raises(GmailError, match="no audio attachments"):
+        processor.reprocess_message_id("message-1")
+    assert old.read_text(encoding="utf-8").endswith("old")
+
+
+def test_reprocess_preserves_old_transcript_if_publication_fails(monkeypatch, tmp_path):
+    old = tmp_path / "old.txt"
+    old.write_text("Gmail message ID: message-1\n\nTranscript:\nold", encoding="utf-8")
+    processor = GmailHistoryProcessor(object(), str(tmp_path / "history.json"), str(tmp_path),
+                                      FakeTaskRunner())
+
+    def transcribe(message_ids, directory):
+        path = Path(directory) / "new.txt"
+        path.write_text("Gmail message ID: message-1\n\nTranscript:\nnew", encoding="utf-8")
+        return [path]
+
+    monkeypatch.setattr(processor, "_transcribe_messages", transcribe)
+    monkeypatch.setattr(
+        "buzz.gmail_pubsub.shutil.copyfileobj",
+        lambda src, dst: (_ for _ in ()).throw(OSError("disk full")),
+    )
+    with pytest.raises(OSError, match="disk full"):
+        processor.reprocess_message_id("message-1")
+    assert old.read_text(encoding="utf-8").endswith("old")
+    assert not (tmp_path / "new.txt").exists()
 
 
 class FakeMessage:
@@ -722,6 +797,26 @@ def test_pubsub_acknowledges_only_after_durable_enqueue(tmp_path):
     subscriber.callback(message)
     assert message.acked
     assert queue.claim(10**12)[:3] == ("history:101", "history", "101")
+
+
+def test_reprocess_does_not_remove_transcript_edited_during_processing(monkeypatch, tmp_path):
+    old = tmp_path / "old.txt"
+    old.write_text("Gmail message ID: message-1\n\nTranscript:\nold", encoding="utf-8")
+    processor = GmailHistoryProcessor(
+        object(), str(tmp_path / "history.json"), str(tmp_path), FakeTaskRunner(),
+    )
+
+    def transcribe(message_ids, directory):
+        old.write_text("Gmail message ID: message-1\n\nTranscript:\nedited", encoding="utf-8")
+        path = Path(directory) / "new.txt"
+        path.write_text("Gmail message ID: message-1\n\nTranscript:\nnew", encoding="utf-8")
+        return [path]
+
+    monkeypatch.setattr(processor, "_transcribe_messages", transcribe)
+    with pytest.raises(GmailError, match="changed during reprocessing"):
+        processor.reprocess_message_id("message-1")
+    assert old.read_text(encoding="utf-8").endswith("edited")
+    assert (tmp_path / "new.txt").read_text(encoding="utf-8").endswith("new")
 
 
 def test_pubsub_nacks_when_job_cannot_be_persisted():

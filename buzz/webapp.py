@@ -31,6 +31,7 @@ from waitress import serve
 from buzz.gmail import GmailError, create_gmail_service, get_message_attachment
 from buzz.headless import current_memory_usage
 from buzz.store.keyring_store import get_secret
+from buzz.transcript_text import parse_transcript_text, transcript_paths
 from buzz.transcriber.transcriber import SUPPORTED_EXTENSIONS
 
 
@@ -91,7 +92,7 @@ def load_transcripts(directory: str) -> list[TranscriptRecord]:
         raise WebAppError(f"Transcript directory does not exist: {directory}")
 
     records = []
-    for path in sorted(root.rglob("*.txt")):
+    for path in sorted(transcript_paths(root)):
         try:
             records.append(parse_transcript(path))
         except OSError as exc:
@@ -101,15 +102,7 @@ def load_transcripts(directory: str) -> list[TranscriptRecord]:
 
 def parse_transcript(path: Path) -> TranscriptRecord:
     content = path.read_text(encoding="utf-8")
-    metadata = {}
-    transcript = content
-
-    if "\n\nTranscript:\n" in content:
-        metadata_text, transcript = content.split("\n\nTranscript:\n", 1)
-        for line in metadata_text.splitlines():
-            key, separator, value = line.partition(":")
-            if separator:
-                metadata[key.strip()] = value.strip()
+    metadata, transcript = parse_transcript_text(content)
 
     record_id = hashlib.sha256(str(path.resolve()).encode("utf-8")).hexdigest()[:16]
     return TranscriptRecord(
@@ -203,7 +196,7 @@ class TranscriptIndex:
             )
         }
         found = set()
-        for path in sorted(self.root.rglob("*.txt")):
+        for path in sorted(transcript_paths(self.root)):
             path_string = str(path)
             found.add(path_string)
             signature = self._signature(path)

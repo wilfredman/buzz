@@ -328,6 +328,9 @@ To reprocess a deleted or missing transcript, expand **Reprocess a Gmail
 message** on the main page and enter the Gmail message ID. The listener
 downloads and transcribes that exact message again. The message ID is also
 shown in TXT details for transcripts created by the Gmail listener.
+After all replacement transcripts are written successfully, older TXT
+transcripts with the same Gmail message ID are removed. A failed
+transcription leaves the older files in place.
 
 The web command uses Waitress instead of Flask's development server. It binds
 to `127.0.0.1` by default. Use `--source-directory` when source audio/video is

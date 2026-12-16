@@ -3,6 +3,7 @@ import hashlib
 import json
 import logging
 import os
+import shutil
 import sqlite3
 import tempfile
 import threading
@@ -37,6 +38,7 @@ from buzz.model_loader import (
     TranscriptionModel,
     WhisperModelSize,
 )
+from buzz.transcript_text import REPROCESS_STAGING_PREFIX, parse_transcript_text, transcript_paths
 from buzz.transcriber.transcriber import (
     FileTranscriptionOptions,
     FileTranscriptionTask,
@@ -155,18 +157,70 @@ class GmailHistoryProcessor:
 
     def reprocess_message_id(self, message_id: str) -> None:
         with self._lock:
-            self.processed_message_ids.discard(message_id)
+            previous = self._find_message_transcripts(message_id)
+            with tempfile.TemporaryDirectory(
+                prefix=REPROCESS_STAGING_PREFIX, dir=self.output_directory,
+            ) as directory:
+                replacements = self._transcribe_messages({message_id}, directory)
+                if not replacements:
+                    raise GmailError("Gmail message has no audio attachments to reprocess")
+                self._publish_reprocessed_transcripts(replacements, previous)
+            self.processed_message_ids.add(message_id)
             self._write_processed_message_ids()
-            try:
-                self._transcribe_messages({message_id})
-            except Exception:
-                self._write_processed_message_ids()
-                raise
-            else:
-                self.processed_message_ids.add(message_id)
-                self._write_processed_message_ids()
 
-    def _transcribe_messages(self, message_ids: set[str]) -> None:
+    @staticmethod
+    def _transcript_signature(path: Path) -> tuple[int, int, int, int, int]:
+        stat = path.stat()
+        return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+    def _find_message_transcripts(self, message_id: str) -> dict[Path, tuple[int, ...]]:
+        previous = {}
+        for path in transcript_paths(Path(self.output_directory)):
+            if not path.is_file():
+                continue
+            before = self._transcript_signature(path)
+            metadata, _ = parse_transcript_text(path.read_text(encoding="utf-8"))
+            after = self._transcript_signature(path)
+            if before != after:
+                raise GmailError(f"Transcript changed while being read: {path}")
+            if metadata.get("Gmail message ID") == message_id:
+                previous[path] = after
+        return previous
+
+    def _publish_reprocessed_transcripts(
+        self, replacements: list[Path], previous: dict[Path, tuple[int, ...]],
+    ) -> None:
+        published = []
+        try:
+            for source in replacements:
+                destination = Path(self.output_directory) / source.name
+                counter = 0
+                while True:
+                    try:
+                        target = destination.open("xb")
+                        break
+                    except FileExistsError:
+                        counter += 1
+                        destination = Path(self.output_directory) / (
+                            f"{source.stem} ({counter}){source.suffix}"
+                        )
+                published.append(destination)
+                with target, source.open("rb") as src:
+                    shutil.copyfileobj(src, target)
+        except Exception:
+            for path in published:
+                path.unlink(missing_ok=True)
+            raise
+
+        for path, original in previous.items():
+            if self._transcript_signature(path) != original:
+                raise GmailError(f"Transcript changed during reprocessing: {path}")
+        for path in previous:
+            path.unlink()
+
+    def _transcribe_messages(
+        self, message_ids: set[str], staging_directory: str | None = None,
+    ) -> list[Path]:
         with tempfile.TemporaryDirectory(prefix="buzz-gmail-history-") as temp_dir:
             attachments = []
             for message_id in sorted(message_ids):
@@ -178,27 +232,47 @@ class GmailHistoryProcessor:
 
             if attachments:
                 self.task_runner.prepare()
+            output_directories = []
+            for index in range(len(attachments)):
+                if staging_directory is None:
+                    output_directories.append(self.output_directory)
+                else:
+                    path = Path(staging_directory) / str(index)
+                    path.mkdir()
+                    output_directories.append(str(path))
             tasks = [
                 create_transcription_task(
                     attachment.path,
                     attachment.email_datetime,
                     attachment.filename,
-                    self.output_directory,
+                    output_directory,
                     self.model_size,
                     self.prompt,
                     attachment.message_id,
                 )
-                for attachment in attachments
+                for attachment, output_directory in zip(attachments, output_directories)
             ]
             try:
                 self.task_runner.run(tasks)
             except Exception:
-                for message_id in message_ids:
-                    cleanup_interrupted_transcription(
-                        self.output_directory,
-                        message_id,
-                    )
+                if staging_directory is None:
+                    for message_id in message_ids:
+                        cleanup_interrupted_transcription(
+                            self.output_directory,
+                            message_id,
+                        )
                 raise
+            replacements = []
+            if staging_directory is not None:
+                for directory in output_directories:
+                    outputs = list(Path(directory).glob("*.txt"))
+                    if len(outputs) != 1:
+                        raise GmailError("Reprocessing did not produce exactly one transcript")
+                    metadata, _ = parse_transcript_text(outputs[0].read_text(encoding="utf-8"))
+                    if metadata.get("Gmail message ID") not in message_ids:
+                        raise GmailError("Reprocessed transcript has an unexpected Gmail message ID")
+                    replacements.append(outputs[0])
+            return replacements
 
     def stop(self) -> None:
         self.stop_event.set()

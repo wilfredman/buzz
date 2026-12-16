@@ -153,6 +153,14 @@ def test_load_and_parse_transcript(tmp_path):
     assert load_transcripts(str(tmp_path))[0].record_id == record.record_id
 
 
+def test_staged_reprocessing_transcripts_are_not_listed(tmp_path):
+    staged = tmp_path / ".buzz-gmail-reprocess-pending" / "partial.txt"
+    staged.parent.mkdir()
+    staged.write_text("Gmail message ID: test\n\nTranscript:\npartial", encoding="utf-8")
+    assert load_transcripts(str(tmp_path)) == []
+    assert webapp.TranscriptIndex(str(tmp_path)).search("", "", "") == []
+
+
 def test_index_reuses_unchanged_files_and_tracks_changes(tmp_path, monkeypatch):
     transcript = tmp_path / "voicemail.txt"
     transcript.write_text("First message", encoding="utf-8")
