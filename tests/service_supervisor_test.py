@@ -176,7 +176,7 @@ def test_tray_displays_watch_result_and_warns_on_failure(tmp_path):
 def test_health_checks_owned_service_with_authentication():
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
-            if self.path == "/health" and self.headers.get("Authorization") == "Basic dXNlcjpwYXNz":
+            if self.path == "/health" and self.headers.get("X-Buzz-Health-Token") == "health-secret":
                 self.send_response(200)
                 self.end_headers()
                 self.wfile.write(b'{"status":"ok"}')
@@ -193,8 +193,8 @@ def test_health_checks_owned_service_with_authentication():
     try:
         process = SimpleNamespace(pid=os.getpid())
         port = server.server_address[1]
-        assert _check_health(process, port, False, "user", "pass") == (True, "")
-        assert not _check_health(process, port, False, "user", "wrong")[0]
+        assert _check_health(process, port, False, "health-secret") == (True, "")
+        assert not _check_health(process, port, False, "wrong")[0]
     finally:
         server.shutdown()
         server.server_close()
@@ -208,7 +208,7 @@ def test_health_does_not_send_credentials_to_unowned_port(monkeypatch):
         raise AssertionError("Should not connect to another process")
 
     monkeypatch.setattr(service_supervisor.http.client, "HTTPConnection", unexpected_connection)
-    assert not _check_health(SimpleNamespace(pid=1), 8000, False, "user", "secret")[0]
+    assert not _check_health(SimpleNamespace(pid=1), 8000, False, "secret")[0]
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Uses Windows process termination")

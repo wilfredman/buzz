@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sign in to Buzz</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 3rem auto; max-width: 24rem; padding: 0 1rem; color: #222; }
+    label { display: block; margin-top: 1rem; }
+    input, button { box-sizing: border-box; font: inherit; padding: .6rem; width: 100%; }
+    button { margin-top: 1rem; }
+    .error { color: #a00; }
+  </style>
+</head>
+<body>
+  <h1>Sign in to Buzz</h1>
+  {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+  <form method="post">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label for="username">Username</label>
+    <input id="username" name="username" autocomplete="username" required>
+    <label for="password">Password</label>
+    <input id="password" name="password" type="password" autocomplete="current-password" required>
+    <button type="submit">Sign in</button>
+  </form>
+</body>
+</html>

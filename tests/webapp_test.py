@@ -1,4 +1,3 @@
-import base64
 import datetime
 import hmac
 import os
@@ -18,9 +17,83 @@ def isolate_transcript_index(tmp_path, monkeypatch):
     monkeypatch.setattr(webapp, "user_cache_dir", lambda name: str(cache))
 
 
-def _auth_header(username="admin", password="secret"):
-    value = base64.b64encode(f"{username}:{password}".encode()).decode()
-    return {"Authorization": f"Basic {value}"}
+def _logged_in(app):
+    client = app.test_client()
+    client.get("/login")
+    with client.session_transaction() as state:
+        csrf = state["login_csrf"]
+    response = client.post(
+        "/login", data={"username": "admin", "password": "secret", "csrf_token": csrf}
+    )
+    assert response.status_code == 302
+    return client
+
+
+def test_login_logout_and_session_security(tmp_path):
+    app = create_app(str(tmp_path), "admin", "secret")
+    client = app.test_client()
+    assert client.get("/api/transcripts").status_code == 401
+    assert client.get(
+        "/api/transcripts", headers={"Authorization": "Basic YWRtaW46c2VjcmV0"}
+    ).status_code == 401
+    assert client.post("/login", data={"username": "admin", "password": "secret"}).status_code == 400
+    login_page = client.get("/login")
+    cookie = login_page.headers["Set-Cookie"]
+    assert "Secure" in cookie and "HttpOnly" in cookie and "SameSite=Strict" in cookie
+    with client.session_transaction() as state:
+        csrf = state["login_csrf"]
+    assert client.post("/login", data={
+        "username": "admin", "password": "secret", "csrf_token": csrf,
+    }).status_code == 302
+    assert client.get("/api/transcripts").status_code == 200
+    saved_cookie = client.get_cookie("session")
+    assert saved_cookie is not None
+    assert client.post("/logout").status_code == 400
+    token = webapp._action_token(app, "global", "logout")
+    assert client.post("/logout", data={"csrf_token": token}).status_code == 302
+    assert client.get("/api/transcripts").status_code == 401
+    client.set_cookie("session", saved_cookie.value)
+    assert client.get("/api/transcripts").status_code == 401
+
+
+def test_login_attempts_are_throttled_and_recover(tmp_path, monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr(webapp.time, "monotonic", lambda: clock[0])
+    client = create_app(str(tmp_path), "admin", "secret").test_client()
+    client.get("/login")
+    with client.session_transaction() as state:
+        csrf = state["login_csrf"]
+    data = {"username": "admin", "password": "wrong", "csrf_token": csrf}
+    for _ in range(5):
+        assert client.post("/login", data=data).status_code == 401
+    data["password"] = "secret"
+    assert client.post("/login", data=data).status_code == 429
+    other = client.application.test_client()
+    other.get("/login")
+    with other.session_transaction() as state:
+        other_csrf = state["login_csrf"]
+    assert other.post("/login", data={
+        "username": "admin", "password": "secret", "csrf_token": other_csrf,
+    }).status_code == 429
+    clock[0] += 301
+    assert client.post("/login", data=data).status_code == 302
+
+
+def test_health_token_does_not_grant_transcript_access(tmp_path):
+    client = create_app(str(tmp_path), "admin", "secret", health_token="test-token").test_client()
+    headers = {"X-Buzz-Health-Token": "test-token"}
+    assert client.get("/health").status_code == 401
+    assert client.get("/health", headers=headers).status_code == 200
+    assert client.get("/api/transcripts", headers=headers).status_code == 401
+
+
+def test_session_expires(tmp_path, monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr(webapp.time, "monotonic", lambda: clock[0])
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+    assert client.get("/api/transcripts").status_code == 200
+    clock[0] += 8 * 60 * 60
+    assert client.get("/api/transcripts").status_code == 401
 
 
 def test_load_and_parse_transcript(tmp_path):
@@ -53,12 +126,12 @@ def test_index_reuses_unchanged_files_and_tracks_changes(tmp_path, monkeypatch):
         return original_parse(path)
 
     monkeypatch.setattr(webapp, "parse_transcript", track_parse)
-    client = create_app(str(tmp_path), "admin", "secret").test_client()
-    assert client.get("/api/transcripts", headers=_auth_header()).get_json()[0]["transcript"] == (
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+    assert client.get("/api/transcripts").get_json()[0]["transcript"] == (
         "First message"
     )
     assert len(reads) == 1
-    assert client.get("/health", headers=_auth_header()).get_json()["transcript_count"] == 1
+    assert client.get("/health").get_json()["transcript_count"] == 1
     assert len(reads) == 1
 
     before = transcript.stat()
@@ -67,14 +140,14 @@ def test_index_reuses_unchanged_files_and_tracks_changes(tmp_path, monkeypatch):
     added = tmp_path / "nested" / "new.txt"
     added.parent.mkdir()
     added.write_text("Another voicemail", encoding="utf-8")
-    results = client.get("/api/transcripts", headers=_auth_header()).get_json()
+    results = client.get("/api/transcripts").get_json()
     assert {record["transcript"] for record in results} == {"Other message", "Another voicemail"}
     assert len(reads) == 3
 
     removed_id = original_parse(transcript).record_id
     transcript.unlink()
-    assert client.get(f"/transcript/{removed_id}", headers=_auth_header()).status_code == 404
-    assert client.get("/health", headers=_auth_header()).get_json()["transcript_count"] == 1
+    assert client.get(f"/transcript/{removed_id}").status_code == 404
+    assert client.get("/health").get_json()["transcript_count"] == 1
     assert len(reads) == 3
 
 
@@ -157,16 +230,17 @@ def test_web_app_requires_auth_and_filters(tmp_path):
     app = create_app(str(tmp_path), "admin", "secret")
     client = app.test_client()
 
-    assert client.get("/").status_code == 401
+    assert client.get("/").status_code == 302
+    client = _logged_in(app)
 
     response = client.get(
-        "/api/transcripts?phone=6133771287", headers=_auth_header()
+        "/api/transcripts?phone=6133771287"
     )
     assert response.status_code == 200
     assert len(response.get_json()) == 1
 
     response = client.get(
-        "/api/transcripts?phone=5551234567", headers=_auth_header()
+        "/api/transcripts?phone=5551234567"
     )
     assert response.status_code == 200
     assert response.get_json() == []
@@ -182,10 +256,10 @@ def test_web_app_detail_page(tmp_path):
     )
     record = parse_transcript(transcript_path)
     app = create_app(str(tmp_path), "admin", "secret")
-    client = app.test_client()
+    client = _logged_in(app)
 
     response = client.get(
-        f"/transcript/{record.record_id}", headers=_auth_header()
+        f"/transcript/{record.record_id}"
     )
     assert response.status_code == 200
     assert b"A voicemail transcript." in response.data
@@ -202,10 +276,10 @@ def test_web_pages_hide_extracted_date_and_time(tmp_path):
     )
     transcript_path.write_text(content, encoding="utf-8")
     record = parse_transcript(transcript_path)
-    client = create_app(str(tmp_path), "admin", "secret").test_client()
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
 
     for path in ("/?date=2026-12-11", f"/transcript/{record.record_id}"):
-        response = client.get(path, headers=_auth_header())
+        response = client.get(path)
         assert response.status_code == 200
         assert b"Extracted date" not in response.data
         assert b"Extracted time" not in response.data
@@ -214,7 +288,7 @@ def test_web_pages_hide_extracted_date_and_time(tmp_path):
         assert b"416-555-0123" in response.data
         assert b"2026-12-11" in response.data
 
-    data = client.get("/api/transcripts", headers=_auth_header()).get_json()
+    data = client.get("/api/transcripts").get_json()
     assert data[0]["extracted_date"] == "January 21st"
     assert data[0]["extracted_time"] == "7:42 p.m."
     assert transcript_path.read_text(encoding="utf-8") == content
@@ -230,10 +304,10 @@ def test_web_app_displays_gmail_message_id(tmp_path):
     )
     record = parse_transcript(transcript_path)
     app = create_app(str(tmp_path), "admin", "secret")
-    client = app.test_client()
+    client = _logged_in(app)
 
     response = client.get(
-        f"/transcript/{record.record_id}", headers=_auth_header()
+        f"/transcript/{record.record_id}"
     )
 
     assert response.status_code == 200
@@ -249,9 +323,9 @@ def test_web_app_main_page_displays_gmail_message_id(tmp_path):
         encoding="utf-8",
     )
     app = create_app(str(tmp_path), "admin", "secret")
-    client = app.test_client()
+    client = _logged_in(app)
 
-    response = client.get("/?date=undated", headers=_auth_header())
+    response = client.get("/?date=undated")
 
     assert response.status_code == 200
     assert b"Gmail message ID" in response.data
@@ -281,16 +355,16 @@ def test_web_app_plays_original_gmail_attachment(tmp_path, monkeypatch):
 
     monkeypatch.setattr("buzz.webapp.get_message_attachment", get_attachment)
     app = create_app(str(tmp_path), "admin", "secret")
-    client = app.test_client()
+    client = _logged_in(app)
     url = f"/transcript/{record.record_id}/attachment"
 
-    assert client.get(url).status_code == 401
+    assert app.test_client().get(url).status_code == 302
     for page in ("/?date=undated", f"/transcript/{record.record_id}"):
-        page_data = client.get(page, headers=_auth_header()).data
+        page_data = client.get(page).data
         assert url.encode() in page_data
         assert b'Download to play' in page_data
         assert b'<audio controls preload="none"' in page_data
-    response = client.get(url, headers=_auth_header())
+    response = client.get(url)
 
     assert response.status_code == 200
     assert response.data == b"original audio"
@@ -298,7 +372,7 @@ def test_web_app_plays_original_gmail_attachment(tmp_path, monkeypatch):
     assert response.mimetype == "audio/mpeg"
     assert response.headers["Cache-Control"] == "no-store"
     assert requests == [(service, message_id, "voicemail.mp3")]
-    response = client.get(url, headers={**_auth_header(), "Range": "bytes=0-7"})
+    response = client.get(url, headers={"Range": "bytes=0-7"})
     assert response.status_code == 206
     assert response.data == b"original"
 
@@ -311,11 +385,11 @@ def test_web_app_attachment_unavailable_without_matching_metadata(tmp_path):
         encoding="utf-8",
     )
     record = parse_transcript(transcript_path)
-    client = create_app(str(tmp_path), "admin", "secret").test_client()
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
 
-    assert b"Download to play" not in client.get("/", headers=_auth_header()).data
+    assert b"Download to play" not in client.get("/").data
     response = client.get(
-        f"/transcript/{record.record_id}/attachment", headers=_auth_header()
+        f"/transcript/{record.record_id}/attachment"
     )
     assert response.status_code == 404
 
@@ -329,19 +403,19 @@ def test_web_app_reports_gmail_attachment_errors(tmp_path, monkeypatch):
         encoding="utf-8",
     )
     record = parse_transcript(transcript_path)
-    client = create_app(str(tmp_path), "admin", "secret").test_client()
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
     monkeypatch.setattr("buzz.webapp.create_gmail_service", lambda **kwargs: object())
     monkeypatch.setattr(
         "buzz.webapp.get_message_attachment", lambda *args: None
     )
     url = f"/transcript/{record.record_id}/attachment"
-    assert client.get(url, headers=_auth_header()).status_code == 404
+    assert client.get(url).status_code == 404
 
     def fail(*args):
         raise GmailError("Gmail unavailable")
 
     monkeypatch.setattr("buzz.webapp.get_message_attachment", fail)
-    response = client.get(url, headers=_auth_header())
+    response = client.get(url)
     assert response.status_code == 502
     assert b"Could not retrieve the original Gmail attachment" in response.data
 
@@ -359,9 +433,9 @@ def test_calendar_defaults_to_today_and_groups_selected_day(tmp_path):
             f"Transcript:\n{text}",
             encoding="utf-8",
         )
-    client = create_app(str(tmp_path), "admin", "secret").test_client()
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
 
-    response = client.get("/", headers=_auth_header())
+    response = client.get("/")
     assert response.status_code == 200
     assert today.isoformat().encode() in response.data
     assert b"First today" in response.data
@@ -369,7 +443,7 @@ def test_calendar_defaults_to_today_and_groups_selected_day(tmp_path):
     assert b"Yesterday only" not in response.data
     assert response.data.count(b"<article>") == 1
 
-    response = client.get(f"/?date={yesterday.isoformat()}", headers=_auth_header())
+    response = client.get(f"/?date={yesterday.isoformat()}")
     assert b"Yesterday only" in response.data
     assert b"First today" not in response.data
     assert b"Second today" not in response.data
@@ -394,10 +468,10 @@ def test_calendar_navigation_search_date_priority_and_undated(tmp_path):
     }
     for name, content in fixtures.items():
         (tmp_path / name).write_text(content, encoding="utf-8")
-    client = create_app(str(tmp_path), "admin", "secret").test_client()
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
 
     response = client.get(
-        "/?date=2028-02-29&q=match&sort=oldest", headers=_auth_header()
+        "/?date=2028-02-29&q=match&sort=oldest"
     )
     assert response.status_code == 200
     assert b"February 2028" in response.data
@@ -412,16 +486,16 @@ def test_calendar_navigation_search_date_priority_and_undated(tmp_path):
     assert b"sort=oldest" in response.data
 
     response = client.get(
-        "/?date=2028-02-29&month=2028-03&q=match", headers=_auth_header()
+        "/?date=2028-02-29&month=2028-03&q=match"
     )
     assert b"March 2028" in response.data
     assert b"First match." in response.data
     assert b"Other day match." not in response.data
 
-    response = client.get("/?date=2028-02-28", headers=_auth_header())
+    response = client.get("/?date=2028-02-28")
     assert b"No transcripts match this day and these filters." in response.data
 
-    response = client.get("/?date=undated", headers=_auth_header())
+    response = client.get("/?date=undated")
     assert b"Transcript without date." in response.data
     assert b"First match." not in response.data
 
@@ -430,8 +504,8 @@ def test_calendar_navigation_search_date_priority_and_undated(tmp_path):
     "query", ["date=2028-02-30", "date=20280229", "month=2028-13", "month=2028-2"]
 )
 def test_calendar_rejects_invalid_date_or_month(tmp_path, query):
-    client = create_app(str(tmp_path), "admin", "secret").test_client()
-    assert client.get(f"/?{query}", headers=_auth_header()).status_code == 400
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+    assert client.get(f"/?{query}").status_code == 400
 
 
 def test_calendar_context_survives_detail_and_delete(tmp_path):
@@ -442,10 +516,10 @@ def test_calendar_context_survives_detail_and_delete(tmp_path):
     )
     record = parse_transcript(transcript_path)
     app = create_app(str(tmp_path), "admin", "secret")
-    client = app.test_client()
+    client = _logged_in(app)
     context = "date=2028-02-29&month=2028-02&q=message&sort=oldest"
     detail = client.get(
-        f"/transcript/{record.record_id}?{context}", headers=_auth_header()
+        f"/transcript/{record.record_id}?{context}"
     )
     assert b'date=2028-02-29&amp;month=2028-02&amp;q=message' in detail.data
     token = hmac.new(
@@ -457,7 +531,6 @@ def test_calendar_context_survives_detail_and_delete(tmp_path):
     response = client.post(
         f"/transcript/{record.record_id}/delete?{context}",
         data={"delete_token": token, "confirm": "DELETE"},
-        headers=_auth_header(),
     )
     assert response.status_code == 302
     assert "date=2028-02-29" in response.location
@@ -474,10 +547,10 @@ def test_phone_search_falls_back_to_transcript_digits(tmp_path):
         encoding="utf-8",
     )
     app = create_app(str(tmp_path), "admin", "secret")
-    client = app.test_client()
+    client = _logged_in(app)
 
     response = client.get(
-        "/api/transcripts?phone=6472005706", headers=_auth_header()
+        "/api/transcripts?phone=6472005706"
     )
 
     assert response.status_code == 200
@@ -492,10 +565,10 @@ def test_phone_search_matches_txt_filename(tmp_path):
         encoding="utf-8",
     )
     app = create_app(str(tmp_path), "admin", "secret")
-    client = app.test_client()
+    client = _logged_in(app)
 
     response = client.get(
-        "/api/transcripts?phone=6472005706", headers=_auth_header()
+        "/api/transcripts?phone=6472005706"
     )
 
     assert response.status_code == 200
@@ -511,10 +584,10 @@ def test_phone_search_does_not_cross_field_boundaries(tmp_path):
         encoding="utf-8",
     )
     app = create_app(str(tmp_path), "admin", "secret")
-    client = app.test_client()
+    client = _logged_in(app)
 
     response = client.get(
-        "/api/transcripts?phone=4321", headers=_auth_header()
+        "/api/transcripts?phone=4321"
     )
 
     assert response.status_code == 200
@@ -535,13 +608,13 @@ def test_web_app_sorts_by_email_timestamp(tmp_path):
         encoding="utf-8",
     )
     app = create_app(str(tmp_path), "admin", "secret")
-    client = app.test_client()
+    client = _logged_in(app)
 
     newest = client.get(
-        "/api/transcripts?sort=newest", headers=_auth_header()
+        "/api/transcripts?sort=newest"
     )
     oldest = client.get(
-        "/api/transcripts?sort=oldest", headers=_auth_header()
+        "/api/transcripts?sort=oldest"
     )
 
     assert newest.status_code == 200
@@ -569,7 +642,7 @@ def test_web_app_deletes_txt_and_source_audio(tmp_path):
     )
     record = parse_transcript(transcript_path)
     app = create_app(str(tmp_path), "admin", "secret")
-    client = app.test_client()
+    client = _logged_in(app)
 
     token = hmac.new(
         app.config["DELETE_SECRET"],
@@ -579,7 +652,6 @@ def test_web_app_deletes_txt_and_source_audio(tmp_path):
     response = client.post(
         f"/transcript/{record.record_id}/delete",
         data={"delete_token": token, "confirm": "DELETE"},
-        headers=_auth_header(),
     )
 
     assert response.status_code == 302
@@ -599,12 +671,11 @@ def test_web_app_rejects_invalid_delete_token(tmp_path):
     )
     record = parse_transcript(transcript_path)
     app = create_app(str(tmp_path), "admin", "secret")
-    client = app.test_client()
+    client = _logged_in(app)
 
     response = client.post(
         f"/transcript/{record.record_id}/delete",
         data={"delete_token": "invalid", "confirm": "DELETE"},
-        headers=_auth_header(),
     )
 
     assert response.status_code == 400
@@ -625,7 +696,7 @@ def test_web_app_rejects_source_outside_transcript_directory(tmp_path):
     )
     record = parse_transcript(transcript_path)
     app = create_app(str(transcript_directory), "admin", "secret")
-    client = app.test_client()
+    client = _logged_in(app)
     token = hmac.new(
         app.config["DELETE_SECRET"],
         f"delete:{record.record_id}".encode("utf-8"),
@@ -635,7 +706,6 @@ def test_web_app_rejects_source_outside_transcript_directory(tmp_path):
     response = client.post(
         f"/transcript/{record.record_id}/delete",
         data={"delete_token": token, "confirm": "DELETE"},
-        headers=_auth_header(),
     )
 
     assert response.status_code == 500
@@ -656,7 +726,7 @@ def test_web_app_deletes_transcript_when_external_source_is_missing(tmp_path):
     )
     record = parse_transcript(transcript_path)
     app = create_app(str(transcript_directory), "admin", "secret")
-    client = app.test_client()
+    client = _logged_in(app)
     token = hmac.new(
         app.config["DELETE_SECRET"],
         f"delete:{record.record_id}".encode("utf-8"),
@@ -666,7 +736,6 @@ def test_web_app_deletes_transcript_when_external_source_is_missing(tmp_path):
     response = client.post(
         f"/transcript/{record.record_id}/delete",
         data={"delete_token": token, "confirm": "DELETE"},
-        headers=_auth_header(),
     )
 
     assert response.status_code == 302
@@ -694,7 +763,7 @@ def test_web_app_allows_source_in_separate_trusted_directory(tmp_path):
         "secret",
         source_directory=str(source_directory),
     )
-    client = app.test_client()
+    client = _logged_in(app)
     token = hmac.new(
         app.config["DELETE_SECRET"],
         f"delete:{record.record_id}".encode("utf-8"),
@@ -704,7 +773,6 @@ def test_web_app_allows_source_in_separate_trusted_directory(tmp_path):
     response = client.post(
         f"/transcript/{record.record_id}/delete",
         data={"delete_token": token, "confirm": "DELETE"},
-        headers=_auth_header(),
     )
 
     assert response.status_code == 302
@@ -714,9 +782,9 @@ def test_web_app_allows_source_in_separate_trusted_directory(tmp_path):
 
 def test_web_app_health_endpoint(tmp_path):
     app = create_app(str(tmp_path), "admin", "secret")
-    client = app.test_client()
+    client = _logged_in(app)
 
-    response = client.get("/health", headers=_auth_header())
+    response = client.get("/health")
 
     assert response.status_code == 200
     assert response.get_json()["status"] == "ok"
@@ -733,7 +801,7 @@ def test_web_app_queues_exact_gmail_reprocessing(tmp_path):
     )
     record = parse_transcript(transcript_path)
     app = create_app(str(tmp_path), "admin", "secret")
-    client = app.test_client()
+    client = _logged_in(app)
     token = hmac.new(
         app.config["DELETE_SECRET"],
         f"reprocess:{record.record_id}".encode("utf-8"),
@@ -743,7 +811,6 @@ def test_web_app_queues_exact_gmail_reprocessing(tmp_path):
     response = client.post(
         f"/transcript/{record.record_id}/reprocess",
         data={"reprocess_token": token, "confirm": "REPROCESS"},
-        headers=_auth_header(),
     )
 
     assert response.status_code == 302
@@ -755,7 +822,7 @@ def test_web_app_queues_exact_gmail_reprocessing(tmp_path):
 
 def test_web_app_queues_global_gmail_reprocessing(tmp_path):
     app = create_app(str(tmp_path), "admin", "secret")
-    client = app.test_client()
+    client = _logged_in(app)
     token = hmac.new(
         app.config["DELETE_SECRET"],
         "reprocess:global".encode("utf-8"),
@@ -769,7 +836,6 @@ def test_web_app_queues_global_gmail_reprocessing(tmp_path):
             "reprocess_token": token,
             "confirm": "REPROCESS",
         },
-        headers=_auth_header(),
     )
 
     assert response.status_code == 302

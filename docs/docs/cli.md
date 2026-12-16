@@ -284,7 +284,14 @@ The startup script prompts for the web username and password, stores the
 password in Windows Credential Manager, and starts the listener, Waitress
 server, and Caddy HTTPS proxy.
 
-Open `http://127.0.0.1:8000` in a browser. The app provides text search,
+Open `https://localhost:8443` in a browser after trusting Caddy's local
+certificate. Sign in with the configured web username and password. The login
+uses an HTTPS-only session cookie and expires after eight hours or when Buzz
+restarts. Five failed login attempts temporarily block further attempts for
+five minutes. Use **Sign out** when finished. Do not expose the HTTP backend
+directly to a network.
+
+The app provides text search,
 date filtering, phone filtering, transcript detail pages, and exact Gmail
 message reprocessing. The calendar initially shows today's transcripts in the
 server's local time zone; select another day or navigate months to view its

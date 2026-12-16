@@ -23,6 +23,10 @@
 </head>
 <body>
   <h1>Buzz transcripts</h1>
+  <form method="post" action="{{ url_for('logout') }}">
+    <input type="hidden" name="csrf_token" value="{{ logout_token }}">
+    <button type="submit">Sign out</button>
+  </form>
   <p>{{ records|length }} of {{ total }} transcripts shown</p>
   <form method="get">
     <input type="hidden" name="date" value="{{ date }}">

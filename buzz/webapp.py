@@ -14,6 +14,7 @@ import sqlite3
 import threading
 import time
 import uuid
+from collections import deque
 from collections.abc import Generator, Sequence
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass
@@ -22,7 +23,7 @@ from typing import Any
 
 from flask import (
     Flask, Response, abort, jsonify, redirect, render_template, request, send_file,
-    url_for,
+    session, url_for,
 )
 from platformdirs import user_cache_dir
 from waitress import serve
@@ -319,6 +320,7 @@ def create_app(
     username: str,
     password: str,
     source_directory: str | None = None,
+    health_token: str = "",
 ) -> Flask:
     if not username or not password:
         raise WebAppError(
@@ -326,23 +328,105 @@ def create_app(
         )
 
     app = Flask(__name__, template_folder="templates")
+    app.secret_key = secrets.token_bytes(32)
+    app.config.update(
+        SESSION_COOKIE_SECURE=True,
+        SESSION_COOKIE_HTTPONLY=True,
+        SESSION_COOKIE_SAMESITE="Strict",
+        MAX_CONTENT_LENGTH=16 * 1024,
+    )
     app.config["TRANSCRIPT_DIRECTORY"] = transcript_directory
     app.config["SOURCE_DIRECTORY"] = source_directory or transcript_directory
     app.config["DELETE_SECRET"] = secrets.token_bytes(32)
     transcript_index = TranscriptIndex(transcript_directory)
+    auth_lock = threading.Lock()
+    failed_attempts: deque[float] = deque()
+    active_sessions: dict[str, float] = {}
+    session_lifetime = 8 * 60 * 60
+
+    def authenticated() -> bool:
+        token = session.get("auth_id")
+        if not isinstance(token, str):
+            return False
+        now = time.monotonic()
+        with auth_lock:
+            expiration = active_sessions.get(token, 0)
+            if expiration <= now:
+                active_sessions.pop(token, None)
+                return False
+        return True
 
     @app.before_request
     def require_login() -> Response | None:
-        authorization = request.authorization
-        if (
-            authorization
-            and hmac.compare_digest(authorization.username or "", username)
-            and hmac.compare_digest(authorization.password or "", password)
-        ):
+        if request.endpoint in {"login", "static"}:
             return None
-        response = Response("Authentication required", 401)
-        response.headers["WWW-Authenticate"] = 'Basic realm="Buzz transcripts"'
+        if request.endpoint == "health" and health_token:
+            supplied = request.headers.get("X-Buzz-Health-Token", "")
+            if hmac.compare_digest(supplied.encode(), health_token.encode()):
+                return None
+        if authenticated():
+            return None
+        if request.path.startswith("/api/") or request.endpoint == "health":
+            return Response("Authentication required", status=401)
+        return redirect(url_for("login"))
+
+    @app.after_request
+    def protect_private_responses(response: Response) -> Response:
+        response.headers["Cache-Control"] = "no-store"
         return response
+
+    @app.route("/login", methods=["GET", "POST"])
+    def login():
+        if request.method == "GET":
+            session["login_csrf"] = secrets.token_urlsafe(32)
+            return render_template("login.html", csrf_token=session["login_csrf"])
+        csrf = session.get("login_csrf")
+        if (
+            not isinstance(csrf, str)
+            or not hmac.compare_digest(
+                request.form.get("csrf_token", "").encode(), csrf.encode()
+            )
+        ):
+            abort(400)
+        now = time.monotonic()
+        with auth_lock:
+            while failed_attempts and failed_attempts[0] <= now - 300:
+                failed_attempts.popleft()
+            if len(failed_attempts) >= 5:
+                return Response("Too many login attempts. Try again later.", status=429)
+            valid = (
+                hmac.compare_digest(request.form.get("username", "").encode(), username.encode())
+                and hmac.compare_digest(request.form.get("password", "").encode(), password.encode())
+            )
+            if not valid:
+                failed_attempts.append(now)
+                return render_template(
+                    "login.html", csrf_token=csrf, error="Invalid username or password."
+                ), 401
+            failed_attempts.clear()
+            for token, expiration in list(active_sessions.items()):
+                if expiration <= now:
+                    del active_sessions[token]
+            old_token = session.get("auth_id")
+            if isinstance(old_token, str):
+                active_sessions.pop(old_token, None)
+            token = secrets.token_urlsafe(32)
+            active_sessions[token] = now + session_lifetime
+        session.clear()
+        session["auth_id"] = token
+        return redirect(url_for("index"))
+
+    @app.post("/logout")
+    def logout():
+        token = session.get("auth_id")
+        expected = _action_token(app, "global", "logout")
+        if not hmac.compare_digest(request.form.get("csrf_token", "").encode(), expected.encode()):
+            abort(400)
+        if isinstance(token, str):
+            with auth_lock:
+                active_sessions.pop(token, None)
+        session.clear()
+        return redirect(url_for("login"))
 
     @app.get("/")
     def index():
@@ -389,6 +473,7 @@ def create_app(
             sort_order=sort_order,
             total=total,
             reprocess_token=_action_token(app, "global", "reprocess"),
+            logout_token=_action_token(app, "global", "logout"),
         )
 
     @app.get("/transcript/<record_id>")
@@ -720,6 +805,7 @@ def run_web_app(argv: list[str]) -> int:
             username,
             password,
             source_directory=args.source_directory,
+            health_token=os.environ.get("BUZZ_WEB_HEALTH_TOKEN", ""),
         )
         if args.debug:
             app.run(host=args.host, port=args.port, debug=True)

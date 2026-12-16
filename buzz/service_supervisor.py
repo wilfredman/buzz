@@ -1,9 +1,9 @@
 import argparse
-import base64
 import http.client
 import json
 import logging
 import os
+import secrets
 import shutil
 import sqlite3
 import subprocess
@@ -227,15 +227,14 @@ def _owns_port(process: subprocess.Popen, port: int) -> bool:
 
 
 def _check_health(
-    process: subprocess.Popen, port: int, https: bool, username: str, password: str,
+    process: subprocess.Popen, port: int, https: bool, health_token: str,
 ) -> tuple[bool, str]:
     if not _owns_port(process, port):
         return False, "service does not own its listening port"
-    auth = base64.b64encode(f"{username}:{password}".encode("utf-8")).decode("ascii")
     connection_type = http.client.HTTPSConnection if https else http.client.HTTPConnection
     connection = connection_type("localhost" if https else "127.0.0.1", port, timeout=3)
     try:
-        connection.request("GET", "/health", headers={"Authorization": f"Basic {auth}"})
+        connection.request("GET", "/health", headers={"X-Buzz-Health-Token": health_token})
         response = connection.getresponse()
         data = json.loads(response.read(65536))
         if response.status != 200 or not isinstance(data, dict) or data.get("status") != "ok":
@@ -346,6 +345,9 @@ class ServiceTray:
         env["PYTHONUNBUFFERED"] = "1"
         env.pop("BUZZ_WEB_PASSWORD", None)
         env["BUZZ_WEB_USERNAME"] = config.web_username
+        self.health_token = secrets.token_urlsafe(32)
+        web_env = env.copy()
+        web_env["BUZZ_WEB_HEALTH_TOKEN"] = self.health_token
         missing = str(Path(user_data_dir("Buzz")) / f"no-credential-file-{uuid.uuid4()}.json")
         self.listener = ManagedService(
             "Gmail listener",
@@ -367,7 +369,7 @@ class ServiceTray:
                 "--source-directory", config.output_directory,
                 "--port", str(config.web_port),
             ],
-            cwd, env, self.log_dir / "web.log",
+            cwd, web_env, self.log_dir / "web.log",
         )
         self.proxy = None
         if config.caddy_executable:
@@ -496,13 +498,13 @@ class ServiceTray:
             process = self.web.process
             self.checks["web"] = process, self.executor.submit(
                 _check_health, process, self.config.web_port, False,
-                self.config.web_username, self.password,
+                self.health_token,
             )
         if self.proxy and self.proxy.process and self.proxy.process.poll() is None and "proxy" not in self.checks:
             process = self.proxy.process
             self.checks["proxy"] = process, self.executor.submit(
                 _check_health, process, self.config.https_port, True,
-                self.config.web_username, self.password,
+                self.health_token,
             )
 
     def _finish_health_checks(self, now: float) -> None:
