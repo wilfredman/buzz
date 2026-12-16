@@ -324,11 +324,11 @@ class WhisperFileTranscriber(FileTranscriber):
             for segment in result.get("segments")
         ]
 
-    @classmethod
-    def transcribe_faster_whisper(cls, task: FileTranscriptionTask) -> List[Segment]:
-        # Use the already-resolved local model path so we never hit the network
-        model_size_or_path = task.model_path
-        if not model_size_or_path:
+    @staticmethod
+    def load_faster_whisper(
+        model_path: str, *, cpu_int8: bool = False,
+    ) -> faster_whisper.WhisperModel:
+        if not model_path:
             raise FileNotFoundError(
                 "Faster Whisper model is not available locally. "
                 "Check BUZZ_MODEL_ROOT and download the model into that cache first."
@@ -355,18 +355,23 @@ class WhisperFileTranscriber(FileTranscriber):
         # Check if user wants reduced GPU memory usage (int8 quantization)
         reduce_gpu_memory = os.getenv("BUZZ_REDUCE_GPU_MEMORY", "false") != "false"
         compute_type = "default"
-        if reduce_gpu_memory:
+        if reduce_gpu_memory or (cpu_int8 and device == "cpu"):
             compute_type = "int8" if device == "cpu" else "int8_float16"
             logging.debug(f"Using {compute_type} compute type for reduced memory usage")
 
-        model = faster_whisper.WhisperModel(
-            model_size_or_path=model_size_or_path,
+        return faster_whisper.WhisperModel(
+            model_size_or_path=model_path,
             download_root=model_root_dir,
             device=device,
             compute_type=compute_type,
-            cpu_threads=(os.cpu_count() or 8)//2,
+            cpu_threads=max(1, (os.cpu_count() or 8)//2),
         )
 
+    @classmethod
+    def transcribe_faster_whisper(
+        cls, task: FileTranscriptionTask, loaded_model: faster_whisper.WhisperModel | None = None,
+    ) -> List[Segment]:
+        model = loaded_model if loaded_model is not None else cls.load_faster_whisper(task.model_path)
         audio = whisper_audio.load_audio(task.file_path)
 
         batched_model = faster_whisper.BatchedInferencePipeline(model=model)

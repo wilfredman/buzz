@@ -228,6 +228,7 @@ put passwords, OAuth tokens, or service-account JSON in this file:
   "topic": "buzz-gmail",
   "subscription": "buzz-gmail-transcripts",
   "model_size": "small",
+  "model_engine": "whisper",
   "caddy_executable": "C:\\path\\to\\caddy.exe",
   "caddy_config": "C:\\path\\to\\Caddyfile"
 }
@@ -237,6 +238,10 @@ put passwords, OAuth tokens, or service-account JSON in this file:
 Change it in the service configuration and restart Buzz services to apply it.
 For a manually started web app, use `buzz web --title "My voicemail"` along
 with the other required options. Omit `web_title` to retain the default titles.
+
+Set `model_engine` to `fasterwhisper` to use Faster Whisper for Gmail, or
+`whisper` for OpenAI Whisper (the default). Faster Whisper uses int8 on the CPU
+and requires a separate model download. Restart the supervisor to apply changes.
 
 Omit both Caddy fields if HTTPS is configured separately. The Gmail OAuth
 credentials, token, Pub/Sub service account, and web password must already be in
@@ -399,6 +404,7 @@ The listener:
   the plaintext JSON files
 - Uses the `small` Whisper model by default; `--model-size` can select another
   model and `--prompt` can guide recognition of names or letter sequences
+- `--model-engine fasterwhisper` selects Faster Whisper with CPU int8 inference
 - For an existing Gmail message, `--reprocess-message-id` bypasses the
   processed-message cache and transcribes that exact message ID
 

@@ -53,6 +53,26 @@ class TestModelLoader:
         assert len(os.listdir(model_path)) > 0, "Model directory is empty"
 
 
+def test_faster_model_download_can_run_in_current_worker(tmp_path, monkeypatch):
+    from buzz import model_loader
+
+    monkeypatch.setattr(model_loader, "model_root_dir", str(tmp_path))
+    monkeypatch.setattr(
+        model_loader.huggingface_hub, "snapshot_download",
+        lambda *args, **kwargs: str(tmp_path),
+    )
+    monkeypatch.setattr(
+        model_loader.multiprocessing, "Process",
+        lambda *args, **kwargs: pytest.fail("Must not start a child process"),
+    )
+    model = TranscriptionModel(model_type=ModelType.FASTER_WHISPER)
+    progress = MagicMock()
+    assert model_loader.download_faster_whisper_model(
+        model, progress=progress, in_process=True,
+    ) == str(tmp_path)
+    assert (tmp_path / DOWNLOAD_COMPLETE_MARKER).is_file()
+
+
 class TestMapLanguageToMms:
     def test_empty_returns_english(self):
         assert map_language_to_mms("") == "eng"

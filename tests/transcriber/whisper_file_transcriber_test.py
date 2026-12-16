@@ -558,6 +558,16 @@ class TestWhisperFileTranscriber:
 
 
 class TestTranscribeFasterWhisper:
+    def test_cpu_int8_is_opt_in(self, monkeypatch):
+        monkeypatch.setattr(f"{MODULE}.cuda_works", lambda: False)
+        monkeypatch.delenv("BUZZ_REDUCE_GPU_MEMORY", raising=False)
+        with patch(f"{MODULE}.faster_whisper.WhisperModel") as model:
+            WhisperFileTranscriber.load_faster_whisper("model", cpu_int8=True)
+            assert model.call_args.kwargs["device"] == "cpu"
+            assert model.call_args.kwargs["compute_type"] == "int8"
+            WhisperFileTranscriber.load_faster_whisper("model")
+            assert model.call_args.kwargs["compute_type"] == "default"
+
     def test_raises_when_model_path_is_empty(self):
         task = FileTranscriptionTask(
             model_path="",
@@ -677,6 +687,18 @@ class TestTranscriberMetadata:
         assert saved_segment["words"][1] == {
             "start": 0.5, "end": 1.5, "word": " there", "probability": 0.61,
         }
+
+    def test_faster_whisper_reuses_supplied_model(self, metadata_dir):
+        task = self.make_task(ModelType.FASTER_WHISPER)
+        model = Mock()
+        pipeline = Mock()
+        pipeline.transcribe.return_value = (iter([]), {"language": "en"})
+        with patch(f"{MODULE}.faster_whisper.WhisperModel") as load, patch(
+            f"{MODULE}.faster_whisper.BatchedInferencePipeline", return_value=pipeline,
+        ) as pipeline_factory, patch(f"{MODULE}.whisper_audio.load_audio"):
+            WhisperFileTranscriber.transcribe_faster_whisper(task, loaded_model=model)
+        load.assert_not_called()
+        pipeline_factory.assert_called_once_with(model=model)
 
     def test_openai_whisper(self, metadata_dir):
         task = self.make_task(ModelType.WHISPER)

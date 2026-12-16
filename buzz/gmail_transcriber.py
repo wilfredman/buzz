@@ -4,6 +4,7 @@ import logging
 import multiprocessing
 import threading
 import time
+from functools import partial
 from multiprocessing.connection import Connection
 from typing import TYPE_CHECKING
 
@@ -11,27 +12,48 @@ if TYPE_CHECKING:
     from multiprocessing.connection import PipeConnection
 
 from buzz.headless import HeadlessTaskRunner
-from buzz.model_loader import ModelDownloader, TranscriptionModel, WhisperModelSize
+from buzz.gmail_engine import GmailEngine
+from buzz.model_loader import (
+    ModelDownloader, ModelType, TranscriptionModel, WhisperModelSize,
+    download_faster_whisper_model,
+)
 from buzz.transcriber.file_transcriber import FileTranscriber
 from buzz.transcriber.transcriber import FileTranscriptionTask, Segment
 
 
 def _whisper_worker(
-    connection: Connection | PipeConnection, model_size: WhisperModelSize,
+    connection: Connection | PipeConnection, model_size: WhisperModelSize, engine: GmailEngine,
 ) -> None:
     from buzz.transcriber.whisper_file_transcriber import (
         WhisperFileTranscriber, check_file_has_audio_stream,
     )
 
     try:
-        model = TranscriptionModel(whisper_model_size=model_size)
+        model = TranscriptionModel(
+            model_type=gmail_model_type(engine), whisper_model_size=model_size,
+        )
         path = model.get_local_model_path()
         if path is None:
-            ModelDownloader(model=model).run()
+            downloader = ModelDownloader(model=model)
+            if engine == GmailEngine.FASTER_WHISPER:
+                download_faster_whisper_model(
+                    model=model, progress=downloader.signals.progress, in_process=True,
+                )
+            else:
+                downloader.run()
             path = model.get_local_model_path()
         if path is None:
-            raise RuntimeError("Whisper model not found")
-        loaded_model = WhisperFileTranscriber.load_openai_whisper(path)
+            raise RuntimeError(f"{engine.value} model not found")
+        if engine == GmailEngine.FASTER_WHISPER:
+            loaded_faster = WhisperFileTranscriber.load_faster_whisper(path, cpu_int8=True)
+            transcribe = partial(
+                WhisperFileTranscriber.transcribe_faster_whisper, loaded_model=loaded_faster,
+            )
+        else:
+            loaded_whisper = WhisperFileTranscriber.load_openai_whisper(path)
+            transcribe = partial(
+                WhisperFileTranscriber.transcribe_openai_whisper, loaded_model=loaded_whisper,
+            )
         connection.send(("ready", path))
         logging.info("Gmail transcription model loaded")
         while True:
@@ -42,7 +64,7 @@ def _whisper_worker(
                 if not task.file_path:
                     raise ValueError("Gmail transcription has no audio file")
                 check_file_has_audio_stream(task.file_path)
-                segments = WhisperFileTranscriber.transcribe_openai_whisper(task, loaded_model)
+                segments = transcribe(task)
             except Exception as exc:
                 logging.exception("Gmail transcription failed")
                 connection.send(("error", str(exc)))
@@ -60,6 +82,12 @@ def _whisper_worker(
         connection.close()
 
 
+def gmail_model_type(engine: GmailEngine) -> ModelType:
+    if engine == GmailEngine.FASTER_WHISPER:
+        return ModelType.FASTER_WHISPER
+    return ModelType.WHISPER
+
+
 class _GmailFileTranscriber(FileTranscriber):
     def __init__(self, task: FileTranscriptionTask, runner: "GmailTranscriptionRunner"):
         super().__init__(task)
@@ -72,9 +100,12 @@ class _GmailFileTranscriber(FileTranscriber):
 class GmailTranscriptionRunner(HeadlessTaskRunner):
     IDLE_TIMEOUT_SECONDS = 5 * 60
 
-    def __init__(self, model_size: WhisperModelSize) -> None:
+    def __init__(
+        self, model_size: WhisperModelSize, engine: GmailEngine = GmailEngine.WHISPER,
+    ) -> None:
         super().__init__()
         self.model_size = model_size
+        self.engine = engine
         self.process: multiprocessing.Process | None = None
         self.connection: Connection | PipeConnection | None = None
         self.ready = False
@@ -89,7 +120,7 @@ class GmailTranscriptionRunner(HeadlessTaskRunner):
                 return
             parent, child = multiprocessing.Pipe()
             process = multiprocessing.Process(
-                target=_whisper_worker, args=(child, self.model_size), daemon=True,
+                target=_whisper_worker, args=(child, self.model_size, self.engine), daemon=True,
             )
             try:
                 process.start()

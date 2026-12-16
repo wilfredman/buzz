@@ -8,14 +8,15 @@ import pytest
 
 from buzz import gmail_transcriber
 from buzz.gmail_transcriber import GmailTranscriptionRunner
+from buzz.gmail_engine import GmailEngine
 from buzz.headless import HeadlessTaskRunner, current_memory_usage
-from buzz.model_loader import WhisperModelSize
+from buzz.model_loader import ModelType, WhisperModelSize
 from buzz.transcriber.transcriber import (
     FileTranscriptionOptions, FileTranscriptionTask, OutputFormat, Segment, TranscriptionOptions,
 )
 
 
-def _fake_gmail_whisper_worker(connection, model_size):
+def _fake_gmail_whisper_worker(connection, model_size, engine):
     connection.send(("ready", "test-model"))
     while True:
         task = connection.recv()
@@ -29,7 +30,7 @@ def _fake_gmail_whisper_worker(connection, model_size):
         connection.send(("result", [Segment(start=0, end=1, text=task.file_path)]))
 
 
-def _failing_gmail_whisper_worker(connection, model_size):
+def _failing_gmail_whisper_worker(connection, model_size, engine):
     connection.send(("error", "model load failed"))
     connection.close()
 
@@ -108,7 +109,8 @@ def test_current_memory_usage():
     assert memory["total_bytes"] >= memory["available_bytes"]
 
 
-def test_gmail_worker_loads_once_and_reuses_model(monkeypatch):
+@pytest.mark.parametrize("engine", [GmailEngine.WHISPER, GmailEngine.FASTER_WHISPER])
+def test_gmail_worker_loads_once_and_reuses_model(monkeypatch, engine):
     from buzz.transcriber import whisper_file_transcriber
 
     calls = []
@@ -119,6 +121,7 @@ def test_gmail_worker_loads_once_and_reuses_model(monkeypatch):
         None,
     ])
     results = []
+    model_options = []
     connection = SimpleNamespace(
         recv=lambda: next(tasks),
         send=results.append,
@@ -126,22 +129,83 @@ def test_gmail_worker_loads_once_and_reuses_model(monkeypatch):
     )
     monkeypatch.setattr(
         gmail_transcriber, "TranscriptionModel",
-        lambda **kwargs: SimpleNamespace(get_local_model_path=lambda: "model.pt"),
+        lambda **kwargs: (
+            model_options.append(kwargs)
+            or SimpleNamespace(get_local_model_path=lambda: "model.pt")
+        ),
     )
-    monkeypatch.setattr(
-        whisper_file_transcriber.WhisperFileTranscriber, "load_openai_whisper",
-        lambda path: (calls.append(("load", path)) or (model, False)),
-    )
+    if engine == GmailEngine.FASTER_WHISPER:
+        monkeypatch.setattr(
+            whisper_file_transcriber.WhisperFileTranscriber, "load_faster_whisper",
+            lambda path, cpu_int8: (calls.append(("load", path, cpu_int8)) or model),
+        )
+        monkeypatch.setattr(
+            whisper_file_transcriber.WhisperFileTranscriber, "transcribe_faster_whisper",
+            lambda task, loaded_model: calls.append((task.file_path, loaded_model)) or [],
+        )
+    else:
+        monkeypatch.setattr(
+            whisper_file_transcriber.WhisperFileTranscriber, "load_openai_whisper",
+            lambda path: (calls.append(("load", path)) or (model, False)),
+        )
+        monkeypatch.setattr(
+            whisper_file_transcriber.WhisperFileTranscriber, "transcribe_openai_whisper",
+            lambda task, loaded_model: calls.append((task.file_path, loaded_model[0])) or [],
+        )
     monkeypatch.setattr(whisper_file_transcriber, "check_file_has_audio_stream", lambda path: None)
-    monkeypatch.setattr(
-        whisper_file_transcriber.WhisperFileTranscriber, "transcribe_openai_whisper",
-        lambda task, loaded: calls.append((task.file_path, loaded[0])) or [],
+    gmail_transcriber._whisper_worker(connection, WhisperModelSize.SMALL, engine)
+
+    load = ("load", "model.pt", True) if engine == GmailEngine.FASTER_WHISPER else ("load", "model.pt")
+    assert calls == [load, ("first.wav", model), ("second.wav", model)]
+    assert model_options[0]["model_type"] == (
+        ModelType.FASTER_WHISPER if engine == GmailEngine.FASTER_WHISPER else ModelType.WHISPER
     )
-
-    gmail_transcriber._whisper_worker(connection, WhisperModelSize.SMALL)
-
-    assert calls == [("load", "model.pt"), ("first.wav", model), ("second.wav", model)]
     assert [state for state, _ in results] == ["ready", "result", "result"]
+
+
+def test_gmail_worker_downloads_faster_model_in_its_own_process(monkeypatch):
+    from buzz.transcriber import whisper_file_transcriber
+
+    paths = iter([None, "model-dir"])
+    model = SimpleNamespace(get_local_model_path=lambda: next(paths))
+    progress = object()
+    downloads = []
+    results = []
+    monkeypatch.setattr(gmail_transcriber, "TranscriptionModel", lambda **kwargs: model)
+    monkeypatch.setattr(
+        gmail_transcriber, "ModelDownloader",
+        lambda model: SimpleNamespace(signals=SimpleNamespace(progress=progress)),
+    )
+    monkeypatch.setattr(
+        gmail_transcriber, "download_faster_whisper_model",
+        lambda **kwargs: downloads.append(kwargs),
+    )
+    monkeypatch.setattr(
+        whisper_file_transcriber.WhisperFileTranscriber, "load_faster_whisper",
+        lambda path, cpu_int8: object(),
+    )
+    gmail_transcriber._whisper_worker(
+        SimpleNamespace(send=results.append, recv=lambda: None, close=lambda: None),
+        WhisperModelSize.SMALL, GmailEngine.FASTER_WHISPER,
+    )
+    assert downloads == [{"model": model, "progress": progress, "in_process": True}]
+    assert results == [("ready", "model-dir")]
+
+
+def test_gmail_worker_reports_failed_faster_model_download(monkeypatch):
+    results = []
+    model = SimpleNamespace(get_local_model_path=lambda: None)
+    monkeypatch.setattr(gmail_transcriber, "TranscriptionModel", lambda **kwargs: model)
+    monkeypatch.setattr(
+        gmail_transcriber, "ModelDownloader",
+        lambda model: SimpleNamespace(signals=SimpleNamespace(progress=object())),
+    )
+    monkeypatch.setattr(gmail_transcriber, "download_faster_whisper_model", lambda **kwargs: "")
+    gmail_transcriber._whisper_worker(
+        SimpleNamespace(send=results.append, close=lambda: None),
+        WhisperModelSize.SMALL, GmailEngine.FASTER_WHISPER,
+    )
+    assert results == [("error", "fasterwhisper model not found")]
 
 
 def test_gmail_runner_reuses_process_and_recovers_after_crash(monkeypatch, tmp_path):
@@ -190,11 +254,12 @@ def test_gmail_runner_reports_initialization_failure(monkeypatch):
         runner.stop()
 
 
-def test_gmail_runner_releases_idle_model_and_reloads(monkeypatch):
+@pytest.mark.parametrize("engine", [GmailEngine.WHISPER, GmailEngine.FASTER_WHISPER])
+def test_gmail_runner_releases_idle_model_and_reloads(monkeypatch, engine):
     monkeypatch.setattr(gmail_transcriber, "_whisper_worker", _fake_gmail_whisper_worker)
     clock = SimpleNamespace(now=0.0, monotonic=lambda: clock.now)
     monkeypatch.setattr(gmail_transcriber, "time", clock)
-    runner = GmailTranscriptionRunner(WhisperModelSize.SMALL)
+    runner = GmailTranscriptionRunner(WhisperModelSize.SMALL, engine)
     try:
         runner.prepare()
         process = runner.process

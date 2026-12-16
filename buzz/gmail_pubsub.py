@@ -31,8 +31,9 @@ from buzz.gmail import (
 )
 from buzz.headless import HeadlessTaskRunner
 from buzz.headless import cleanup_interrupted_transcription
+from buzz.gmail_engine import GmailEngine
 from buzz.gmail_job_queue import GmailJobQueue, run_gmail_jobs
-from buzz.gmail_transcriber import GmailTranscriptionRunner
+from buzz.gmail_transcriber import GmailTranscriptionRunner, gmail_model_type
 from buzz.model_loader import (
     ModelDownloader,
     TranscriptionModel,
@@ -57,6 +58,7 @@ class GmailHistoryProcessor:
         task_runner: HeadlessTaskRunner,
         model_size: WhisperModelSize = WhisperModelSize.SMALL,
         prompt: str = "",
+        model_engine: GmailEngine = GmailEngine.WHISPER,
     ) -> None:
         self.service = service
         self.state_file = Path(state_file)
@@ -64,6 +66,7 @@ class GmailHistoryProcessor:
         self.task_runner = task_runner
         self.model_size = model_size
         self.prompt = prompt
+        self.model_engine = model_engine
         self.processed_message_ids = self._read_processed_message_ids()
         self._lock = threading.Lock()
         self.stop_event = threading.Event()
@@ -249,6 +252,7 @@ class GmailHistoryProcessor:
                     self.model_size,
                     self.prompt,
                     attachment.message_id,
+                    model_engine=self.model_engine,
                 )
                 for attachment, output_directory in zip(attachments, output_directories)
             ]
@@ -363,8 +367,11 @@ def create_transcription_task(
     model_size: WhisperModelSize = WhisperModelSize.SMALL,
     prompt: str = "",
     gmail_message_id: str = "",
+    model_engine: GmailEngine = GmailEngine.WHISPER,
 ) -> FileTranscriptionTask:
-    model = TranscriptionModel(whisper_model_size=model_size)
+    model = TranscriptionModel(
+        model_type=gmail_model_type(model_engine), whisper_model_size=model_size,
+    )
     model_path = model.get_local_model_path()
     if model_path is None:
         ModelDownloader(model=model).run()
@@ -622,6 +629,11 @@ def run_gmail_listener(argv: list[str]) -> int:
         default=WhisperModelSize.SMALL.value,
         choices=[size.value for size in WhisperModelSize],
     )
+    parser.add_argument(
+        "--model-engine",
+        default=GmailEngine.WHISPER.value,
+        choices=[engine.value for engine in GmailEngine],
+    )
     parser.add_argument("--prompt", default="")
     args = parser.parse_args(argv)
 
@@ -672,7 +684,8 @@ def run_gmail_listener(argv: list[str]) -> int:
         watch_registered = True
         watch_status.report("registered", expiration=watch_response.get("expiration"))
 
-        task_runner = GmailTranscriptionRunner(WhisperModelSize(args.model_size))
+        model_engine = GmailEngine(args.model_engine)
+        task_runner = GmailTranscriptionRunner(WhisperModelSize(args.model_size), model_engine)
         task_runner.start()
         processor = GmailHistoryProcessor(
             service=service,
@@ -681,6 +694,7 @@ def run_gmail_listener(argv: list[str]) -> int:
             task_runner=task_runner,
             model_size=WhisperModelSize(args.model_size),
             prompt=args.prompt,
+            model_engine=model_engine,
         )
         processor.initialize(str(history_id))
         queue = GmailJobQueue(Path(state_file).with_suffix(".jobs.sqlite3"))

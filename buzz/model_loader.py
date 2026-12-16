@@ -867,6 +867,7 @@ def download_from_huggingface(
         allow_patterns: List[str],
         progress: pyqtSignal(tuple),
         on_process=None,
+        in_process: bool = False,
 ):
     progress.emit((0, 100))
 
@@ -875,40 +876,40 @@ def download_from_huggingface(
     # Use a single worker on Windows to avoid this issue.
     max_workers = 1 if sys.platform == "win32" else 8
 
-    result_queue = multiprocessing.Queue()
-    proc = multiprocessing.Process(
-        target=_snapshot_download_worker,
-        args=(result_queue, repo_id, allow_patterns, model_root_dir, 60, max_workers),
-        daemon=True,
-    )
-    if on_process is not None:
-        on_process(proc)
-    proc.start()
+    if in_process:
+        result_queue = queue.Queue()
+        _snapshot_download_worker(result_queue, repo_id, allow_patterns, model_root_dir, 60, max_workers)
+        result = result_queue.get_nowait()
+    else:
+        result_queue = multiprocessing.Queue()
+        proc = multiprocessing.Process(
+            target=_snapshot_download_worker,
+            args=(result_queue, repo_id, allow_patterns, model_root_dir, 60, max_workers),
+            daemon=True,
+        )
+        if on_process is not None:
+            on_process(proc)
+        proc.start()
 
-    # Read the result from the queue BEFORE joining. On Windows the queue's
-    # feeder thread may not have flushed the result to the underlying pipe by
-    # the time join() returns, so a get_nowait() right after join() can raise
-    # queue.Empty even on a successful download. Blocking on get() (while the
-    # process is alive) avoids that race.
-    result = None
-    while True:
-        try:
-            result = result_queue.get(timeout=1)
-            break
-        except queue.Empty:
-            if not proc.is_alive():
-                # Process exited; make one last attempt to drain the queue.
-                try:
-                    result = result_queue.get_nowait()
-                except queue.Empty:
-                    result = None
+        # Drain the queue before joining so the Windows feeder thread can flush.
+        result = None
+        while True:
+            try:
+                result = result_queue.get(timeout=1)
                 break
+            except queue.Empty:
+                if not proc.is_alive():
+                    try:
+                        result = result_queue.get_nowait()
+                    except queue.Empty:
+                        result = None
+                    break
 
-    proc.join()
+        proc.join()
 
-    if result is None:
-        logging.error("snapshot_download subprocess produced no result (exitcode=%s)", proc.exitcode)
-        return ""
+        if result is None:
+            logging.error("snapshot_download subprocess produced no result (exitcode=%s)", proc.exitcode)
+            return ""
 
     status, model_root = result
     if status != 'ok':
@@ -925,7 +926,7 @@ def download_from_huggingface(
 
 def download_faster_whisper_model(
     model: TranscriptionModel, local_files_only=False, progress: pyqtSignal(tuple) = None,
-    on_process=None,
+    on_process=None, in_process: bool = False,
 ):
     size = model.whisper_model_size.to_faster_whisper_model_size()
     custom_repo_id = model.hugging_face_model_id
@@ -964,6 +965,7 @@ def download_faster_whisper_model(
         allow_patterns=allow_patterns,
         progress=progress,
         on_process=on_process,
+        in_process=in_process,
     )
 
 

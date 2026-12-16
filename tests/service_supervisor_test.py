@@ -79,6 +79,7 @@ def test_configured_web_title_is_passed_to_service(tmp_path, monkeypatch):
         "output_directory": str(tmp_path),
         "web_username": "admin",
         "web_title": "Family voicemail",
+        "model_engine": "fasterwhisper",
     }), encoding="utf-8")
     config = ServiceConfig.load(path)
     monkeypatch.setattr(service_supervisor, "user_log_dir", lambda name: str(tmp_path))
@@ -126,6 +127,8 @@ def test_configured_web_title_is_passed_to_service(tmp_path, monkeypatch):
     tray = service_supervisor.ServiceTray(app, config, "secret")
     try:
         assert tray.web.command[-2:] == ["--title", "Family voicemail"]
+        position = tray.listener.command.index("--model-engine")
+        assert tray.listener.command[position + 1] == "fasterwhisper"
     finally:
         tray.shutdown()
 
@@ -138,6 +141,17 @@ def test_config_rejects_invalid_web_title(tmp_path, title):
         "web_username": "admin", "web_title": title,
     }), encoding="utf-8")
     with pytest.raises(ValueError, match="web_title"):
+        ServiceConfig.load(path)
+
+
+@pytest.mark.parametrize("engine", ["other", "", None, []])
+def test_config_rejects_invalid_model_engine(tmp_path, engine):
+    path = tmp_path / "services.json"
+    path.write_text(json.dumps({
+        "project_id": "project", "output_directory": str(tmp_path),
+        "web_username": "admin", "model_engine": engine,
+    }), encoding="utf-8")
+    with pytest.raises(ValueError, match="model_engine"):
         ServiceConfig.load(path)
 
 

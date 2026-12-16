@@ -12,7 +12,9 @@ import pytest
 from PyQt6.QtCore import QLockFile
 
 from buzz.gmail import GmailError, GmailHistoryExpired
+from buzz.gmail_engine import GmailEngine
 from buzz.gmail_job_queue import GmailJobQueue, run_gmail_jobs
+from buzz.model_loader import ModelType, TranscriptionModel
 from buzz.gmail_pubsub import (
     GmailHistoryProcessor,
     GmailWatchStatus,
@@ -21,6 +23,7 @@ from buzz.gmail_pubsub import (
     renew_gmail_watch,
     watch_renewal_delay,
     run_gmail_listener,
+    create_transcription_task,
 )
 
 
@@ -33,6 +36,20 @@ class FakeTaskRunner:
 
     def prepare(self):
         pass
+
+
+@pytest.mark.parametrize(
+    ("engine", "expected"), [
+        (GmailEngine.WHISPER, ModelType.WHISPER),
+        (GmailEngine.FASTER_WHISPER, ModelType.FASTER_WHISPER),
+    ],
+)
+def test_gmail_task_selects_configured_engine(monkeypatch, tmp_path, engine, expected):
+    monkeypatch.setattr(TranscriptionModel, "get_local_model_path", lambda self: "model")
+    task = create_transcription_task(
+        "audio.mp3", None, "audio.mp3", str(tmp_path), model_engine=engine,
+    )
+    assert task.transcription_options.model.model_type == expected
 
 
 def test_listener_rejects_another_listener_for_the_same_subscription(
@@ -87,29 +104,41 @@ def test_listener_reports_successful_watch_registration(monkeypatch, tmp_path):
         "buzz.gmail_pubsub.start_gmail_watch",
         lambda *args: {"historyId": "123", "expiration": "9999999999999"},
     )
-    monkeypatch.setattr(
-        "buzz.gmail_pubsub.GmailTranscriptionRunner",
-        lambda size: SimpleNamespace(
+    engines = []
+
+    def create_runner(size, engine):
+        engines.append(engine)
+        return SimpleNamespace(
             start=lambda: None, stop=lambda: None, release_if_idle=lambda: None,
-        ),
-    )
+        )
+
+    monkeypatch.setattr("buzz.gmail_pubsub.GmailTranscriptionRunner", create_runner)
     monkeypatch.setattr(
         "buzz.gmail_pubsub.create_pubsub_subscriber_client",
         lambda *args: SimpleNamespace(close=lambda: None),
     )
     monkeypatch.setattr("buzz.gmail_pubsub.run_gmail_jobs", lambda *args: None)
     seen = []
+    processor_engines = []
+
+    def listen(subscriber, subscription, processor, queue, worker):
+        seen.append(json.loads(status_path.read_text(encoding="utf-8")))
+        processor_engines.append(processor.model_engine)
+
     monkeypatch.setattr(
         "buzz.gmail_pubsub.listen_to_gmail_pubsub",
-        lambda *args: seen.append(json.loads(status_path.read_text(encoding="utf-8"))),
+        listen,
     )
 
     result = run_gmail_listener([
         "--credentials", "unused", "--token", "unused",
         "--project-id", "project", "--output-directory", str(tmp_path),
+        "--model-engine", "fasterwhisper",
     ])
 
     assert result == 0
+    assert engines == [GmailEngine.FASTER_WHISPER]
+    assert processor_engines == engines
     assert seen == [{
         "state": "registered", "error_type": "", "expiration": "9999999999999"
     }]
@@ -234,7 +263,7 @@ def test_history_processor_transcribes_new_message(monkeypatch, tmp_path):
         output_directory,
         model_size,
         prompt,
-        gmail_message_id: (
+        gmail_message_id, model_engine=None: (
             file_path,
             email_datetime,
             filename,
@@ -301,7 +330,7 @@ def test_history_processor_deduplicates_message_ids(monkeypatch, tmp_path):
         output_directory,
         model_size,
         prompt,
-        gmail_message_id: (
+        gmail_message_id, model_engine=None: (
             file_path,
             email_datetime,
             filename,
@@ -405,7 +434,7 @@ def test_history_processor_recovers_expired_history(monkeypatch, tmp_path):
         output_directory,
         model_size,
         prompt,
-        gmail_message_id: (
+        gmail_message_id, model_engine=None: (
             file_path,
             email_datetime,
             filename,
@@ -473,7 +502,7 @@ def test_history_processor_reconciles_existing_voicemails(monkeypatch, tmp_path)
         output_directory,
         model_size,
         prompt,
-        gmail_message_id: (
+        gmail_message_id, model_engine=None: (
             file_path,
             email_datetime,
             filename,
@@ -534,7 +563,7 @@ def test_history_processor_deduplicates_concurrent_delivery(monkeypatch, tmp_pat
         output_directory,
         model_size,
         prompt,
-        gmail_message_id: (
+        gmail_message_id, model_engine=None: (
             file_path,
             email_datetime,
             filename,
@@ -600,7 +629,7 @@ def test_history_processor_reprocesses_exact_message(monkeypatch, tmp_path):
         output_directory,
         model_size,
         prompt,
-        gmail_message_id: (
+        gmail_message_id, model_engine=None: (
             file_path,
             email_datetime,
             filename,

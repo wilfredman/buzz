@@ -22,6 +22,7 @@ from PyQt6.QtGui import QDesktopServices, QIcon
 from PyQt6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 
 from buzz.assets import get_path
+from buzz.gmail_engine import GmailEngine
 from buzz.locale import _
 from buzz.store.keyring_store import get_secret
 
@@ -34,6 +35,7 @@ class ServiceConfig:
     topic: str = "buzz-gmail"
     subscription: str = "buzz-gmail-transcripts"
     model_size: str = "small"
+    model_engine: str = GmailEngine.WHISPER.value
     web_port: int = 8000
     caddy_executable: str = ""
     caddy_config: str = ""
@@ -60,6 +62,10 @@ class ServiceConfig:
             value = getattr(self, name)
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"Service configuration requires {name}")
+        if not isinstance(self.model_engine, str) or self.model_engine not in {
+            engine.value for engine in GmailEngine
+        }:
+            raise ValueError("Invalid service configuration model_engine")
         for name in ("web_port", "https_port"):
             value = getattr(self, name)
             if not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= 65535:
@@ -363,6 +369,7 @@ class ServiceTray:
                 "--subscription", config.subscription,
                 "--output-directory", config.output_directory,
                 "--model-size", config.model_size,
+                "--model-engine", config.model_engine,
             ],
             cwd, env.copy(), self.log_dir / "listener.log",
         )
