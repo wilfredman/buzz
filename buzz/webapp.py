@@ -10,8 +10,13 @@ import mimetypes
 import os
 import re
 import secrets
+import sqlite3
+import threading
+import time
 import uuid
-from dataclasses import dataclass
+from collections.abc import Generator, Sequence
+from contextlib import closing, contextmanager
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +24,7 @@ from flask import (
     Flask, Response, abort, jsonify, redirect, render_template, request, send_file,
     url_for,
 )
+from platformdirs import user_cache_dir
 from waitress import serve
 
 from buzz.gmail import GmailError, create_gmail_service, get_message_attachment
@@ -121,6 +127,193 @@ def parse_transcript(path: Path) -> TranscriptRecord:
     )
 
 
+class TranscriptIndex:
+    FULL_RESCAN_SECONDS = 300
+
+    def __init__(self, directory: str) -> None:
+        self.root = Path(directory)
+        root_id = hashlib.sha256(
+            os.path.normcase(str(self.root.absolute())).encode("utf-8")
+        ).hexdigest()
+        self.path = Path(user_cache_dir("Buzz")) / "transcript-indexes" / f"{root_id}.sqlite3"
+        self.lock = threading.Lock()
+        self.last_full_scan = 0.0
+
+    @contextmanager
+    def _snapshot(self) -> Generator[sqlite3.Connection, None, None]:
+        with self.lock:
+            if not self.root.is_dir():
+                raise WebAppError(f"Transcript directory does not exist: {self.root}")
+            full_scan = (
+                not self.last_full_scan
+                or time.monotonic() - self.last_full_scan >= self.FULL_RESCAN_SECONDS
+            )
+            try:
+                self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                try:
+                    descriptor = os.open(
+                        self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600
+                    )
+                except FileExistsError:
+                    pass
+                else:
+                    os.close(descriptor)
+                with closing(sqlite3.connect(self.path, timeout=30)) as db:
+                    db.execute("PRAGMA secure_delete = ON")
+                    with db:
+                        db.execute("BEGIN IMMEDIATE")
+                        db.execute(
+                            """CREATE TABLE IF NOT EXISTS transcripts (
+                                path TEXT PRIMARY KEY, record_id TEXT NOT NULL,
+                                mtime INTEGER NOT NULL, ctime INTEGER NOT NULL,
+                                size INTEGER NOT NULL, inode TEXT NOT NULL, device TEXT NOT NULL,
+                                calendar_date TEXT, email_date TEXT NOT NULL,
+                                source_created TEXT NOT NULL, searchable TEXT NOT NULL,
+                                filename_phone TEXT NOT NULL, source_phone TEXT NOT NULL,
+                                extracted_phone TEXT NOT NULL, transcript_phone TEXT NOT NULL,
+                                data TEXT NOT NULL
+                            )"""
+                        )
+                        db.execute(
+                            "CREATE INDEX IF NOT EXISTS transcript_id ON transcripts(record_id)"
+                        )
+                        db.execute(
+                            "CREATE INDEX IF NOT EXISTS transcript_date ON transcripts(calendar_date)"
+                        )
+                        self._refresh(db, full_scan)
+                        yield db
+                if full_scan:
+                    self.last_full_scan = time.monotonic()
+            except (OSError, sqlite3.Error) as exc:
+                raise WebAppError(f"Could not update transcript index: {exc}") from exc
+
+    @staticmethod
+    def _signature(path: Path) -> tuple[int, int, int, str, str]:
+        stat = path.stat()
+        return (
+            stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size,
+            str(stat.st_ino), str(stat.st_dev),
+        )
+
+    def _refresh(self, db: sqlite3.Connection, full_scan: bool) -> None:
+        existing = {
+            row[0]: tuple(row[1:]) for row in db.execute(
+                "SELECT path, mtime, ctime, size, inode, device FROM transcripts"
+            )
+        }
+        found = set()
+        for path in sorted(self.root.rglob("*.txt")):
+            path_string = str(path)
+            found.add(path_string)
+            signature = self._signature(path)
+            if not full_scan and existing.get(path_string) == signature:
+                continue
+            record = parse_transcript(path)
+            if self._signature(path) != signature:
+                raise WebAppError(f"Transcript changed while being indexed: {path}")
+            data = json.dumps(asdict(record), ensure_ascii=False)
+            if existing.get(path_string) == signature:
+                cached = db.execute(
+                    "SELECT data FROM transcripts WHERE path = ?", (path_string,)
+                ).fetchone()
+                if cached and cached[0] == data:
+                    continue
+            record_date = _record_date(record)
+            db.execute(
+                """INSERT OR REPLACE INTO transcripts
+                    (path, record_id, mtime, ctime, size, inode, device,
+                     calendar_date, email_date, source_created, searchable, filename_phone, source_phone,
+                     extracted_phone, transcript_phone, data)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    path_string, record.record_id, *signature,
+                    record_date.isoformat() if record_date else None,
+                    record.email_date, record.source_created,
+                    record.searchable_text(),
+                    _normalized_phone_text(record.filename),
+                    _normalized_phone_text(record.source_file),
+                    _normalized_phone_text(record.extracted_phone),
+                    _normalized_phone_text(record.transcript),
+                    data,
+                ),
+            )
+        db.executemany(
+            "DELETE FROM transcripts WHERE path = ?",
+            ((path,) for path in existing.keys() - found),
+        )
+
+    @staticmethod
+    def _filters(query: str, date: str, phone: str) -> tuple[str, list[str]]:
+        clauses = []
+        parameters = []
+        if query:
+            clauses.append("instr(searchable, ?) > 0")
+            parameters.append(query)
+        if date:
+            clauses.append(
+                "(instr(email_date, ?) > 0 OR instr(source_created, ?) > 0)"
+            )
+            parameters.extend((date, date))
+        if phone:
+            normalized = _normalized_phone_text(phone)
+            if not normalized:
+                clauses.append("0")
+            else:
+                clauses.append(
+                    "(instr(filename_phone, ?) > 0 OR instr(source_phone, ?) > 0 "
+                    "OR instr(extracted_phone, ?) > 0 OR instr(transcript_phone, ?) > 0)"
+                )
+                parameters.extend((normalized,) * 4)
+        return " AND ".join(clauses) if clauses else "1", parameters
+
+    @staticmethod
+    def _records(
+        db: sqlite3.Connection, where: str, parameters: Sequence[str | None]
+    ) -> list[TranscriptRecord]:
+        rows = db.execute(
+            f"SELECT path, data FROM transcripts WHERE {where}", parameters
+        ).fetchall()
+        rows.sort(key=lambda row: Path(row[0]))
+        return [TranscriptRecord(**json.loads(row[1])) for row in rows]
+
+    def calendar(
+        self, query: str, phone: str, selected_date: datetime.date | None
+    ) -> tuple[list[TranscriptRecord], dict[datetime.date | None, int], int]:
+        where, parameters = self._filters(query, "", phone)
+        with self._snapshot() as db:
+            total = db.execute("SELECT COUNT(*) FROM transcripts").fetchone()[0]
+            counts = {
+                datetime.date.fromisoformat(day) if day else None: count
+                for day, count in db.execute(
+                    f"SELECT calendar_date, COUNT(*) FROM transcripts WHERE {where} "
+                    "GROUP BY calendar_date", parameters
+                )
+            }
+            records = self._records(
+                db, f"{where} AND calendar_date IS ?",
+                [*parameters, selected_date.isoformat() if selected_date else None],
+            )
+            return records, counts, total
+
+    def search(self, query: str, date: str, phone: str) -> list[TranscriptRecord]:
+        where, parameters = self._filters(query, date, phone)
+        with self._snapshot() as db:
+            return self._records(db, where, parameters)
+
+    def get(self, record_id: str) -> TranscriptRecord | None:
+        with self._snapshot() as db:
+            records = self._records(db, "record_id = ?", [record_id])
+            return records[0] if records else None
+
+    def count(self) -> int:
+        with self._snapshot() as db:
+            return db.execute("SELECT COUNT(*) FROM transcripts").fetchone()[0]
+
+    def remove(self, path: str) -> None:
+        with self._snapshot() as db:
+            db.execute("DELETE FROM transcripts WHERE path = ?", (path,))
+
+
 def create_app(
     transcript_directory: str,
     username: str,
@@ -136,6 +329,7 @@ def create_app(
     app.config["TRANSCRIPT_DIRECTORY"] = transcript_directory
     app.config["SOURCE_DIRECTORY"] = source_directory or transcript_directory
     app.config["DELETE_SECRET"] = secrets.token_bytes(32)
+    transcript_index = TranscriptIndex(transcript_directory)
 
     @app.before_request
     def require_login() -> Response | None:
@@ -152,7 +346,6 @@ def create_app(
 
     @app.get("/")
     def index():
-        records = load_transcripts(transcript_directory)
         query = request.args.get("q", "").strip().lower()
         date = request.args.get("date", "").strip() or datetime.date.today().isoformat()
         phone = request.args.get("phone", "").strip()
@@ -170,15 +363,8 @@ def create_app(
         except ValueError as exc:
             return Response(str(exc), status=400)
 
-        matching = _filter_records(records, query, "", phone)
-        date_counts: dict[datetime.date | None, int] = {}
-        for record in matching:
-            record_date = _record_date(record)
-            date_counts[record_date] = date_counts.get(record_date, 0) + 1
-        filtered = _sort_records(
-            [record for record in matching if _record_date(record) == selected_date],
-            sort_order,
-        )
+        records, date_counts, total = transcript_index.calendar(query, phone, selected_date)
+        filtered = _sort_records(records, sort_order)
         weeks = [
             [
                 datetime.date(month_date.year, month_date.month, day) if day else None
@@ -201,18 +387,15 @@ def create_app(
             next_month=_adjacent_month(month_date, 1),
             phone=phone,
             sort_order=sort_order,
-            total=len(records),
+            total=total,
             reprocess_token=_action_token(app, "global", "reprocess"),
         )
 
     @app.get("/transcript/<record_id>")
     def transcript_detail(record_id: str):
-        records = load_transcripts(transcript_directory)
-        record = next(
-            (item for item in records if item.record_id == record_id), None
-        )
+        record = transcript_index.get(record_id)
         if record is None:
-            abort(404)
+            return abort(404)
         return render_template(
             "transcript_detail.html",
             record=record,
@@ -226,23 +409,21 @@ def create_app(
 
     @app.get("/transcript/<record_id>/attachment")
     def transcript_attachment(record_id: str):
-        records = load_transcripts(transcript_directory)
-        record = next(
-            (item for item in records if item.record_id == record_id), None
-        )
-        if record is None or not record.gmail_attachment_filename:
-            abort(404, description="Original Gmail attachment is unavailable.")
-
+        record = transcript_index.get(record_id)
+        if record is None:
+            return abort(404, description="Original Gmail attachment is unavailable.")
         filename = record.gmail_attachment_filename
+        if not filename:
+            return abort(404, description="Original Gmail attachment is unavailable.")
         try:
             service = create_gmail_service(allow_interactive=False)
             data = get_message_attachment(service, record.gmail_message_id, filename)
         except GmailError:
             app.logger.exception("Could not retrieve the original Gmail attachment")
-            abort(502, description="Could not retrieve the original Gmail attachment. "
-                  "Check Gmail authorization and server logs.")
+            return abort(502, description="Could not retrieve the original Gmail attachment. "
+                         "Check Gmail authorization and server logs.")
         if data is None:
-            abort(404, description="Original Gmail attachment was not found.")
+            return abort(404, description="Original Gmail attachment was not found.")
 
         response = send_file(
             io.BytesIO(data),
@@ -261,12 +442,9 @@ def create_app(
 
     @app.post("/transcript/<record_id>/delete")
     def delete_transcript(record_id: str):
-        records = load_transcripts(transcript_directory)
-        record = next(
-            (item for item in records if item.record_id == record_id), None
-        )
+        record = transcript_index.get(record_id)
         if record is None:
-            abort(404)
+            return abort(404)
 
         submitted_token = request.form.get("delete_token", "")
         expected_token = _delete_token(app, record.record_id)
@@ -287,6 +465,7 @@ def create_app(
             if source_path and source_path != transcript_path:
                 source_path.unlink(missing_ok=True)
             transcript_path.unlink()
+            transcript_index.remove(record.path)
         except OSError as exc:
             raise WebAppError(
                 f"Could not delete transcript '{transcript_path}': {exc}"
@@ -314,12 +493,9 @@ def create_app(
 
     @app.post("/transcript/<record_id>/reprocess")
     def reprocess_transcript(record_id: str):
-        records = load_transcripts(transcript_directory)
-        record = next(
-            (item for item in records if item.record_id == record_id), None
-        )
+        record = transcript_index.get(record_id)
         if record is None:
-            abort(404)
+            return abort(404)
 
         submitted_token = request.form.get("reprocess_token", "")
         expected_token = _action_token(app, record.record_id, "reprocess")
@@ -343,12 +519,11 @@ def create_app(
 
     @app.get("/api/transcripts")
     def transcript_api():
-        records = load_transcripts(transcript_directory)
         query = request.args.get("q", "").strip().lower()
         date = request.args.get("date", "").strip()
         phone = request.args.get("phone", "").strip()
         sort_order = request.args.get("sort", "newest").strip().lower()
-        filtered = _filter_records(records, query, date, phone)
+        filtered = transcript_index.search(query, date, phone)
         filtered = _sort_records(filtered, sort_order)
         return jsonify([_record_to_dict(record) for record in filtered])
 
@@ -359,7 +534,7 @@ def create_app(
             {
                 "status": "ok",
                 "transcript_directory": transcript_directory,
-                "transcript_count": len(load_transcripts(transcript_directory)),
+                "transcript_count": transcript_index.count(),
                 "memory": memory,
             }
         )
@@ -401,49 +576,8 @@ def _record_date(record: TranscriptRecord) -> datetime.date | None:
     return None
 
 
-def _filter_records(
-    records: list[TranscriptRecord],
-    query: str,
-    date: str,
-    phone: str,
-) -> list[TranscriptRecord]:
-    filtered = records
-    if query:
-        filtered = [
-            record for record in filtered if query in record.searchable_text()
-        ]
-    if date:
-        filtered = [
-            record
-            for record in filtered
-            if date in record.email_date or date in record.source_created
-        ]
-    if phone:
-        normalized_phone = re.sub(r"\D", "", phone)
-        filtered = [
-            record
-            for record in filtered
-            if normalized_phone
-            and _phone_matches_fields(
-                normalized_phone,
-                record.filename,
-                record.source_file,
-                record.extracted_phone,
-                record.transcript,
-            )
-        ]
-    return filtered
-
-
 def _normalized_phone_text(*values: str) -> str:
     return re.sub(r"\D", "", " ".join(values))
-
-
-def _phone_matches_fields(normalized_phone: str, *values: str) -> bool:
-    return any(
-        normalized_phone in re.sub(r"\D", "", value)
-        for value in values
-    )
 
 
 def _delete_token(app: Flask, record_id: str) -> str:

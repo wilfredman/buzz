@@ -290,6 +290,16 @@ server's local time zone; select another day or navigate months to view its
 transcripts. Text and phone searches apply to the selected day. Transcripts
 without a usable date are available under **Undated transcripts**.
 
+The web app caches transcript contents in a SQLite index under Buzz's
+current-user cache directory, in `transcript-indexes`. The index contains
+private transcript text and should be protected like the original files.
+Each request checks for new, changed, or deleted TXT files without rereading
+unchanged files. A full recheck runs every five minutes to catch unusual edits
+that preserve file metadata. If necessary, stop the web app and delete its
+index file; Buzz recreates it from the transcripts on the next request.
+Calendar dates and record IDs are indexed; arbitrary substring searches still
+scan the cached text.
+
 For Gmail listener transcripts with a message ID and source filename, use
 **Download to play original audio/video** to play the attachment on the page.
 This retrieves it from Gmail and requires Gmail authorization, network access,

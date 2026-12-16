@@ -1,11 +1,21 @@
 import base64
 import datetime
 import hmac
+import os
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
+from buzz import webapp
 from buzz.gmail import GmailError
 from buzz.webapp import create_app, load_transcripts, parse_transcript
+
+
+@pytest.fixture(autouse=True)
+def isolate_transcript_index(tmp_path, monkeypatch):
+    cache = tmp_path.parent / f"{tmp_path.name}-cache"
+    monkeypatch.setattr(webapp, "user_cache_dir", lambda name: str(cache))
 
 
 def _auth_header(username="admin", password="secret"):
@@ -30,6 +40,110 @@ def test_load_and_parse_transcript(tmp_path):
     assert record.extracted_phone == "613, 377, 1287"
     assert record.transcript == "Please call 613, 377, 1287."
     assert load_transcripts(str(tmp_path))[0].record_id == record.record_id
+
+
+def test_index_reuses_unchanged_files_and_tracks_changes(tmp_path, monkeypatch):
+    transcript = tmp_path / "voicemail.txt"
+    transcript.write_text("First message", encoding="utf-8")
+    original_parse = webapp.parse_transcript
+    reads = []
+
+    def track_parse(path):
+        reads.append(path)
+        return original_parse(path)
+
+    monkeypatch.setattr(webapp, "parse_transcript", track_parse)
+    client = create_app(str(tmp_path), "admin", "secret").test_client()
+    assert client.get("/api/transcripts", headers=_auth_header()).get_json()[0]["transcript"] == (
+        "First message"
+    )
+    assert len(reads) == 1
+    assert client.get("/health", headers=_auth_header()).get_json()["transcript_count"] == 1
+    assert len(reads) == 1
+
+    before = transcript.stat()
+    transcript.write_text("Other message", encoding="utf-8")
+    os.utime(transcript, ns=(before.st_atime_ns, before.st_mtime_ns + 1_000_000_000))
+    added = tmp_path / "nested" / "new.txt"
+    added.parent.mkdir()
+    added.write_text("Another voicemail", encoding="utf-8")
+    results = client.get("/api/transcripts", headers=_auth_header()).get_json()
+    assert {record["transcript"] for record in results} == {"Other message", "Another voicemail"}
+    assert len(reads) == 3
+
+    removed_id = original_parse(transcript).record_id
+    transcript.unlink()
+    assert client.get(f"/transcript/{removed_id}", headers=_auth_header()).status_code == 404
+    assert client.get("/health", headers=_auth_header()).get_json()["transcript_count"] == 1
+    assert len(reads) == 3
+
+
+def test_index_periodically_rechecks_files_with_unchanged_metadata(tmp_path, monkeypatch):
+    transcript = tmp_path / "voicemail.txt"
+    transcript.write_text("old", encoding="utf-8")
+    index = webapp.TranscriptIndex(str(tmp_path))
+    clock = [1000.0]
+    monkeypatch.setattr(webapp.time, "monotonic", lambda: clock[0])
+    assert index.search("", "", "")[0].transcript == "old"
+    signature = index._signature(transcript)
+    transcript.write_text("new", encoding="utf-8")
+    monkeypatch.setattr(index, "_signature", lambda path: signature)
+    assert index.search("", "", "")[0].transcript == "old"
+    clock[0] += index.FULL_RESCAN_SECONDS
+    assert index.search("", "", "")[0].transcript == "new"
+
+
+def test_index_rejects_file_changed_during_read(tmp_path, monkeypatch):
+    transcript = tmp_path / "voicemail.txt"
+    transcript.write_text("old", encoding="utf-8")
+    original_parse = webapp.parse_transcript
+
+    def change_during_read(path):
+        record = original_parse(path)
+        path.write_text("a different length", encoding="utf-8")
+        return record
+
+    monkeypatch.setattr(webapp, "parse_transcript", change_during_read)
+    index = webapp.TranscriptIndex(str(tmp_path))
+    with pytest.raises(webapp.WebAppError, match="changed while being indexed"):
+        index.search("", "", "")
+    monkeypatch.setattr(webapp, "parse_transcript", original_parse)
+    assert index.search("", "", "")[0].transcript == "a different length"
+
+
+def test_index_handles_concurrent_instances(tmp_path):
+    (tmp_path / "voicemail.txt").write_text("Shared transcript", encoding="utf-8")
+    indexes = [webapp.TranscriptIndex(str(tmp_path)) for _ in range(3)]
+    with ThreadPoolExecutor(max_workers=3) as executor:
+        results = list(executor.map(lambda index: index.search("", "", ""), indexes))
+    assert [[record.transcript for record in result] for result in results] == [
+        ["Shared transcript"], ["Shared transcript"], ["Shared transcript"]
+    ]
+
+
+def test_index_reports_storage_errors(tmp_path, monkeypatch):
+    index = webapp.TranscriptIndex(str(tmp_path))
+
+    def fail(*args, **kwargs):
+        raise sqlite3.OperationalError("disk unavailable")
+
+    monkeypatch.setattr(webapp.sqlite3, "connect", fail)
+    with pytest.raises(webapp.WebAppError, match="disk unavailable"):
+        index.search("", "", "")
+
+
+def test_index_preserves_substring_and_date_search(tmp_path):
+    (tmp_path / "voicemail.txt").write_text(
+        "Email date: 2026-12-11 10:30:00-05:00\n"
+        "Extracted phone: 416-555-0123\n\n"
+        "Transcript:\n"
+        "RÉSUMÉ 12345.",
+        encoding="utf-8",
+    )
+    index = webapp.TranscriptIndex(str(tmp_path))
+    assert len(index.search("ésu", "12-11", "4165550123")) == 1
+    assert index.search("ésu", "12-12", "4165550123") == []
+    assert index.search("", "", "letters") == []
 
 
 def test_web_app_requires_auth_and_filters(tmp_path):
@@ -471,6 +585,8 @@ def test_web_app_deletes_txt_and_source_audio(tmp_path):
     assert response.status_code == 302
     assert not transcript_path.exists()
     assert not source_path.exists()
+    with sqlite3.connect(webapp.TranscriptIndex(str(tmp_path)).path) as db:
+        assert db.execute("SELECT COUNT(*) FROM transcripts").fetchone()[0] == 0
 
 
 def test_web_app_rejects_invalid_delete_token(tmp_path):
