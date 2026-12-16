@@ -22,11 +22,13 @@ from platformdirs import user_data_dir
 from buzz.gmail import (
     GmailError,
     GmailHistoryExpired,
+    GmailRequestLimiter,
     create_gmail_service,
     download_message_attachments,
     find_recent_voicemail_message_ids,
     load_pubsub_service_account_credentials,
     list_gmail_history,
+    is_gmail_rate_limit_error,
     resolve_latest_message_ids,
     start_gmail_watch,
 )
@@ -599,8 +601,12 @@ def renew_gmail_watch(
         ) as exc:
             logging.exception("Gmail watch renewal failed")
             if watch_status and not registered:
-                watch_status.report("renewal_failed", error=exc)
-            retry_delay = min(60 * 60, retry_delay * 2)
+                state = "rate_limited" if is_gmail_rate_limit_error(exc) else "renewal_failed"
+                watch_status.report(state, error=exc)
+            if is_gmail_rate_limit_error(exc):
+                retry_delay = 60
+            else:
+                retry_delay = min(60 * 60, retry_delay * 2)
 
 
 def watch_renewal_delay(watch_response: dict[str, Any]) -> int:
@@ -658,6 +664,7 @@ def run_gmail_listener(argv: list[str]) -> int:
     listener_lock = None
     queue_lock = None
     task_runner = None
+    stop_event = threading.Event()
     watch_status = GmailWatchStatus(os.environ.get("BUZZ_GMAIL_WATCH_STATUS_FILE"))
     watch_registered = False
     try:
@@ -686,8 +693,17 @@ def run_gmail_listener(argv: list[str]) -> int:
         service = create_gmail_service(
             args.credentials, args.token,
             allow_interactive=not args.non_interactive,
+            request_limiter=GmailRequestLimiter(stop_event),
         )
-        watch_response = start_gmail_watch(service, topic_name)
+        while True:
+            try:
+                watch_response = start_gmail_watch(service, topic_name)
+                break
+            except GmailError as exc:
+                if not is_gmail_rate_limit_error(exc):
+                    raise
+                logging.warning("Gmail watch registration rate limited; retrying")
+                watch_status.report("rate_limited", error=exc)
         history_id = watch_response.get("historyId")
         if not history_id:
             raise GmailError("Gmail watch response has no historyId")
@@ -712,7 +728,6 @@ def run_gmail_listener(argv: list[str]) -> int:
         for message_id in args.reprocess_message_id:
             queue.enqueue("reprocess", message_id)
 
-        stop_event = threading.Event()
         subscriber = create_pubsub_subscriber_client(args.pubsub_credentials)
         worker = threading.Thread(
             target=run_gmail_jobs,
@@ -768,6 +783,7 @@ def run_gmail_listener(argv: list[str]) -> int:
         print(f"Error: {exc}")
         return 1
     finally:
+        stop_event.set()
         if task_runner:
             task_runner.stop()
         if queue_lock and queue_lock.isLocked():

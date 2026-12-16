@@ -271,24 +271,32 @@ def _buzz_command() -> tuple[list[str], str]:
     return [uv, "run", "--no-sync", "--directory", str(root), "python", "-m", "buzz"], str(root)
 
 
-def _job_status(output_directory: str) -> tuple[str, bool]:
+def _job_status(output_directory: str) -> tuple[str, bool, bool]:
     path = Path(output_directory) / ".gmail-history.jobs.sqlite3"
     if not path.is_file():
-        return _("Not initialized"), False
+        return _("Not initialized"), False, False
     try:
         with closing(sqlite3.connect(
             path.resolve().as_uri() + "?mode=ro", uri=True, timeout=1
         )) as db:
-            waiting, retrying = db.execute(
-                "SELECT COUNT(*), COALESCE(SUM(attempts > 0), 0) FROM jobs "
+            waiting, retrying, rate_limited = db.execute(
+                "SELECT COUNT(*), COALESCE(SUM(attempts > 0), 0), "
+                "COALESCE(SUM(CASE WHEN "
+                "lower(COALESCE(last_error, '')) LIKE '%ratelimitexceeded%' OR "
+                "lower(COALESCE(last_error, '')) LIKE '%quotaexceeded%' OR "
+                "lower(COALESCE(last_error, '')) LIKE '%httperror 429%' "
+                "THEN 1 ELSE 0 END), 0) FROM jobs "
                 "WHERE status IN ('pending', 'running')"
             ).fetchone()
     except sqlite3.Error as exc:
         logging.warning("Could not read Gmail job status: %s", exc)
-        return _("Unavailable; see service logs"), True
-    return _("{waiting} queued, {retrying} retrying").format(
+        return _("Unavailable; see service logs"), True, False
+    detail = _("{waiting} queued, {retrying} retrying").format(
         waiting=waiting, retrying=retrying
-    ), bool(retrying)
+    )
+    if rate_limited:
+        detail = _("Gmail rate limited; {status}").format(status=detail)
+    return detail, bool(retrying), bool(rate_limited)
 
 
 def _watch_status(path: Path | None, running: bool, elapsed: float) -> tuple[str, bool]:
@@ -310,6 +318,10 @@ def _watch_status(path: Path | None, running: bool, elapsed: float) -> tuple[str
         logging.warning("Invalid Gmail watch status")
         return _("Status unavailable; see service logs"), True
     state = data.get("state")
+    if state == "rate_limited":
+        if not running:
+            return _("Listener stopped; see service logs"), True
+        return _("Gmail rate limited; retrying"), True
     if state == "registered":
         if not running:
             return _("Listener stopped; see service logs"), True
@@ -463,15 +475,21 @@ class ServiceTray:
         self._finish_health_checks(now)
         if now >= self.next_job_check:
             self.next_job_check = now + 10
-            self.jobs_detail, jobs_attention = _job_status(self.config.output_directory)
+            self.jobs_detail, jobs_attention, rate_limited = _job_status(
+                self.config.output_directory
+            )
             self.jobs_action.setText(f"Gmail jobs: {self.jobs_detail}")
             previous = self.last_attention.get("Gmail jobs", False)
-            if jobs_attention and not previous:
+            previous_quota = self.last_attention.get("Gmail quota", False)
+            if (rate_limited and not previous_quota) or (
+                jobs_attention and not previous and not rate_limited
+            ):
                 self.icon.showMessage(
                     _("Buzz services"), f"Gmail jobs: {self.jobs_detail}",
                     QSystemTrayIcon.MessageIcon.Warning, 10000,
                 )
             self.last_attention["Gmail jobs"] = jobs_attention
+            self.last_attention["Gmail quota"] = rate_limited
         if now >= self.next_health_check:
             self.next_health_check = now + 10
             self._start_health_checks()

@@ -10,8 +10,14 @@ from types import SimpleNamespace
 
 import pytest
 from PyQt6.QtCore import QLockFile
+from googleapiclient.errors import HttpError
+from googleapiclient.http import HttpRequest
+from httplib2 import Response
 
-from buzz.gmail import GmailAttachment, GmailError, GmailHistoryExpired
+from buzz.gmail import (
+    GmailAttachment, GmailError, GmailHistoryExpired, GmailRequestLimiter,
+    _RateLimitedRequest,
+)
 from buzz.gmail_engine import GmailEngine
 from buzz.gmail_job_queue import GmailJobQueue, run_gmail_jobs
 from buzz.model_loader import ModelType, TranscriptionModel
@@ -94,7 +100,7 @@ def test_listener_non_interactive_does_not_open_google_login(monkeypatch, tmp_pa
     monkeypatch.setenv("BUZZ_GMAIL_WATCH_STATUS_FILE", str(status_path))
     calls = []
 
-    def fail_authorization(credentials, token, *, allow_interactive):
+    def fail_authorization(credentials, token, *, allow_interactive, request_limiter):
         calls.append(allow_interactive)
         raise GmailError("authorization unavailable")
 
@@ -110,15 +116,27 @@ def test_listener_non_interactive_does_not_open_google_login(monkeypatch, tmp_pa
     }
 
 
-def test_listener_reports_successful_watch_registration(monkeypatch, tmp_path):
+@pytest.mark.parametrize("rate_limited_first", [False, True])
+def test_listener_reports_successful_watch_registration(monkeypatch, tmp_path, rate_limited_first):
     status_path = tmp_path / "watch.json"
     monkeypatch.setenv("BUZZ_GMAIL_WATCH_STATUS_FILE", str(status_path))
     monkeypatch.setattr("buzz.gmail_pubsub.user_data_dir", lambda name: str(tmp_path))
     monkeypatch.setattr("buzz.gmail_pubsub.create_gmail_service", lambda *a, **k: object())
-    monkeypatch.setattr(
-        "buzz.gmail_pubsub.start_gmail_watch",
-        lambda *args: {"historyId": "123", "expiration": "9999999999999"},
-    )
+    watch_calls = []
+
+    def start_watch(*args):
+        watch_calls.append(True)
+        if rate_limited_first and len(watch_calls) == 1:
+            error = HttpError(
+                Response({"status": "403"}),
+                b'{"error":{"message":"quota","errors":[{"reason":"rateLimitExceeded"}]}}',
+            )
+            raise GmailError("quota") from error
+        if rate_limited_first:
+            assert json.loads(status_path.read_text(encoding="utf-8"))["state"] == "rate_limited"
+        return {"historyId": "123", "expiration": "9999999999999"}
+
+    monkeypatch.setattr("buzz.gmail_pubsub.start_gmail_watch", start_watch)
     engines = []
 
     def create_runner(size, engine):
@@ -152,6 +170,7 @@ def test_listener_reports_successful_watch_registration(monkeypatch, tmp_path):
     ])
 
     assert result == 0
+    assert len(watch_calls) == (2 if rate_limited_first else 1)
     assert engines == [GmailEngine.FASTER_WHISPER]
     assert processor_engines == engines
     assert seen == [{
@@ -943,6 +962,54 @@ def test_job_queue_checks_idle_resources_between_jobs(tmp_path):
     )
 
     assert events == ["idle check", "first", "idle check", "second"]
+
+
+def test_quota_error_delays_other_queued_gmail_jobs(monkeypatch, tmp_path):
+    clock = [0.0]
+
+    class LimiterEvent:
+        def is_set(self):
+            return False
+
+        def wait(self, delay):
+            clock[0] += delay
+            return False
+
+    monkeypatch.setattr("buzz.gmail.time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr("buzz.gmail.random.uniform", lambda low, high: 0)
+    limiter = GmailRequestLimiter(LimiterEvent())
+    request = _RateLimitedRequest(object(), None, "https://example.invalid", limiter=limiter)
+    error = HttpError(
+        Response({"status": "403"}),
+        b'{"error":{"message":"quota","errors":[{"reason":"rateLimitExceeded"}]}}',
+    )
+    calls = []
+
+    def execute(*args, **kwargs):
+        calls.append(clock[0])
+        if len(calls) == 1:
+            raise error
+        return {}
+
+    monkeypatch.setattr(HttpRequest, "execute", execute)
+    queue = GmailJobQueue(tmp_path / "jobs.sqlite3")
+    queue.enqueue("message", "first", "first")
+    queue.enqueue("message", "second", "second")
+    stop = threading.Event()
+
+    def process(value):
+        try:
+            request.execute()
+        except HttpError as exc:
+            raise GmailError(f"Gmail rateLimitExceeded: {exc}") from exc
+        stop.set()
+
+    run_gmail_jobs(queue, SimpleNamespace(process_queued_message=process), stop)
+    assert calls == [0, 60]
+    with sqlite3.connect(queue.path) as db:
+        assert db.execute("SELECT id, status FROM jobs ORDER BY id").fetchall() == [
+            ("first", "pending"), ("second", "completed"),
+        ]
 
 
 def test_reprocess_request_is_durable_before_removal(tmp_path):

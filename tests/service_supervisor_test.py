@@ -161,11 +161,25 @@ def test_job_status_reports_pending_retries(tmp_path):
     job = queue.claim(10**12)
     queue.fail(job[0], 1, "temporary", 10)
     assert service_supervisor._job_status(str(tmp_path)) == (
-        "1 queued, 1 retrying", True
+        "1 queued, 1 retrying", True, False
     )
     queue.complete(job[0], 20)
     assert service_supervisor._job_status(str(tmp_path)) == (
-        "0 queued, 0 retrying", False
+        "0 queued, 0 retrying", False, False
+    )
+
+
+def test_job_status_identifies_quota_and_clears_after_recovery(tmp_path):
+    queue = GmailJobQueue(tmp_path / ".gmail-history.jobs.sqlite3")
+    queue.enqueue("message", "123")
+    job = queue.claim(10**12)
+    queue.fail(job[0], 1, 'HTTP 403: "reason": "rateLimitExceeded"', 10)
+    assert service_supervisor._job_status(str(tmp_path)) == (
+        "Gmail rate limited; 1 queued, 1 retrying", True, True
+    )
+    queue.complete(job[0], 20)
+    assert service_supervisor._job_status(str(tmp_path)) == (
+        "0 queued, 0 retrying", False, False
     )
 
 
@@ -190,6 +204,13 @@ def test_watch_status_distinguishes_registration_failure_and_expiry(tmp_path, mo
     }), encoding="utf-8")
     assert service_supervisor._watch_status(path, True, 5) == (
         "Renewal failed (GmailError); see service logs", True
+    )
+    path.write_text('{"state": "rate_limited"}', encoding="utf-8")
+    assert service_supervisor._watch_status(path, True, 5) == (
+        "Gmail rate limited; retrying", True
+    )
+    assert service_supervisor._watch_status(path, False, 5) == (
+        "Listener stopped; see service logs", True
     )
     path.write_text('{"state": []}', encoding="utf-8")
     assert service_supervisor._watch_status(path, True, 5)[1]
@@ -253,6 +274,49 @@ def test_tray_displays_watch_result_and_warns_on_failure(tmp_path):
     assert tray.watch_action.text == (
         "Gmail watch: Renewal failed (GmailError); see service logs"
     )
+    assert len(messages) == 1
+
+
+def test_tray_notifies_once_when_retry_changes_to_quota(monkeypatch, tmp_path):
+    class Action:
+        def setText(self, text):
+            self.text = text
+
+    messages = []
+    listener = SimpleNamespace(
+        name="Gmail listener", process=SimpleNamespace(poll=lambda: None),
+        restart_blocked=False, started_at=time.monotonic(), detail="", attention=False,
+        tick=lambda now: None,
+    )
+    tray = object.__new__(service_supervisor.ServiceTray)
+    tray.listener = listener
+    tray.services = [listener]
+    tray.config = SimpleNamespace(output_directory=str(tmp_path))
+    tray.watch_status_path = tmp_path / "watch.json"
+    tray.watch_status_path.write_text(
+        '{"state": "registered", "expiration": "9999999999999"}', encoding="utf-8"
+    )
+    tray.watch_action = Action()
+    tray.jobs_action = Action()
+    tray.actions = {listener.name: Action()}
+    tray.icon = SimpleNamespace(
+        showMessage=lambda *args: messages.append(args),
+        setToolTip=lambda text: None,
+    )
+    tray.last_attention = {"Gmail jobs": True}
+    tray.next_job_check = 0
+    tray.next_health_check = float("inf")
+    tray.jobs_detail = "1 queued, 1 retrying"
+    tray._finish_health_checks = lambda now: None
+    monkeypatch.setattr(
+        service_supervisor, "_job_status",
+        lambda directory: ("Gmail rate limited; 1 queued, 1 retrying", True, True),
+    )
+    tray.tick()
+    assert len(messages) == 1
+    assert "rate limited" in messages[0][1]
+    tray.next_job_check = 0
+    tray.tick()
     assert len(messages) == 1
 
 

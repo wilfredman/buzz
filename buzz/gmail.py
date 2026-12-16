@@ -5,6 +5,10 @@ import os
 import re
 import tempfile
 import json
+import math
+import random
+import threading
+import time
 from dataclasses import dataclass
 from email.message import Message
 from email.utils import parsedate_to_datetime
@@ -19,6 +23,7 @@ from google.oauth2 import service_account
 from google_auth_oauthlib.flow import InstalledAppFlow
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
+from googleapiclient.http import HttpRequest
 
 from buzz.store.keyring_store import get_secret, set_secret
 from buzz.transcriber.transcriber import SUPPORTED_EXTENSIONS
@@ -36,6 +41,104 @@ class GmailError(RuntimeError):
 
 class GmailHistoryExpired(GmailError):
     pass
+
+
+def is_gmail_rate_limit_error(error: BaseException) -> bool:
+    current: BaseException | None = error
+    while current is not None:
+        if isinstance(current, HttpError):
+            if current.resp.status == 429:
+                return True
+            if current.resp.status == 403:
+                try:
+                    payload = json.loads(current.content)
+                    errors = payload["error"]["errors"]
+                    return any(
+                        item.get("reason") in {
+                            "rateLimitExceeded", "userRateLimitExceeded", "quotaExceeded",
+                        }
+                        for item in errors
+                    )
+                except (ValueError, KeyError, TypeError, AttributeError):
+                    return False
+        current = current.__cause__
+    return False
+
+
+class GmailRequestLimiter:
+    def __init__(self, stop_event: threading.Event) -> None:
+        self.stop_event = stop_event
+        self.lock = threading.Lock()
+        self.next_request = 0.0
+        self.cooldown_until = 0.0
+        self.failures = 0
+        self.successes = 0
+
+    def wait(self) -> None:
+        while True:
+            if self.stop_event.is_set():
+                raise InterruptedError("Gmail request interrupted")
+            with self.lock:
+                now = time.monotonic()
+                delay = max(self.next_request, self.cooldown_until) - now
+                if delay <= 0:
+                    self.next_request = now + 1
+                    return
+            if self.stop_event.wait(delay):
+                raise InterruptedError("Gmail request interrupted")
+
+    def rate_limited(self, error: HttpError) -> None:
+        with self.lock:
+            delay = min(300, 60 * 2 ** min(self.failures, 3)) + random.uniform(0, 5)
+            retry_after = error.resp.get("retry-after")
+            if retry_after:
+                try:
+                    retry_seconds = float(retry_after)
+                    if not math.isfinite(retry_seconds):
+                        raise ValueError("Non-finite Retry-After")
+                    delay = max(delay, retry_seconds)
+                except ValueError:
+                    try:
+                        retry_time = parsedate_to_datetime(retry_after).timestamp()
+                        delay = max(delay, retry_time - time.time())
+                    except (TypeError, ValueError, OverflowError, OSError):
+                        logging.warning("Invalid Gmail Retry-After header")
+            self.cooldown_until = max(self.cooldown_until, time.monotonic() + delay)
+            self.failures += 1
+            self.successes = 0
+        logging.warning("Gmail quota exceeded; pausing listener requests for %.0f seconds", delay)
+
+    def succeeded(self) -> None:
+        with self.lock:
+            self.successes += 1
+            if self.successes >= 10:
+                self.failures = 0
+                self.successes = 0
+
+
+class _RateLimitedRequest(HttpRequest):
+    def __init__(self, *args: Any, limiter: GmailRequestLimiter, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.limiter = limiter
+
+    def execute(self, http: Any = None, num_retries: int = 0) -> Any:
+        self.limiter.wait()
+        try:
+            response = super().execute(http=http, num_retries=num_retries)
+        except HttpError as exc:
+            if is_gmail_rate_limit_error(exc):
+                self.limiter.rate_limited(exc)
+            raise
+        self.limiter.succeeded()
+        return response
+
+
+def _rate_limited_request_builder(limiter: GmailRequestLimiter) -> type[HttpRequest]:
+    class BoundRateLimitedRequest(_RateLimitedRequest):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, limiter=limiter, **kwargs)
+
+    return BoundRateLimitedRequest
 
 
 @dataclass
@@ -70,6 +173,7 @@ def create_gmail_service(
     token_file: str | None = None,
     *,
     allow_interactive: bool = True,
+    request_limiter: GmailRequestLimiter | None = None,
 ) -> Any:
     credentials = None
     try:
@@ -107,6 +211,11 @@ def create_gmail_service(
     except (FileNotFoundError, ValueError, RefreshError, json.JSONDecodeError) as exc:
         raise GmailError(f"Could not authorize Gmail: {exc}") from exc
 
+    if request_limiter is not None:
+        return build(
+            "gmail", "v1", credentials=credentials,
+            requestBuilder=_rate_limited_request_builder(request_limiter),
+        )
     return build("gmail", "v1", credentials=credentials)
 
 

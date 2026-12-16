@@ -1,18 +1,158 @@
 import base64
 import datetime
+import json
 from unittest.mock import MagicMock
 
 import pytest
+from google.auth.credentials import AnonymousCredentials
+from googleapiclient.discovery import build
+from googleapiclient.errors import HttpError
+from googleapiclient.http import HttpRequest
+from httplib2 import Response
 
 from buzz.gmail import (
     GmailError,
+    GmailRequestLimiter,
+    _RateLimitedRequest,
     _load_or_migrate_secret,
+    _rate_limited_request_builder,
     create_gmail_service,
     download_gmail_attachments,
     download_message_attachments,
     get_message_attachment,
+    is_gmail_rate_limit_error,
     resolve_latest_message_ids,
 )
+
+
+def _http_error(status, reason):
+    return HttpError(
+        Response({"status": str(status)}),
+        json.dumps({"error": {"errors": [{"reason": reason}], "message": reason}}).encode(),
+    )
+
+
+def test_gmail_rate_limiter_paces_requests_and_pauses_after_quota(monkeypatch):
+    clock = [100.0]
+
+    class StopEvent:
+        def is_set(self):
+            return False
+
+        def wait(self, delay):
+            clock[0] += delay
+            return False
+
+    monkeypatch.setattr("buzz.gmail.time.monotonic", lambda: clock[0])
+    monkeypatch.setattr("buzz.gmail.random.uniform", lambda low, high: 0)
+    limiter = GmailRequestLimiter(StopEvent())
+    limiter.wait()
+    limiter.wait()
+    assert clock[0] == 101.0
+    limiter.rate_limited(_http_error(403, "rateLimitExceeded"))
+    limiter.wait()
+    assert clock[0] == 161.0
+    limiter.rate_limited(_http_error(403, "rateLimitExceeded"))
+    limiter.wait()
+    assert clock[0] == 281.0
+
+
+def test_gmail_request_limiter_intercepts_quota_errors(monkeypatch):
+    limiter = MagicMock()
+    error = _http_error(403, "rateLimitExceeded")
+    monkeypatch.setattr(HttpRequest, "execute", lambda *args, **kwargs: (_ for _ in ()).throw(error))
+    request = _RateLimitedRequest(
+        MagicMock(), lambda response, content: None, "https://example.invalid",
+        limiter=limiter,
+    )
+    with pytest.raises(HttpError):
+        request.execute()
+    limiter.wait.assert_called_once()
+    limiter.rate_limited.assert_called_once_with(error)
+    assert is_gmail_rate_limit_error(GmailError("wrapped")) is False
+    try:
+        raise GmailError("wrapped") from error
+    except GmailError as wrapped:
+        assert is_gmail_rate_limit_error(wrapped)
+    assert not is_gmail_rate_limit_error(_http_error(403, "forbidden"))
+    assert is_gmail_rate_limit_error(_http_error(429, "tooManyRequests"))
+    limiter.reset_mock()
+    forbidden = _http_error(403, "forbidden")
+    monkeypatch.setattr(
+        HttpRequest, "execute", lambda *args, **kwargs: (_ for _ in ()).throw(forbidden)
+    )
+    with pytest.raises(HttpError):
+        request.execute()
+    limiter.rate_limited.assert_not_called()
+
+
+def test_gmail_requests_share_quota_cooldown_and_honor_retry_after(monkeypatch):
+    clock = [0.0]
+
+    class StopEvent:
+        def is_set(self):
+            return False
+
+        def wait(self, delay):
+            clock[0] += delay
+            return False
+
+    monkeypatch.setattr("buzz.gmail.time.monotonic", lambda: clock[0])
+    monkeypatch.setattr("buzz.gmail.random.uniform", lambda low, high: 0)
+    limiter = GmailRequestLimiter(StopEvent())
+    error = _http_error(403, "rateLimitExceeded")
+    error.resp["retry-after"] = "90"
+    calls = []
+
+    def execute(*args, **kwargs):
+        calls.append(clock[0])
+        if len(calls) == 1:
+            raise error
+        return {"ok": True}
+
+    monkeypatch.setattr(HttpRequest, "execute", execute)
+    first = _RateLimitedRequest(MagicMock(), None, "https://example.invalid", limiter=limiter)
+    second = _RateLimitedRequest(MagicMock(), None, "https://example.invalid", limiter=limiter)
+    with pytest.raises(HttpError):
+        first.execute()
+    assert second.execute() == {"ok": True}
+    assert calls == [0, 90]
+
+
+def test_gmail_limiter_wait_is_interruptible():
+    event = MagicMock()
+    event.is_set.return_value = True
+    with pytest.raises(InterruptedError):
+        GmailRequestLimiter(event).wait()
+
+
+def test_gmail_service_installs_limiter_for_all_requests(monkeypatch):
+    credentials = MagicMock(valid=True)
+    monkeypatch.setattr("buzz.gmail._load_or_migrate_secret", lambda *args: "{}")
+    monkeypatch.setattr(
+        "buzz.gmail.Credentials.from_authorized_user_info", lambda *args, **kwargs: credentials
+    )
+    build = MagicMock(return_value=object())
+    monkeypatch.setattr("buzz.gmail.build", build)
+    limiter = GmailRequestLimiter(MagicMock())
+    create_gmail_service(request_limiter=limiter)
+    builder = build.call_args.kwargs["requestBuilder"]
+    request = builder(MagicMock(), None, "https://example.invalid")
+    assert isinstance(request, _RateLimitedRequest)
+    assert request.limiter is limiter
+
+
+def test_gmail_limiter_is_shared_by_nested_discovery_resources(monkeypatch):
+    limiter = MagicMock()
+    monkeypatch.setattr(HttpRequest, "execute", lambda *args, **kwargs: {"ok": True})
+    service = build(
+        "gmail", "v1", credentials=AnonymousCredentials(), static_discovery=True,
+        requestBuilder=_rate_limited_request_builder(limiter),
+    )
+    service.users().messages().get(userId="me", id="message").execute()
+    service.users().history().list(userId="me", startHistoryId="1").execute()
+    assert limiter.wait.call_count == 2
+    assert limiter.succeeded.call_count == 2
 
 
 class Request:
