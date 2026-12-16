@@ -128,6 +128,33 @@ buzz add --txt --headless interview.mp3
 buzz add --txt-details --headless interview.mp3
 ```
 
+### Back up credentials for a Windows installation
+
+The Gmail OAuth credentials, Gmail token, Pub/Sub service-account credentials,
+and web password can be transferred from the current Windows user's Credential
+Manager to another computer:
+
+1. Encrypt a flash drive with BitLocker To Go and unlock it. The backup file
+   contains plaintext secrets while the drive is unlocked; do not use an
+   unencrypted drive. Keep the drive's recovery key separately.
+2. From the Buzz source directory, export directly to the unlocked drive,
+   substituting its drive letter:
+
+   ```powershell
+   uv run --no-sync python -m buzz credentials export "E:\buzz-credentials.json"
+   ```
+
+   The command requires all four credentials and refuses to overwrite a file.
+3. Unlock the drive on the new computer. In the Buzz installer, select the
+   backup file on the **Restore Buzz credentials** page. The installer imports
+   the credentials into the Windows account that started it, replacing any
+   existing Buzz credentials. The backup file remains on the drive.
+
+The backup does not configure the web username, Gmail listener, Pub/Sub project,
+or HTTPS proxy. These still need to be configured separately. On Windows,
+BitLocker Drive Encryption is available in Pro, Enterprise, and Education
+editions; see [Microsoft's BitLocker instructions](https://support.microsoft.com/en-us/windows/security/encryption/bitlocker-drive-encryption).
+
 ### `gmail`
 
 Read Gmail messages matching a Gmail search query, download supported audio/video

@@ -95,12 +95,17 @@ def main():
         stdout_handler.setFormatter(logging.Formatter(log_format))
         logging.getLogger().addHandler(stdout_handler)
 
-    from buzz.cli import parse_command_line
-
     logging.debug("app_dir: %s", APP_BASE_DIR)
     logging.debug("log_dir: %s", log_dir)
     logging.debug("cache_dir: %s", user_cache_dir("Buzz"))
     logging.debug("data_dir: %s", user_data_dir("Buzz"))
+
+    if len(sys.argv) > 1 and sys.argv[1] == "credentials":
+        from buzz.store.credential_backup import run_credential_backup
+
+        sys.exit(run_credential_backup(sys.argv[2:]))
+
+    from buzz.cli import parse_command_line
 
     if len(sys.argv) > 1 and sys.argv[1] == "web":
         from buzz.webapp import run_web_app

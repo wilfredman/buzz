@@ -4,7 +4,9 @@
 #define AppName "Buzz"
 #define AppExeName "Buzz.exe"
 #define AppIconPath "buzz\assets\buzz.ico"
-#define AppSourcePath "dist\Buzz\*"
+#ifndef AppSourceDir
+#define AppSourceDir "dist\Buzz"
+#endif
 #define OutputDir "dist"
 #define AppRegKey "Software\Buzz"
 
@@ -37,11 +39,11 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
-Source: {#AppSourcePath}; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#AppSourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 ; Ship the OpenSSL pair next to Buzz.exe so a system OpenSSL on PATH can't shadow libcrypto
 ; while libssl is still loaded from the bundle (mismatched pair => "CRYPTO_calloc not found").
-Source: "dist\Buzz\_internal\libssl-3-x64.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
-Source: "dist\Buzz\_internal\libcrypto-3-x64.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "{#AppSourceDir}\_internal\libssl-3-x64.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "{#AppSourceDir}\_internal\libcrypto-3-x64.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 ; DotLocal redirection: forces the loader to prefer {app} for DLL resolution.
 Source: "buzz\assets\Buzz.exe.local"; DestDir: "{app}"; Flags: ignoreversion
 ; NOTE: Don't use "Flags: ignoreversion" on any shared system files
@@ -57,6 +59,20 @@ Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(
 Root: HKCU; Subkey: "{#AppRegKey}"
 
 [Code]
+var
+  CredentialPage: TInputFileWizardPage;
+
+procedure InitializeWizard;
+begin
+  CredentialPage := CreateInputFilePage(
+    wpSelectTasks, 'Restore Buzz credentials',
+    'Optionally import credentials from an unlocked encrypted flash drive.',
+    'Select your Buzz credential backup file, or leave this blank to skip. ' +
+    'Existing Buzz credentials for your Windows account will be replaced.'
+  );
+  CredentialPage.Add('Credential backup:', 'JSON files|*.json|All files|*.*', '.json');
+end;
+
 procedure DeleteFileOrFolder(FilePath: string);
 begin
   if FileExists(FilePath) then
@@ -85,10 +101,30 @@ begin
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
+var
+  ResultCode: Integer;
+  Started: Boolean;
 begin
   if CurStep = ssInstall then
   begin
     DeleteFileOrFolder(ExpandConstant('{app}\Buzz.exe'));
     DeleteFileOrFolder(ExpandConstant('{app}\_internal'));
+  end;
+  if (CurStep = ssPostInstall) and (CredentialPage.Values[0] <> '') then
+  begin
+    repeat
+      Started := ExecAsOriginalUser(
+        ExpandConstant('{app}\Buzz.exe'),
+        'credentials import ' + AddQuotes(CredentialPage.Values[0]),
+        '', SW_HIDE, ewWaitUntilTerminated, ResultCode
+      );
+      if Started and (ResultCode = 0) then
+        Break;
+    until MsgBox(
+      'Credential import failed. Some credentials may already have been replaced. ' +
+      'Check that the flash drive is unlocked and the backup file is valid. ' +
+      'Choose Retry to try again, or Cancel to finish installation without completing the import.',
+      mbError, MB_RETRYCANCEL
+    ) = IDCANCEL;
   end;
 end;
