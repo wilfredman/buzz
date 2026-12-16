@@ -87,7 +87,9 @@ def test_listener_reports_successful_watch_registration(monkeypatch, tmp_path):
     )
     monkeypatch.setattr(
         "buzz.gmail_pubsub.GmailTranscriptionRunner",
-        lambda size: SimpleNamespace(start=lambda: None, stop=lambda: None),
+        lambda size: SimpleNamespace(
+            start=lambda: None, stop=lambda: None, release_if_idle=lambda: None,
+        ),
     )
     monkeypatch.setattr(
         "buzz.gmail_pubsub.create_pubsub_subscriber_client",
@@ -773,6 +775,26 @@ def test_job_queue_recovers_running_jobs_and_retries_failures(tmp_path):
     assert job[:3] == ("history:101", "history", "101")
     queue.complete(job[0], retry_at)
     assert queue.claim(10**12) is None
+
+
+def test_job_queue_checks_idle_resources_between_jobs(tmp_path):
+    queue = GmailJobQueue(tmp_path / "jobs.sqlite3")
+    queue.enqueue("message", "first")
+    queue.enqueue("message", "second")
+    stop = threading.Event()
+    events = []
+
+    def process(value):
+        events.append(value)
+        if value == "second":
+            stop.set()
+
+    run_gmail_jobs(
+        queue, SimpleNamespace(process_queued_message=process), stop,
+        idle_callback=lambda: events.append("idle check"),
+    )
+
+    assert events == ["idle check", "first", "idle check", "second"]
 
 
 def test_reprocess_request_is_durable_before_removal(tmp_path):

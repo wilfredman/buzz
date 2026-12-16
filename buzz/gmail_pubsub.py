@@ -617,7 +617,9 @@ def run_gmail_listener(argv: list[str]) -> int:
         stop_event = threading.Event()
         subscriber = create_pubsub_subscriber_client(args.pubsub_credentials)
         worker = threading.Thread(
-            target=run_gmail_jobs, args=(queue, processor, stop_event), daemon=True
+            target=run_gmail_jobs,
+            args=(queue, processor, stop_event, task_runner.release_if_idle),
+            daemon=True,
         )
         request_directory = Path(args.output_directory) / ".gmail-reprocess-requests"
         request_thread = threading.Thread(

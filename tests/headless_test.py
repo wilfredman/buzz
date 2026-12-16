@@ -190,6 +190,62 @@ def test_gmail_runner_reports_initialization_failure(monkeypatch):
         runner.stop()
 
 
+def test_gmail_runner_releases_idle_model_and_reloads(monkeypatch):
+    monkeypatch.setattr(gmail_transcriber, "_whisper_worker", _fake_gmail_whisper_worker)
+    clock = SimpleNamespace(now=0.0, monotonic=lambda: clock.now)
+    monkeypatch.setattr(gmail_transcriber, "time", clock)
+    runner = GmailTranscriptionRunner(WhisperModelSize.SMALL)
+    try:
+        runner.prepare()
+        process = runner.process
+        clock.now = 299
+        runner.release_if_idle()
+        assert runner.process is process
+
+        assert runner.transcribe(_gmail_task("first"))[0].text == "first"
+        clock.now = 598
+        runner.release_if_idle()
+        assert runner.process is process
+        clock.now = 599
+        runner.release_if_idle()
+        assert runner.process is None
+        assert not process.is_alive()
+
+        assert runner.transcribe(_gmail_task("second"))[0].text == "second"
+        assert runner.process is not process
+    finally:
+        runner.stop()
+
+
+def test_gmail_runner_does_not_release_while_model_is_loading(monkeypatch):
+    clock = SimpleNamespace(now=600.0, monotonic=lambda: clock.now)
+    state = SimpleNamespace(ready=False, alive=True)
+    monkeypatch.setattr(gmail_transcriber, "time", clock)
+    runner = GmailTranscriptionRunner(WhisperModelSize.SMALL)
+    process = SimpleNamespace(
+        is_alive=lambda: state.alive,
+        terminate=lambda: setattr(state, "alive", False),
+        join=lambda timeout: None,
+    )
+    runner.process = process
+    runner.connection = SimpleNamespace(
+        poll=lambda timeout=0: state.ready,
+        recv=lambda: ("ready", "test-model"),
+        close=lambda: None,
+    )
+    runner.last_activity = 0
+
+    runner.release_if_idle()
+    assert runner.process is process
+    state.ready = True
+    runner.release_if_idle()
+    assert runner.ready
+    clock.now = 900
+    runner.release_if_idle()
+    assert runner.process is None
+    assert not state.alive
+
+
 def test_gmail_runner_stop_interrupts_waiting_transcription(monkeypatch):
     monkeypatch.setattr(gmail_transcriber, "_whisper_worker", _fake_gmail_whisper_worker)
     runner = GmailTranscriptionRunner(WhisperModelSize.SMALL)

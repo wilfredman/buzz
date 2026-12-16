@@ -70,13 +70,16 @@ class _GmailFileTranscriber(FileTranscriber):
 
 
 class GmailTranscriptionRunner(HeadlessTaskRunner):
+    IDLE_TIMEOUT_SECONDS = 5 * 60
+
     def __init__(self, model_size: WhisperModelSize) -> None:
         super().__init__()
         self.model_size = model_size
         self.process: multiprocessing.Process | None = None
         self.connection: Connection | PipeConnection | None = None
         self.ready = False
-        self.process_lock = threading.Lock()
+        self.process_lock = threading.RLock()
+        self.last_activity: float | None = None
 
     def start(self) -> None:
         with self.process_lock:
@@ -98,6 +101,7 @@ class GmailTranscriptionRunner(HeadlessTaskRunner):
             self.connection = parent
             self.process = process
             self.ready = False
+            self.last_activity = time.monotonic()
 
     def _receive(self) -> tuple[str, object]:
         connection = self.connection
@@ -127,6 +131,7 @@ class GmailTranscriptionRunner(HeadlessTaskRunner):
             if state != "ready":
                 raise RuntimeError(f"Could not load Gmail transcription model: {value}")
             self.ready = True
+            self.last_activity = time.monotonic()
             logging.info("Gmail transcription worker is ready")
         except (RuntimeError, InterruptedError):
             self._stop_process()
@@ -149,6 +154,9 @@ class GmailTranscriptionRunner(HeadlessTaskRunner):
             if isinstance(exc, (RuntimeError, InterruptedError)):
                 raise
             raise RuntimeError("Gmail transcription worker disconnected") from exc
+        finally:
+            if self.process is not None:
+                self.last_activity = time.monotonic()
         if state != "result":
             raise RuntimeError(f"Gmail transcription failed: {value}")
         if not isinstance(value, list) or not all(isinstance(item, Segment) for item in value):
@@ -157,12 +165,34 @@ class GmailTranscriptionRunner(HeadlessTaskRunner):
         logging.info("Gmail transcription completed in %.1f seconds", time.monotonic() - started)
         return value
 
+    def release_if_idle(self) -> None:
+        with self.process_lock:
+            if self.process is not None and not self.ready:
+                try:
+                    if self.connection is not None and (
+                        self.connection.poll() or not self.process.is_alive()
+                    ):
+                        self.prepare()
+                except (EOFError, OSError, RuntimeError):
+                    if not self.stop_event.is_set():
+                        logging.exception("Could not initialize Gmail transcription worker")
+                        self._stop_process()
+                return
+            if (
+                self.process is not None
+                and self.last_activity is not None
+                and time.monotonic() - self.last_activity >= self.IDLE_TIMEOUT_SECONDS
+            ):
+                logging.info("Releasing idle Gmail transcription model")
+                self._stop_process()
+
     def _stop_process(self) -> None:
         with self.process_lock:
             process, connection = self.process, self.connection
             self.process = None
             self.connection = None
             self.ready = False
+            self.last_activity = None
             if process is not None:
                 if process.is_alive():
                     process.terminate()

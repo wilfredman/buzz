@@ -5,6 +5,7 @@ import time
 import uuid
 from contextlib import closing
 from pathlib import Path
+from typing import Callable
 
 
 class GmailJobQueue:
@@ -85,8 +86,15 @@ class GmailJobQueue:
         logging.error("Gmail job %s failed; retrying in %s seconds: %s", job_id, delay, error)
 
 
-def run_gmail_jobs(queue: GmailJobQueue, processor, stop_event: threading.Event) -> None:
+def run_gmail_jobs(
+    queue: GmailJobQueue,
+    processor,
+    stop_event: threading.Event,
+    idle_callback: Callable[[], None] | None = None,
+) -> None:
     while not stop_event.is_set():
+        if idle_callback is not None:
+            idle_callback()
         job = queue.claim(time.time())
         if job is None:
             stop_event.wait(2)
