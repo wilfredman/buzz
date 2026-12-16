@@ -149,9 +149,27 @@ Manager to another computer:
    backup file on the **Restore Buzz credentials** page. The installer imports
    the credentials into the Windows account that started it, replacing any
    existing Buzz credentials. The backup file remains on the drive.
+4. To configure voicemail services, select **Configure voicemail services**,
+   enter the existing Google Cloud project ID and website username, and choose
+   a transcript folder. Optionally enable startup at Windows sign-in. The
+   website password comes from the backup. The Gmail watch, Pub/Sub topic, and
+   subscription must already exist; the installer does not create them.
+   The services start after setup and run while this Windows user is signed in.
 
-The backup does not configure the web username, Gmail listener, Pub/Sub project,
-or HTTPS proxy. These still need to be configured separately. On Windows,
+The Windows installer bundles Caddy for 64-bit Intel/AMD Windows and configures
+`https://localhost:8443`. Caddy may need permission to trust its local root
+certificate on the new computer. Verify HTTPS before use and do not bypass
+certificate warnings. Other architectures need a compatible Caddy build.
+
+To build the installer, `CaddySourceDir` must point to a Caddy distribution
+containing `caddy.exe` and its `LICENSE`; it defaults to
+`%USERPROFILE%\Downloads\caddy-temp`. For example:
+
+```powershell
+& "C:\path\to\ISCC.exe" /DCaddySourceDir="C:\path\to\caddy" installer.iss
+```
+
+On Windows,
 BitLocker Drive Encryption is available in Pro, Enterprise, and Education
 editions; see [Microsoft's BitLocker instructions](https://support.microsoft.com/en-us/windows/security/encryption/bitlocker-drive-encryption).
 
@@ -185,6 +203,75 @@ transcript text. Spoken dates without a year are shown as written; the app
 does not infer a year or resolve relative dates.
 
 ### Private transcript web app
+
+#### Windows logon supervision
+
+The optional service supervisor starts the Gmail listener and transcript web
+server at Windows sign-in, and can also start Caddy. Its tray menu shows service
+status and opens the website or service logs. It retries exited processes with
+increasing delays and restarts the web server after repeated failed authenticated
+health checks. Its tray menu also shows queued and retrying Gmail jobs. A running
+listener is not proof that Gmail is connected; check
+the listener log and send a test message. The supervisor runs only while the
+configured Windows user is signed in.
+
+Create a JSON configuration in the current user's local Buzz data folder. Do not
+put passwords, OAuth tokens, or service-account JSON in this file:
+
+```json
+{
+  "project_id": "your-google-cloud-project",
+  "output_directory": "C:\\Users\\you\\Downloads",
+  "web_username": "your-web-username",
+  "topic": "buzz-gmail",
+  "subscription": "buzz-gmail-transcripts",
+  "model_size": "small",
+  "caddy_executable": "C:\\path\\to\\caddy.exe",
+  "caddy_config": "C:\\path\\to\\Caddyfile"
+}
+```
+
+Omit both Caddy fields if HTTPS is configured separately. The Gmail OAuth
+credentials, token, Pub/Sub service account, and web password must already be in
+the signed-in user's Credential Manager. The supervisor never opens a Google
+sign-in window; reauthorize separately if the token needs attention.
+
+From a source checkout, enable startup for the current Windows user with:
+
+```powershell
+& .\scripts\enable-buzz-service-supervisor.ps1 -ConfigPath "C:\path\to\services.json"
+```
+
+This registers a per-user Windows startup entry. For a source checkout, the
+checkout and `uv` must remain at their configured paths. To start immediately:
+
+```powershell
+uv run --no-sync python -m buzz services --config "C:\path\to\services.json"
+```
+
+Only one supervisor per Windows user and one listener per subscription or state
+file on that user's computer can run at a time. This does not prevent a listener
+on another computer from using the same subscription. Avoid starting the older manual
+startup script at the same time. To stop the supervised services, choose
+**Stop services and quit** from the tray; an active transcription may be
+interrupted. Before uninstalling, stop the services from the tray and remove
+**Buzz Service Supervisor** from the current user's Windows startup entries.
+
+The installer can configure the bundled version directly; the commands above
+are for a source checkout.
+
+Gmail notifications and reprocess requests are saved in
+`.gmail-history.jobs.sqlite3` in the transcript folder before they are
+acknowledged or removed. Individual message jobs are saved before advancing the
+Gmail history checkpoint. Failed jobs retry automatically with increasing delays
+up to five minutes, and interrupted jobs resume after restart. Job errors are
+recorded in the listener log and queue. Keep this database with the existing
+history and processed-message files when moving the transcript folder.
+Processing is at least once: an interruption after a transcript is written but
+before completion is recorded can result in a duplicate transcript.
+If Gmail history expires before a notification can be expanded into message
+jobs, recovery is limited to the recent voicemail search (seven days and up to
+500 results).
 
 Start a password-protected local web page that searches the generated TXT files:
 

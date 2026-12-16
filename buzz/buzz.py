@@ -105,6 +105,16 @@ def main():
 
         sys.exit(run_credential_backup(sys.argv[2:]))
 
+    if len(sys.argv) > 1 and sys.argv[1] == "services":
+        from buzz.service_supervisor import run_services
+
+        sys.exit(run_services(sys.argv[2:]))
+
+    if len(sys.argv) > 1 and sys.argv[1] == "setup-services":
+        from buzz.service_setup import run_service_setup
+
+        sys.exit(run_service_setup(sys.argv[2:]))
+
     from buzz.cli import parse_command_line
 
     if len(sys.argv) > 1 and sys.argv[1] == "web":

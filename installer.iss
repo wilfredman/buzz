@@ -7,6 +7,9 @@
 #ifndef AppSourceDir
 #define AppSourceDir "dist\Buzz"
 #endif
+#ifndef CaddySourceDir
+#define CaddySourceDir GetEnv("USERPROFILE") + "\Downloads\caddy-temp"
+#endif
 #define OutputDir "dist"
 #define AppRegKey "Software\Buzz"
 
@@ -19,6 +22,7 @@
 AppId={{574290A2-EF7C-4845-85F3-BFF2F011A580}
 AppName={#AppName}
 AppVersion={#AppVersion}
+ArchitecturesAllowed=x64compatible
 DefaultDirName={autopf}\{#AppName}
 DisableProgramGroupPage=yes
 ; Uncomment the following line to run in non administrative install mode (install for current user only.)
@@ -46,6 +50,8 @@ Source: "{#AppSourceDir}\_internal\libssl-3-x64.dll"; DestDir: "{app}"; Flags: i
 Source: "{#AppSourceDir}\_internal\libcrypto-3-x64.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 ; DotLocal redirection: forces the loader to prefer {app} for DLL resolution.
 Source: "buzz\assets\Buzz.exe.local"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#CaddySourceDir}\caddy.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#CaddySourceDir}\LICENSE"; DestDir: "{app}"; DestName: "Caddy-LICENSE.txt"; Flags: ignoreversion
 ; NOTE: Don't use "Flags: ignoreversion" on any shared system files
 
 [Icons]
@@ -61,6 +67,10 @@ Root: HKCU; Subkey: "{#AppRegKey}"
 [Code]
 var
   CredentialPage: TInputFileWizardPage;
+  ServiceOptionsPage: TInputOptionWizardPage;
+  ServiceSettingsPage: TInputQueryWizardPage;
+  ServiceDirectoryPage: TInputDirWizardPage;
+  CredentialImportOK: Boolean;
 
 procedure InitializeWizard;
 begin
@@ -71,6 +81,62 @@ begin
     'Existing Buzz credentials for your Windows account will be replaced.'
   );
   CredentialPage.Add('Credential backup:', 'JSON files|*.json|All files|*.*', '.json');
+  CredentialImportOK := True;
+  ServiceOptionsPage := CreateInputOptionPage(
+    CredentialPage.ID, 'Voicemail services',
+    'Optionally configure the Gmail listener and transcript website.',
+    'This uses the imported credentials and bundled Caddy for localhost HTTPS. ' +
+    'The Google project, Gmail watch, topic, and subscription must already exist.',
+    False, False
+  );
+  ServiceOptionsPage.Add('Configure voicemail services');
+  ServiceOptionsPage.Add('Start voicemail services automatically when I sign in');
+  ServiceOptionsPage.Values[1] := True;
+  ServiceSettingsPage := CreateInputQueryPage(
+    ServiceOptionsPage.ID, 'Voicemail settings',
+    'Enter the Google project and website username.',
+    'The website password comes from the credential backup.'
+  );
+  ServiceSettingsPage.Add('Google Cloud project ID:', False);
+  ServiceSettingsPage.Add('Website username:', False);
+  ServiceSettingsPage.Add('Pub/Sub topic:', False);
+  ServiceSettingsPage.Add('Pub/Sub subscription:', False);
+  ServiceSettingsPage.Values[1] := 'admin';
+  ServiceSettingsPage.Values[2] := 'buzz-gmail';
+  ServiceSettingsPage.Values[3] := 'buzz-gmail-transcripts';
+  ServiceDirectoryPage := CreateInputDirPage(
+    ServiceSettingsPage.ID, 'Transcript folder',
+    'Select where Buzz should save transcripts.',
+    'The folder will be created if necessary.', False, ''
+  );
+  ServiceDirectoryPage.Add('Transcript folder:');
+  ServiceDirectoryPage.Values[0] := ExpandConstant('{userdocs}\Buzz Transcripts');
+end;
+
+function ShouldSkipPage(PageID: Integer): Boolean;
+begin
+  Result := ((PageID = ServiceSettingsPage.ID) or
+    (PageID = ServiceDirectoryPage.ID)) and not ServiceOptionsPage.Values[0];
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+begin
+  Result := True;
+  if (CurPageID = ServiceSettingsPage.ID) and
+    ((Trim(ServiceSettingsPage.Values[0]) = '') or
+     (Trim(ServiceSettingsPage.Values[1]) = '') or
+     (Trim(ServiceSettingsPage.Values[2]) = '') or
+     (Trim(ServiceSettingsPage.Values[3]) = '')) then
+  begin
+    MsgBox('Enter the project ID, website username, topic, and subscription.', mbError, MB_OK);
+    Result := False;
+  end;
+  if (CurPageID = ServiceDirectoryPage.ID) and
+    (Trim(ServiceDirectoryPage.Values[0]) = '') then
+  begin
+    MsgBox('Select a transcript folder.', mbError, MB_OK);
+    Result := False;
+  end;
 end;
 
 procedure DeleteFileOrFolder(FilePath: string);
@@ -104,6 +170,7 @@ procedure CurStepChanged(CurStep: TSetupStep);
 var
   ResultCode: Integer;
   Started: Boolean;
+  SetupArgs: String;
 begin
   if CurStep = ssInstall then
   begin
@@ -120,11 +187,41 @@ begin
       );
       if Started and (ResultCode = 0) then
         Break;
-    until MsgBox(
+      if MsgBox(
       'Credential import failed. Some credentials may already have been replaced. ' +
       'Check that the flash drive is unlocked and the backup file is valid. ' +
       'Choose Retry to try again, or Cancel to finish installation without completing the import.',
       mbError, MB_RETRYCANCEL
-    ) = IDCANCEL;
+      ) = IDCANCEL then
+      begin
+        CredentialImportOK := False;
+        Break;
+      end;
+    until False;
+  end;
+  if (CurStep = ssPostInstall) and ServiceOptionsPage.Values[0] then
+  begin
+    if not CredentialImportOK then
+      MsgBox('Voicemail services were not configured because credential import failed.', mbError, MB_OK)
+    else
+    begin
+      SetupArgs := 'setup-services --project-id ' + AddQuotes(ServiceSettingsPage.Values[0]) +
+        ' --web-username ' + AddQuotes(ServiceSettingsPage.Values[1]) +
+        ' --topic ' + AddQuotes(ServiceSettingsPage.Values[2]) +
+        ' --subscription ' + AddQuotes(ServiceSettingsPage.Values[3]) +
+        ' --output-directory ' + AddQuotes(ServiceDirectoryPage.Values[0]) + ' --start-now';
+      if ServiceOptionsPage.Values[1] then
+        SetupArgs := SetupArgs + ' --enable-startup';
+      Started := ExecAsOriginalUser(
+        ExpandConstant('{app}\Buzz.exe'), SetupArgs, '', SW_HIDE,
+        ewWaitUntilTerminated, ResultCode
+      );
+      if not Started or (ResultCode <> 0) then
+        MsgBox(
+          'Voicemail services could not be configured. Check that all four ' +
+          'credentials are available and no different Buzz startup entry exists. ' +
+          'See Buzz logs for details.', mbError, MB_OK
+        );
+    end;
   end;
 end;

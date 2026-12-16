@@ -1,14 +1,22 @@
 import datetime
+import hashlib
 import json
+import os
+import sqlite3
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
+from PyQt6.QtCore import QLockFile
+
 from buzz.gmail import GmailHistoryExpired
+from buzz.gmail_job_queue import GmailJobQueue, run_gmail_jobs
 from buzz.gmail_pubsub import (
     GmailHistoryProcessor,
     listen_to_gmail_pubsub,
     process_reprocess_requests,
     watch_renewal_delay,
+    run_gmail_listener,
 )
 
 
@@ -18,6 +26,61 @@ class FakeTaskRunner:
 
     def run(self, tasks):
         self.tasks.extend(tasks)
+
+
+def test_listener_rejects_another_listener_for_the_same_subscription(
+    monkeypatch, tmp_path, caplog
+):
+    monkeypatch.setattr("buzz.gmail_pubsub.user_data_dir", lambda name: str(tmp_path))
+    subscription = "projects/project/subscriptions/buzz-gmail-transcripts"
+    lock_id = hashlib.sha256(subscription.encode("utf-8")).hexdigest()
+    lock = QLockFile(str(tmp_path / f"gmail-listener-{lock_id}.lock"))
+    assert lock.tryLock(0)
+    try:
+        result = run_gmail_listener([
+            "--credentials", "unused", "--token", "unused",
+            "--project-id", "project", "--output-directory", str(tmp_path),
+        ])
+        assert result == 1
+        assert "already using this subscription" in caplog.text
+    finally:
+        lock.unlock()
+
+
+def test_listener_non_interactive_does_not_open_google_login(monkeypatch, tmp_path):
+    from buzz.gmail import GmailError
+
+    monkeypatch.setattr("buzz.gmail_pubsub.user_data_dir", lambda name: str(tmp_path))
+    calls = []
+
+    def fail_authorization(credentials, token, *, allow_interactive):
+        calls.append(allow_interactive)
+        raise GmailError("authorization unavailable")
+
+    monkeypatch.setattr("buzz.gmail_pubsub.create_gmail_service", fail_authorization)
+    result = run_gmail_listener([
+        "--credentials", "unused", "--token", "unused", "--non-interactive",
+        "--project-id", "project", "--output-directory", str(tmp_path),
+    ])
+    assert result == 1
+    assert calls == [False]
+
+
+def test_listener_rejects_another_listener_using_same_state(monkeypatch, tmp_path, caplog):
+    monkeypatch.setattr("buzz.gmail_pubsub.user_data_dir", lambda name: str(tmp_path))
+    state = os.path.normcase(str((tmp_path / ".gmail-history.json").resolve()))
+    lock_id = hashlib.sha256(state.encode("utf-8")).hexdigest()
+    lock = QLockFile(str(tmp_path / f"gmail-queue-{lock_id}.lock"))
+    assert lock.tryLock(0)
+    try:
+        result = run_gmail_listener([
+            "--credentials", "unused", "--token", "unused",
+            "--project-id", "project", "--output-directory", str(tmp_path),
+        ])
+        assert result == 1
+        assert "already using this state file" in caplog.text
+    finally:
+        lock.unlock()
 
 
 def test_history_processor_transcribes_new_message(monkeypatch, tmp_path):
@@ -544,6 +607,166 @@ def test_pubsub_listener_nacks_callback_failure(monkeypatch):
 
     assert not message.acked
     assert message.nacked
+
+
+def test_pubsub_acknowledges_only_after_durable_enqueue(tmp_path):
+    queue = GmailJobQueue(tmp_path / "jobs.sqlite3")
+    subscriber = FakeSubscriber()
+    message = FakeMessage()
+    listen_to_gmail_pubsub(
+        subscriber, "projects/test/subscriptions/buzz", object(), queue
+    )
+    subscriber.callback(message)
+    assert message.acked
+    assert queue.claim(10**12)[:3] == ("history:101", "history", "101")
+
+
+def test_pubsub_nacks_when_job_cannot_be_persisted():
+    subscriber = FakeSubscriber()
+    queue = SimpleNamespace(
+        enqueue=lambda *args: (_ for _ in ()).throw(sqlite3.OperationalError("disk"))
+    )
+    message = FakeMessage()
+    listen_to_gmail_pubsub(
+        subscriber, "projects/test/subscriptions/buzz", object(), queue
+    )
+    try:
+        subscriber.callback(message)
+    except sqlite3.OperationalError:
+        pass
+    else:
+        raise AssertionError("Expected storage failure")
+    assert message.nacked and not message.acked
+
+
+def test_job_queue_recovers_running_jobs_and_retries_failures(tmp_path):
+    path = tmp_path / "jobs.sqlite3"
+    queue = GmailJobQueue(path)
+    queue.enqueue("history", "101", "history:101")
+    assert queue.claim(10**12) is not None
+
+    queue = GmailJobQueue(path)
+    stop = threading.Event()
+    calls = []
+
+    def fail(value, queue):
+        calls.append(value)
+        stop.set()
+        raise RuntimeError("temporary failure")
+
+    worker = threading.Thread(
+        target=run_gmail_jobs,
+        args=(queue, SimpleNamespace(process_history_id=fail), stop),
+    )
+    worker.start()
+    worker.join(timeout=10)
+    assert not worker.is_alive()
+    assert calls == ["101"]
+    with sqlite3.connect(path) as db:
+        status, attempts, retry_at, error = db.execute(
+            "SELECT status, attempts, retry_at, last_error FROM jobs"
+        ).fetchone()
+    assert (status, attempts, error) == ("pending", 1, "temporary failure")
+    assert queue.claim(retry_at - 1) is None
+    job = queue.claim(retry_at)
+    assert job[:3] == ("history:101", "history", "101")
+    queue.complete(job[0], retry_at)
+    assert queue.claim(10**12) is None
+
+
+def test_reprocess_request_is_durable_before_removal(tmp_path):
+    directory = tmp_path / "requests"
+    directory.mkdir()
+    request = directory / "request.json"
+    request.write_text(json.dumps({"message_id": "message-1"}), encoding="utf-8")
+    queue = GmailJobQueue(tmp_path / "jobs.sqlite3")
+    process_reprocess_requests(object(), directory, queue)
+    assert not request.exists()
+    assert queue.claim(10**12)[:3] == ("request:request", "reprocess", "message-1")
+
+
+def test_older_history_job_does_not_move_checkpoint_backwards(tmp_path, monkeypatch):
+    state = tmp_path / "history.json"
+    state.write_text(json.dumps({"history_id": "102"}), encoding="utf-8")
+    processor = GmailHistoryProcessor(object(), str(state), str(tmp_path), FakeTaskRunner())
+    monkeypatch.setattr(
+        "buzz.gmail_pubsub.list_gmail_history",
+        lambda *args: (_ for _ in ()).throw(AssertionError("should not fetch old history")),
+    )
+    processor.process_history_id("101")
+    assert json.loads(state.read_text(encoding="utf-8"))["history_id"] == "102"
+
+
+def test_history_persists_message_jobs_before_advancing_checkpoint(tmp_path, monkeypatch):
+    state = tmp_path / "history.json"
+    state.write_text(json.dumps({"history_id": "100"}), encoding="utf-8")
+    processor = GmailHistoryProcessor(object(), str(state), str(tmp_path), FakeTaskRunner())
+    queue = GmailJobQueue(tmp_path / "jobs.sqlite3")
+    monkeypatch.setattr(
+        "buzz.gmail_pubsub.list_gmail_history",
+        lambda *args: [{"messagesAdded": [{"message": {"id": "message-1"}}]}],
+    )
+    monkeypatch.setattr(
+        "buzz.gmail_pubsub.resolve_latest_message_ids",
+        lambda service, ids: ids,
+    )
+    processor.process_history_id("101", queue)
+    assert json.loads(state.read_text(encoding="utf-8"))["history_id"] == "101"
+    recovered = GmailJobQueue(tmp_path / "jobs.sqlite3")
+    assert recovered.claim(10**12)[:3] == ("message:message-1", "message", "message-1")
+
+
+def test_history_does_not_advance_if_message_enqueue_fails(tmp_path, monkeypatch):
+    state = tmp_path / "history.json"
+    state.write_text(json.dumps({"history_id": "100"}), encoding="utf-8")
+    processor = GmailHistoryProcessor(object(), str(state), str(tmp_path), FakeTaskRunner())
+    monkeypatch.setattr(
+        "buzz.gmail_pubsub.list_gmail_history",
+        lambda *args: [{"messagesAdded": [{"message": {"id": "message-1"}}]}],
+    )
+    monkeypatch.setattr("buzz.gmail_pubsub.resolve_latest_message_ids", lambda _, ids: ids)
+    queue = SimpleNamespace(
+        enqueue_messages=lambda ids: (_ for _ in ()).throw(sqlite3.OperationalError("disk"))
+    )
+    try:
+        processor.process_history_id("101", queue)
+    except sqlite3.OperationalError:
+        pass
+    else:
+        raise AssertionError("Expected storage failure")
+    assert json.loads(state.read_text(encoding="utf-8"))["history_id"] == "100"
+
+
+def test_worker_expands_and_completes_message_job(tmp_path, monkeypatch):
+    state = tmp_path / "history.json"
+    state.write_text(json.dumps({"history_id": "100"}), encoding="utf-8")
+    processor = GmailHistoryProcessor(object(), str(state), str(tmp_path), FakeTaskRunner())
+    queue = GmailJobQueue(tmp_path / "jobs.sqlite3")
+    queue.enqueue("history", "101", "history:101")
+    monkeypatch.setattr(
+        "buzz.gmail_pubsub.list_gmail_history",
+        lambda *args: [{"messagesAdded": [{"message": {"id": "message-1"}}]}],
+    )
+    monkeypatch.setattr("buzz.gmail_pubsub.resolve_latest_message_ids", lambda _, ids: ids)
+    transcribed = []
+    monkeypatch.setattr(processor, "_transcribe_messages", lambda ids: transcribed.extend(ids))
+    stop = threading.Event()
+    process_message = processor.process_queued_message
+
+    def finish(message_id):
+        process_message(message_id)
+        stop.set()
+
+    monkeypatch.setattr(processor, "process_queued_message", finish)
+    worker = threading.Thread(target=run_gmail_jobs, args=(queue, processor, stop))
+    worker.start()
+    worker.join(timeout=10)
+    assert not worker.is_alive()
+    assert transcribed == ["message-1"]
+    with sqlite3.connect(queue.path) as db:
+        jobs = db.execute("SELECT kind, status FROM jobs ORDER BY kind").fetchall()
+    assert jobs == [("history", "completed"), ("message", "completed")]
+    assert "message-1" in processor.processed_message_ids
 
 
 def test_watch_renewal_delay_uses_expiration(monkeypatch):

@@ -1,16 +1,21 @@
 import argparse
+import hashlib
 import json
 import logging
 import os
+import sqlite3
 import tempfile
 import threading
 import time
+from concurrent.futures import TimeoutError as FutureTimeoutError
 from pathlib import Path
 from typing import Any
 
+from PyQt6.QtCore import QLockFile
 from google.cloud import pubsub_v1
 from google.api_core.exceptions import AlreadyExists
 from google.api_core.exceptions import GoogleAPICallError
+from platformdirs import user_data_dir
 
 from buzz.gmail import (
     GmailError,
@@ -25,6 +30,7 @@ from buzz.gmail import (
 )
 from buzz.headless import HeadlessTaskRunner
 from buzz.headless import cleanup_interrupted_transcription
+from buzz.gmail_job_queue import GmailJobQueue, run_gmail_jobs
 from buzz.model_loader import (
     ModelDownloader,
     TranscriptionModel,
@@ -64,21 +70,32 @@ class GmailHistoryProcessor:
         if not self.state_file.exists():
             self._write_history_id(history_id)
 
-    def reconcile_recent_voicemails(self, lookback_days: int = 7) -> None:
-        message_ids = find_recent_voicemail_message_ids(
-            self.service, lookback_days=lookback_days
-        )
-        new_message_ids = message_ids - self.processed_message_ids
-        if new_message_ids:
-            self._transcribe_message_ids(new_message_ids)
+    def reconcile_recent_voicemails(
+        self, lookback_days: int = 7, queue: GmailJobQueue | None = None
+    ) -> None:
+        with self._lock:
+            message_ids = find_recent_voicemail_message_ids(
+                self.service, lookback_days=lookback_days
+            )
+            new_message_ids = message_ids - self.processed_message_ids
+            if new_message_ids:
+                self._handle_message_ids(new_message_ids, queue)
 
-    def process_history_id(self, history_id: str) -> None:
+    def process_history_id(
+        self, history_id: str, queue: GmailJobQueue | None = None
+    ) -> None:
         with self._lock:
             if self.stop_event.is_set():
                 raise InterruptedError("Gmail listener interrupted")
             previous_history_id = self._read_history_id()
             if not previous_history_id:
                 self._write_history_id(history_id)
+                return
+            if (
+                previous_history_id.isdecimal()
+                and history_id.isdecimal()
+                and int(history_id) <= int(previous_history_id)
+            ):
                 return
 
             try:
@@ -88,7 +105,7 @@ class GmailHistoryProcessor:
             except GmailHistoryExpired:
                 recovered_ids = find_recent_voicemail_message_ids(self.service)
                 if recovered_ids:
-                    self._transcribe_message_ids(recovered_ids)
+                    self._handle_message_ids(recovered_ids, queue)
                 self._write_history_id(history_id)
                 return
             message_ids = set()
@@ -103,31 +120,50 @@ class GmailHistoryProcessor:
 
             new_message_ids = message_ids - self.processed_message_ids
             if new_message_ids:
-                self._transcribe_message_ids(new_message_ids)
+                self._handle_message_ids(new_message_ids, queue)
 
             self._write_history_id(history_id)
 
-    def _transcribe_message_ids(self, message_ids: set[str]) -> None:
+    def _handle_message_ids(
+        self, message_ids: set[str], queue: GmailJobQueue | None
+    ) -> None:
         latest_message_ids = resolve_latest_message_ids(
             self.service, message_ids
         )
         latest_message_ids -= self.processed_message_ids
-        if latest_message_ids:
-            self._transcribe_messages(latest_message_ids)
-            self.processed_message_ids.update(latest_message_ids)
+        if queue is not None:
+            queue.enqueue_messages(latest_message_ids)
+            return
+        for message_id in sorted(latest_message_ids):
+            self._process_message(message_id)
+
+    def _process_message(self, message_id: str) -> None:
+        if message_id in self.processed_message_ids:
+            return
+        self._transcribe_messages({message_id})
+        self.processed_message_ids.add(message_id)
+        try:
             self._write_processed_message_ids()
+        except OSError:
+            self.processed_message_ids.discard(message_id)
+            raise
+
+    def process_queued_message(self, message_id: str) -> None:
+        with self._lock:
+            self._process_message(message_id)
 
     def reprocess_message_id(self, message_id: str) -> None:
-        self.processed_message_ids.discard(message_id)
-        self._write_processed_message_ids()
-        try:
-            self._transcribe_messages({message_id})
-        except Exception:
+        with self._lock:
+            self.processed_message_ids.discard(message_id)
             self._write_processed_message_ids()
-            raise
-        else:
-            self.processed_message_ids.add(message_id)
-            self._write_processed_message_ids()
+            try:
+                self._transcribe_messages({message_id})
+            except Exception:
+                self._write_processed_message_ids()
+                raise
+            else:
+                self.processed_message_ids.add(message_id)
+                self._write_processed_message_ids()
 
     def _transcribe_messages(self, message_ids: set[str]) -> None:
         with tempfile.TemporaryDirectory(prefix="buzz-gmail-history-") as temp_dir:
@@ -314,6 +350,8 @@ def listen_to_gmail_pubsub(
     subscriber: pubsub_v1.SubscriberClient,
     subscription_path: str,
     processor: GmailHistoryProcessor,
+    queue: GmailJobQueue | None = None,
+    worker: threading.Thread | None = None,
 ) -> None:
     def callback(message) -> None:
         try:
@@ -321,7 +359,10 @@ def listen_to_gmail_pubsub(
             history_id = notification.get("historyId")
             if not history_id:
                 raise GmailError("Pub/Sub notification has no historyId")
-            processor.process_history_id(str(history_id))
+            if queue is None:
+                processor.process_history_id(str(history_id))
+            else:
+                queue.enqueue("history", str(history_id), f"history:{history_id}")
             message.ack()
         except (
             GmailError,
@@ -331,6 +372,7 @@ def listen_to_gmail_pubsub(
             json.JSONDecodeError,
             KeyError,
             RuntimeError,
+            sqlite3.Error,
         ):
             logging.exception("Gmail Pub/Sub callback failed")
             message.nack()
@@ -340,7 +382,18 @@ def listen_to_gmail_pubsub(
         subscription_path, callback=callback
     )
     try:
-        streaming_pull_future.result()
+        if worker is None:
+            streaming_pull_future.result()
+        else:
+            while True:
+                if not worker.is_alive():
+                    streaming_pull_future.cancel()
+                    raise RuntimeError("Gmail job worker stopped unexpectedly")
+                try:
+                    streaming_pull_future.result(timeout=5)
+                    break
+                except FutureTimeoutError:
+                    continue
     except KeyboardInterrupt:
         streaming_pull_future.cancel()
 
@@ -348,6 +401,7 @@ def listen_to_gmail_pubsub(
 def process_reprocess_requests(
     processor: GmailHistoryProcessor,
     request_directory: Path,
+    queue: GmailJobQueue | None = None,
 ) -> None:
     request_directory.mkdir(parents=True, exist_ok=True)
     for request_path in sorted(request_directory.glob("*.json")):
@@ -356,7 +410,10 @@ def process_reprocess_requests(
             message_id = request.get("message_id")
             if not message_id:
                 raise GmailError("Reprocess request has no message_id")
-            processor.reprocess_message_id(message_id)
+            if queue is None:
+                processor.reprocess_message_id(message_id)
+            else:
+                queue.enqueue("reprocess", message_id, f"request:{request_path.stem}")
             request_path.unlink()
         except (
             GmailError,
@@ -364,6 +421,7 @@ def process_reprocess_requests(
             ValueError,
             json.JSONDecodeError,
             RuntimeError,
+            sqlite3.Error,
         ):
             logging.exception("Could not process Gmail reprocess request")
 
@@ -372,9 +430,10 @@ def watch_reprocess_requests(
     processor: GmailHistoryProcessor,
     request_directory: Path,
     stop_event: threading.Event,
+    queue: GmailJobQueue | None = None,
 ) -> None:
     while not stop_event.wait(2):
-        process_reprocess_requests(processor, request_directory)
+        process_reprocess_requests(processor, request_directory, queue)
 
 
 def renew_gmail_watch(
@@ -383,15 +442,20 @@ def renew_gmail_watch(
     processor: GmailHistoryProcessor,
     stop_event: threading.Event,
     initial_delay: int = 6 * 24 * 60 * 60,
+    queue: GmailJobQueue | None = None,
 ) -> None:
     retry_delay = initial_delay
     while not stop_event.wait(retry_delay):
         try:
-            watch_response = start_gmail_watch(service, topic_name)
+            with processor._lock:
+                watch_response = start_gmail_watch(service, topic_name)
             history_id = watch_response.get("historyId")
             if not history_id:
                 raise GmailError("Gmail watch renewal has no historyId")
-            processor.process_history_id(str(history_id))
+            if queue is None:
+                processor.process_history_id(str(history_id))
+            else:
+                queue.enqueue("history", str(history_id), f"history:{history_id}")
             expiration = int(watch_response.get("expiration", "0"))
             if expiration:
                 seconds_until_expiration = max(
@@ -410,6 +474,7 @@ def renew_gmail_watch(
             OSError,
             ValueError,
             RuntimeError,
+            sqlite3.Error,
         ):
             logging.exception("Gmail watch renewal failed")
             retry_delay = min(60 * 60, retry_delay * 2)
@@ -440,6 +505,7 @@ def run_gmail_listener(argv: list[str]) -> int:
     parser.add_argument("--state-file")
     parser.add_argument("--pubsub-credentials")
     parser.add_argument("--setup-pubsub", action="store_true")
+    parser.add_argument("--non-interactive", action="store_true")
     parser.add_argument(
         "--reprocess-message-id",
         action="append",
@@ -461,7 +527,22 @@ def run_gmail_listener(argv: list[str]) -> int:
         args.output_directory, ".gmail-history.json"
     )
 
+    listener_lock = None
+    queue_lock = None
     try:
+        lock_dir = Path(user_data_dir("Buzz"))
+        lock_dir.mkdir(parents=True, exist_ok=True)
+        lock_id = hashlib.sha256(subscription_path.encode("utf-8")).hexdigest()
+        listener_lock = QLockFile(str(lock_dir / f"gmail-listener-{lock_id}.lock"))
+        listener_lock.setStaleLockTime(0)
+        if not listener_lock.tryLock(0):
+            raise GmailError("A Gmail listener is already using this subscription")
+        state_path = os.path.normcase(str(Path(state_file).resolve()))
+        queue_lock_id = hashlib.sha256(state_path.encode("utf-8")).hexdigest()
+        queue_lock = QLockFile(str(lock_dir / f"gmail-queue-{queue_lock_id}.lock"))
+        queue_lock.setStaleLockTime(0)
+        if not queue_lock.tryLock(0):
+            raise GmailError("A Gmail listener is already using this state file")
         Path(args.output_directory).mkdir(parents=True, exist_ok=True)
         if args.setup_pubsub:
             ensure_pubsub_topic_and_subscription(
@@ -471,7 +552,10 @@ def run_gmail_listener(argv: list[str]) -> int:
                 args.pubsub_credentials,
             )
 
-        service = create_gmail_service(args.credentials, args.token)
+        service = create_gmail_service(
+            args.credentials, args.token,
+            allow_interactive=not args.non_interactive,
+        )
         watch_response = start_gmail_watch(service, topic_name)
         history_id = watch_response.get("historyId")
         if not history_id:
@@ -486,18 +570,22 @@ def run_gmail_listener(argv: list[str]) -> int:
             prompt=args.prompt,
         )
         processor.initialize(str(history_id))
-        processor.reconcile_recent_voicemails()
+        queue = GmailJobQueue(Path(state_file).with_suffix(".jobs.sqlite3"))
+        queue.enqueue("reconcile", "")
         for message_id in args.reprocess_message_id:
-            processor.reprocess_message_id(message_id)
+            queue.enqueue("reprocess", message_id)
 
         stop_event = threading.Event()
+        subscriber = create_pubsub_subscriber_client(args.pubsub_credentials)
+        worker = threading.Thread(
+            target=run_gmail_jobs, args=(queue, processor, stop_event), daemon=True
+        )
         request_directory = Path(args.output_directory) / ".gmail-reprocess-requests"
         request_thread = threading.Thread(
             target=watch_reprocess_requests,
-            args=(processor, request_directory, stop_event),
+            args=(processor, request_directory, stop_event, queue),
             daemon=True,
         )
-        request_thread.start()
         renewal_thread = threading.Thread(
             target=renew_gmail_watch,
             args=(
@@ -506,25 +594,39 @@ def run_gmail_listener(argv: list[str]) -> int:
                 processor,
                 stop_event,
                 watch_renewal_delay(watch_response),
+                queue,
             ),
             daemon=True,
         )
+        worker.start()
+        request_thread.start()
         renewal_thread.start()
 
-        subscriber = create_pubsub_subscriber_client(args.pubsub_credentials)
         try:
-            listen_to_gmail_pubsub(subscriber, subscription_path, processor)
+            listen_to_gmail_pubsub(
+                subscriber, subscription_path, processor, queue, worker
+            )
         finally:
             processor.stop()
             stop_event.set()
             request_thread.join(timeout=5)
+            renewal_thread.join(timeout=5)
+            worker.join(timeout=5)
+            subscriber.close()
     except (
         GmailError,
         GoogleAPICallError,
         OSError,
         ValueError,
         RuntimeError,
+        sqlite3.Error,
     ) as exc:
+        logging.exception("Gmail listener failed")
         print(f"Error: {exc}")
         return 1
+    finally:
+        if queue_lock and queue_lock.isLocked():
+            queue_lock.unlock()
+        if listener_lock and listener_lock.isLocked():
+            listener_lock.unlock()
     return 0

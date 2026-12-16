@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import io
 import json
+import logging
 import mimetypes
 import os
 import re
@@ -597,6 +598,7 @@ def run_web_app(argv: list[str]) -> int:
                 url_scheme="http",
             )
     except (WebAppError, OSError) as exc:
+        logging.exception("Transcript web server failed")
         print(f"Error: {exc}")
         return 1
     return 0
