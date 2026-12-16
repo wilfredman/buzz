@@ -13,8 +13,10 @@ from buzz.gmail import GmailHistoryExpired
 from buzz.gmail_job_queue import GmailJobQueue, run_gmail_jobs
 from buzz.gmail_pubsub import (
     GmailHistoryProcessor,
+    GmailWatchStatus,
     listen_to_gmail_pubsub,
     process_reprocess_requests,
+    renew_gmail_watch,
     watch_renewal_delay,
     run_gmail_listener,
 )
@@ -51,6 +53,8 @@ def test_listener_non_interactive_does_not_open_google_login(monkeypatch, tmp_pa
     from buzz.gmail import GmailError
 
     monkeypatch.setattr("buzz.gmail_pubsub.user_data_dir", lambda name: str(tmp_path))
+    status_path = tmp_path / "watch.json"
+    monkeypatch.setenv("BUZZ_GMAIL_WATCH_STATUS_FILE", str(status_path))
     calls = []
 
     def fail_authorization(credentials, token, *, allow_interactive):
@@ -64,6 +68,100 @@ def test_listener_non_interactive_does_not_open_google_login(monkeypatch, tmp_pa
     ])
     assert result == 1
     assert calls == [False]
+    assert json.loads(status_path.read_text(encoding="utf-8")) == {
+        "state": "registration_failed", "error_type": "GmailError", "expiration": None
+    }
+
+
+def test_listener_reports_successful_watch_registration(monkeypatch, tmp_path):
+    status_path = tmp_path / "watch.json"
+    monkeypatch.setenv("BUZZ_GMAIL_WATCH_STATUS_FILE", str(status_path))
+    monkeypatch.setattr("buzz.gmail_pubsub.user_data_dir", lambda name: str(tmp_path))
+    monkeypatch.setattr("buzz.gmail_pubsub.create_gmail_service", lambda *a, **k: object())
+    monkeypatch.setattr(
+        "buzz.gmail_pubsub.start_gmail_watch",
+        lambda *args: {"historyId": "123", "expiration": "9999999999999"},
+    )
+    monkeypatch.setattr(
+        "buzz.gmail_pubsub.HeadlessTaskRunner",
+        lambda: SimpleNamespace(stop=lambda: None),
+    )
+    monkeypatch.setattr(
+        "buzz.gmail_pubsub.create_pubsub_subscriber_client",
+        lambda *args: SimpleNamespace(close=lambda: None),
+    )
+    monkeypatch.setattr("buzz.gmail_pubsub.run_gmail_jobs", lambda *args: None)
+    seen = []
+    monkeypatch.setattr(
+        "buzz.gmail_pubsub.listen_to_gmail_pubsub",
+        lambda *args: seen.append(json.loads(status_path.read_text(encoding="utf-8"))),
+    )
+
+    result = run_gmail_listener([
+        "--credentials", "unused", "--token", "unused",
+        "--project-id", "project", "--output-directory", str(tmp_path),
+    ])
+
+    assert result == 0
+    assert seen == [{
+        "state": "registered", "error_type": "", "expiration": "9999999999999"
+    }]
+
+
+def test_listener_reports_watch_registration_failure(monkeypatch, tmp_path):
+    from buzz.gmail import GmailError
+
+    status_path = tmp_path / "watch.json"
+    monkeypatch.setenv("BUZZ_GMAIL_WATCH_STATUS_FILE", str(status_path))
+    monkeypatch.setattr("buzz.gmail_pubsub.user_data_dir", lambda name: str(tmp_path))
+    monkeypatch.setattr("buzz.gmail_pubsub.create_gmail_service", lambda *a, **k: object())
+
+    def fail(*args):
+        raise GmailError("watch registration denied")
+
+    monkeypatch.setattr("buzz.gmail_pubsub.start_gmail_watch", fail)
+    result = run_gmail_listener([
+        "--credentials", "unused", "--token", "unused",
+        "--project-id", "project", "--output-directory", str(tmp_path),
+    ])
+    assert result == 1
+    assert json.loads(status_path.read_text(encoding="utf-8")) == {
+        "state": "registration_failed", "error_type": "GmailError", "expiration": None
+    }
+
+
+def test_watch_renewal_failure_and_recovery_are_reported(monkeypatch, tmp_path):
+    from buzz.gmail import GmailError
+
+    status_path = tmp_path / "watch.json"
+    status = GmailWatchStatus(str(status_path))
+    processor = SimpleNamespace(
+        _lock=threading.Lock(), process_history_id=lambda history_id: None
+    )
+
+    class RunOnce:
+        def __init__(self):
+            self.calls = 0
+
+        def wait(self, delay):
+            self.calls += 1
+            return self.calls > 1
+
+    def fail(*args):
+        raise GmailError("private provider details")
+
+    monkeypatch.setattr("buzz.gmail_pubsub.start_gmail_watch", fail)
+    renew_gmail_watch(object(), "topic", processor, RunOnce(), watch_status=status)
+    assert json.loads(status_path.read_text(encoding="utf-8")) == {
+        "state": "renewal_failed", "error_type": "GmailError", "expiration": None
+    }
+
+    monkeypatch.setattr(
+        "buzz.gmail_pubsub.start_gmail_watch",
+        lambda *args: {"historyId": "123", "expiration": "9999999999999"},
+    )
+    renew_gmail_watch(object(), "topic", processor, RunOnce(), watch_status=status)
+    assert json.loads(status_path.read_text(encoding="utf-8"))["state"] == "registered"
 
 
 def test_listener_rejects_another_listener_using_same_state(monkeypatch, tmp_path, caplog):

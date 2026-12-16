@@ -256,6 +256,28 @@ class GmailHistoryProcessor:
         temporary_path.replace(path)
 
 
+class GmailWatchStatus:
+    def __init__(self, path: str | None) -> None:
+        self.path = Path(path) if path else None
+        self.lock = threading.Lock()
+
+    def report(
+        self, state: str, error: Exception | None = None, expiration: Any = None,
+    ) -> None:
+        if self.path is None:
+            return
+        data = {
+            "state": state,
+            "error_type": type(error).__name__ if error else "",
+            "expiration": expiration,
+        }
+        try:
+            with self.lock:
+                GmailHistoryProcessor._atomic_write_json(self.path, data)
+        except OSError:
+            logging.exception("Could not report Gmail watch status")
+
+
 def create_transcription_task(
     file_path: str,
     email_datetime,
@@ -443,15 +465,20 @@ def renew_gmail_watch(
     stop_event: threading.Event,
     initial_delay: int = 6 * 24 * 60 * 60,
     queue: GmailJobQueue | None = None,
+    watch_status: GmailWatchStatus | None = None,
 ) -> None:
     retry_delay = initial_delay
     while not stop_event.wait(retry_delay):
+        registered = False
         try:
             with processor._lock:
                 watch_response = start_gmail_watch(service, topic_name)
             history_id = watch_response.get("historyId")
             if not history_id:
                 raise GmailError("Gmail watch renewal has no historyId")
+            registered = True
+            if watch_status:
+                watch_status.report("registered", expiration=watch_response.get("expiration"))
             if queue is None:
                 processor.process_history_id(str(history_id))
             else:
@@ -475,8 +502,10 @@ def renew_gmail_watch(
             ValueError,
             RuntimeError,
             sqlite3.Error,
-        ):
+        ) as exc:
             logging.exception("Gmail watch renewal failed")
+            if watch_status and not registered:
+                watch_status.report("renewal_failed", error=exc)
             retry_delay = min(60 * 60, retry_delay * 2)
 
 
@@ -529,6 +558,8 @@ def run_gmail_listener(argv: list[str]) -> int:
 
     listener_lock = None
     queue_lock = None
+    watch_status = GmailWatchStatus(os.environ.get("BUZZ_GMAIL_WATCH_STATUS_FILE"))
+    watch_registered = False
     try:
         lock_dir = Path(user_data_dir("Buzz"))
         lock_dir.mkdir(parents=True, exist_ok=True)
@@ -560,6 +591,8 @@ def run_gmail_listener(argv: list[str]) -> int:
         history_id = watch_response.get("historyId")
         if not history_id:
             raise GmailError("Gmail watch response has no historyId")
+        watch_registered = True
+        watch_status.report("registered", expiration=watch_response.get("expiration"))
 
         processor = GmailHistoryProcessor(
             service=service,
@@ -595,6 +628,7 @@ def run_gmail_listener(argv: list[str]) -> int:
                 stop_event,
                 watch_renewal_delay(watch_response),
                 queue,
+                watch_status,
             ),
             daemon=True,
         )
@@ -622,6 +656,9 @@ def run_gmail_listener(argv: list[str]) -> int:
         sqlite3.Error,
     ) as exc:
         logging.exception("Gmail listener failed")
+        watch_status.report(
+            "listener_failed" if watch_registered else "registration_failed", error=exc
+        )
         print(f"Error: {exc}")
         return 1
     finally:

@@ -211,9 +211,10 @@ server at Windows sign-in, and can also start Caddy. Its tray menu shows service
 status and opens the website or service logs. It retries exited processes with
 increasing delays and restarts the web server after repeated failed authenticated
 health checks. Its tray menu also shows queued and retrying Gmail jobs. A running
-listener is not proof that Gmail is connected; check
-the listener log and send a test message. The supervisor runs only while the
-configured Windows user is signed in.
+listener reports whether Gmail watch registration or renewal succeeded, failed,
+or expired. A registered watch does not prove that Pub/Sub notifications are
+delivered; check the listener log and send a test message. The supervisor runs
+only while the configured Windows user is signed in.
 
 Create a JSON configuration in the current user's local Buzz data folder. Do not
 put passwords, OAuth tokens, or service-account JSON in this file:

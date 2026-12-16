@@ -281,6 +281,54 @@ def _job_status(output_directory: str) -> tuple[str, bool]:
     ), bool(retrying)
 
 
+def _watch_status(path: Path | None, running: bool, elapsed: float) -> tuple[str, bool]:
+    if path is None:
+        return _("Not running"), False
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        if not running:
+            return _("Listener stopped; see service logs"), True
+        if elapsed >= 60:
+            return _("Still checking; see service logs"), True
+        return _("Checking"), False
+    except (OSError, ValueError) as exc:
+        logging.warning("Could not read Gmail watch status: %s", exc)
+        return _("Status unavailable; see service logs"), True
+
+    if not isinstance(data, dict):
+        logging.warning("Invalid Gmail watch status")
+        return _("Status unavailable; see service logs"), True
+    state = data.get("state")
+    if state == "registered":
+        if not running:
+            return _("Listener stopped; see service logs"), True
+        expiration = data.get("expiration")
+        if expiration is not None:
+            try:
+                if int(expiration) <= int(time.time() * 1000):
+                    return _("Watch expired; see service logs"), True
+            except (TypeError, ValueError, OverflowError):
+                logging.warning("Invalid Gmail watch expiration")
+                return _("Status unavailable; see service logs"), True
+        return _("Registered; delivery not verified"), False
+    failures = {
+        "registration_failed": _("Registration failed"),
+        "renewal_failed": _("Renewal failed"),
+        "listener_failed": _("Listener failed"),
+    }
+    if isinstance(state, str) and state in failures:
+        error_type = data.get("error_type")
+        if not isinstance(error_type, str) or not error_type.isidentifier():
+            logging.warning("Invalid Gmail watch error")
+            return _("Status unavailable; see service logs"), True
+        return _("{failure} ({error}); see service logs").format(
+            failure=failures[state], error=error_type
+        ), True
+    logging.warning("Invalid Gmail watch state")
+    return _("Status unavailable; see service logs"), True
+
+
 class ServiceTray:
     def __init__(self, app: QApplication, config: ServiceConfig, password: str):
         self.app = app
@@ -309,8 +357,9 @@ class ServiceTray:
                 "--output-directory", config.output_directory,
                 "--model-size", config.model_size,
             ],
-            cwd, env, self.log_dir / "listener.log",
+            cwd, env.copy(), self.log_dir / "listener.log",
         )
+        self.watch_status_path: Path | None = None
         self.web = ManagedService(
             "Transcript web server",
             command + [
@@ -344,6 +393,8 @@ class ServiceTray:
             action = self.menu.addAction(service.name)
             action.setEnabled(False)
             self.actions[service.name] = action
+        self.watch_action = self.menu.addAction(_("Gmail watch: Checking"))
+        self.watch_action.setEnabled(False)
         self.jobs_action = self.menu.addAction(_("Gmail jobs: Not initialized"))
         self.jobs_action.setEnabled(False)
         self.next_job_check = 0.0
@@ -365,13 +416,33 @@ class ServiceTray:
     def tick(self) -> None:
         now = time.monotonic()
         for service in self.services:
+            if (
+                service is self.listener and service.process is None
+                and not service.restart_blocked and now >= service.retry_at
+            ):
+                self._prepare_watch_status()
             service.tick(now)
         if (
             self.listener.process and not self.listener.restart_blocked
             and self.listener.process.poll() is None
         ):
-            self.listener.detail = _("Running; Gmail connection not verified")
+            self.listener.detail = _("Running")
             self.listener.attention = False
+        running = bool(
+            self.listener.process and not self.listener.restart_blocked
+            and self.listener.process.poll() is None
+        )
+        watch_detail, watch_attention = _watch_status(
+            self.watch_status_path, running, now - self.listener.started_at
+        )
+        self.watch_action.setText(_("Gmail watch: {status}").format(status=watch_detail))
+        previous = self.last_attention.get("Gmail watch", False)
+        if watch_attention and not previous:
+            self.icon.showMessage(
+                _("Buzz services"), _("Gmail watch: {status}").format(status=watch_detail),
+                QSystemTrayIcon.MessageIcon.Warning, 10000,
+            )
+        self.last_attention["Gmail watch"] = watch_attention
         self._finish_health_checks(now)
         if now >= self.next_job_check:
             self.next_job_check = now + 10
@@ -399,8 +470,26 @@ class ServiceTray:
             self.last_attention[service.name] = service.attention
         self.icon.setToolTip("\n".join(
             [f"{service.name}: {service.detail}" for service in self.services]
+            + [_("Gmail watch: {status}").format(status=watch_detail)]
             + [f"Gmail jobs: {self.jobs_detail}"]
         ))
+
+    def _prepare_watch_status(self) -> None:
+        self._remove_watch_status()
+        self.watch_status_path = self.log_dir / f".gmail-watch-{uuid.uuid4()}.json"
+        self.listener.env["BUZZ_GMAIL_WATCH_STATUS_FILE"] = str(self.watch_status_path)
+
+    def _remove_watch_status(self) -> None:
+        if self.watch_status_path is None:
+            return
+        for path in (
+            self.watch_status_path,
+            self.watch_status_path.with_name(f"{self.watch_status_path.name}.tmp"),
+        ):
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                logging.exception("Could not remove Gmail watch status file")
 
     def _start_health_checks(self) -> None:
         if self.web.process and self.web.process.poll() is None and "web" not in self.checks:
@@ -479,6 +568,7 @@ class ServiceTray:
                 None, _("Buzz services"),
                 _("Could not stop: {services}").format(services=", ".join(failures)),
             )
+        self._remove_watch_status()
         self.executor.shutdown(wait=False, cancel_futures=True)
         self.icon.hide()
         logging.getLogger().removeHandler(self.log_handler)

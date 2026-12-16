@@ -86,6 +86,93 @@ def test_job_status_reports_pending_retries(tmp_path):
     )
 
 
+def test_watch_status_distinguishes_registration_failure_and_expiry(tmp_path, monkeypatch):
+    path = tmp_path / "watch.json"
+    assert service_supervisor._watch_status(path, True, 5) == ("Checking", False)
+    assert service_supervisor._watch_status(path, True, 61)[1]
+    path.write_text(json.dumps({
+        "state": "registered", "expiration": "2000000"
+    }), encoding="utf-8")
+    monkeypatch.setattr(service_supervisor.time, "time", lambda: 1000)
+    assert service_supervisor._watch_status(path, True, 5) == (
+        "Registered; delivery not verified", False
+    )
+    assert service_supervisor._watch_status(path, False, 5)[1]
+    monkeypatch.setattr(service_supervisor.time, "time", lambda: 2001)
+    assert service_supervisor._watch_status(path, True, 5) == (
+        "Watch expired; see service logs", True
+    )
+    path.write_text(json.dumps({
+        "state": "renewal_failed", "error_type": "GmailError"
+    }), encoding="utf-8")
+    assert service_supervisor._watch_status(path, True, 5) == (
+        "Renewal failed (GmailError); see service logs", True
+    )
+    path.write_text('{"state": []}', encoding="utf-8")
+    assert service_supervisor._watch_status(path, True, 5)[1]
+
+
+def test_restarting_listener_uses_fresh_watch_status(tmp_path):
+    tray = object.__new__(service_supervisor.ServiceTray)
+    tray.log_dir = tmp_path
+    tray.watch_status_path = tmp_path / "old.json"
+    tray.watch_status_path.write_text('{"state": "registered"}', encoding="utf-8")
+    tray.listener = SimpleNamespace(env={})
+
+    tray._prepare_watch_status()
+
+    assert not (tmp_path / "old.json").exists()
+    assert not tray.watch_status_path.exists()
+    assert tray.listener.env["BUZZ_GMAIL_WATCH_STATUS_FILE"] == str(tray.watch_status_path)
+    assert service_supervisor._watch_status(tray.watch_status_path, True, 0) == (
+        "Checking", False
+    )
+
+
+def test_tray_displays_watch_result_and_warns_on_failure(tmp_path):
+    class Action:
+        def setText(self, text):
+            self.text = text
+
+    messages = []
+    listener = SimpleNamespace(
+        name="Gmail listener", process=SimpleNamespace(poll=lambda: None),
+        restart_blocked=False, started_at=time.monotonic(), detail="", attention=False,
+        tick=lambda now: None,
+    )
+    tray = object.__new__(service_supervisor.ServiceTray)
+    tray.listener = listener
+    tray.services = [listener]
+    tray.watch_status_path = tmp_path / "watch.json"
+    tray.watch_action = Action()
+    tray.actions = {listener.name: Action()}
+    tray.icon = SimpleNamespace(
+        showMessage=lambda *args: messages.append(args),
+        setToolTip=lambda text: None,
+    )
+    tray.last_attention = {}
+    tray.next_job_check = float("inf")
+    tray.next_health_check = float("inf")
+    tray.jobs_detail = "0 queued"
+    tray._finish_health_checks = lambda now: None
+    tray.watch_status_path.write_text(
+        '{"state": "registered", "expiration": "9999999999999"}', encoding="utf-8"
+    )
+
+    tray.tick()
+    assert tray.watch_action.text == "Gmail watch: Registered; delivery not verified"
+    assert not messages
+
+    tray.watch_status_path.write_text(
+        '{"state": "renewal_failed", "error_type": "GmailError"}', encoding="utf-8"
+    )
+    tray.tick()
+    assert tray.watch_action.text == (
+        "Gmail watch: Renewal failed (GmailError); see service logs"
+    )
+    assert len(messages) == 1
+
+
 def test_health_checks_owned_service_with_authentication():
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
