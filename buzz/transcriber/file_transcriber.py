@@ -138,6 +138,11 @@ class FileTranscriber(QObject):
                 gmail_message_id=(
                     self.transcription_task.file_transcription_options.gmail_message_id
                 ),
+                received_datetime=(
+                    self.transcription_task.file_transcription_options.received_datetime
+                ),
+                voicemail_date=self.transcription_task.file_transcription_options.voicemail_date,
+                voicemail_time=self.transcription_task.file_transcription_options.voicemail_time,
                 include_details=(
                     output_format == OutputFormat.TXT
                     and self.transcription_task.file_transcription_options.include_txt_details
@@ -336,6 +341,9 @@ def write_output(
     source_datetime: datetime.datetime | None = None,
     gmail_message_id: str | None = None,
     include_details: bool = False,
+    received_datetime: datetime.datetime | None = None,
+    voicemail_date: str | None = None,
+    voicemail_time: str | None = None,
 ):
     logging.debug(
         "Writing transcription output, path = %s, output format = %s, number of segments = %s",
@@ -358,6 +366,9 @@ def write_output(
                         source_datetime,
                         gmail_message_id,
                         segments,
+                        received_datetime,
+                        voicemail_date,
+                        voicemail_time,
                     )
                 )
                 file.write("\n\nTranscript:\n")
@@ -399,6 +410,9 @@ def _format_txt_details(
     source_datetime: datetime.datetime | None,
     gmail_message_id: str | None,
     segments: List[Segment],
+    received_datetime: datetime.datetime | None,
+    voicemail_date: str | None,
+    voicemail_time: str | None,
 ) -> str:
     transcript = " ".join(segment.text.strip() for segment in segments)
     lines = []
@@ -415,6 +429,12 @@ def _format_txt_details(
 
     if source_datetime:
         lines.append(f"Email date: {source_datetime.isoformat(' ')}")
+    if received_datetime:
+        lines.append(f"Received date: {received_datetime.isoformat(' ')}")
+    if voicemail_date:
+        lines.append(f"Voicemail date: {voicemail_date}")
+    if voicemail_time:
+        lines.append(f"Voicemail time: {voicemail_time}")
     if gmail_message_id:
         lines.append(f"Gmail message ID: {gmail_message_id}")
 

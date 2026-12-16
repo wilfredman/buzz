@@ -1,4 +1,5 @@
 import argparse
+import datetime
 import hashlib
 import json
 import logging
@@ -253,6 +254,9 @@ class GmailHistoryProcessor:
                     self.prompt,
                     attachment.message_id,
                     model_engine=self.model_engine,
+                    received_datetime=attachment.received_datetime,
+                    voicemail_date=attachment.voicemail_date,
+                    voicemail_time=attachment.voicemail_time,
                 )
                 for attachment, output_directory in zip(attachments, output_directories)
             ]
@@ -368,6 +372,9 @@ def create_transcription_task(
     prompt: str = "",
     gmail_message_id: str = "",
     model_engine: GmailEngine = GmailEngine.WHISPER,
+    received_datetime: datetime.datetime | None = None,
+    voicemail_date: str | None = None,
+    voicemail_time: str | None = None,
 ) -> FileTranscriptionTask:
     model = TranscriptionModel(
         model_type=gmail_model_type(model_engine), whisper_model_size=model_size,
@@ -394,6 +401,9 @@ def create_transcription_task(
             include_txt_details=True,
             source_datetime=email_datetime,
             gmail_message_id=gmail_message_id,
+            received_datetime=received_datetime,
+            voicemail_date=voicemail_date,
+            voicemail_time=voicemail_time,
         ),
         output_directory=output_directory,
         display_name=filename,

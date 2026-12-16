@@ -53,6 +53,9 @@ class TranscriptRecord:
     extracted_time: str
     extracted_phone: str
     transcript: str
+    received_date: str = ""
+    voicemail_date: str = ""
+    voicemail_time: str = ""
 
     @property
     def gmail_attachment_filename(self) -> str | None:
@@ -78,6 +81,9 @@ class TranscriptRecord:
                 self.source_created,
                 self.source_modified,
                 self.email_date,
+                self.received_date,
+                self.voicemail_date,
+                self.voicemail_time,
                 self.extracted_date,
                 self.extracted_time,
                 self.extracted_phone,
@@ -113,6 +119,9 @@ def parse_transcript(path: Path) -> TranscriptRecord:
         source_created=metadata.get("Source created", ""),
         source_modified=metadata.get("Source modified", ""),
         email_date=metadata.get("Email date", ""),
+        received_date=metadata.get("Received date", ""),
+        voicemail_date=metadata.get("Voicemail date", ""),
+        voicemail_time=metadata.get("Voicemail time", ""),
         gmail_message_id=metadata.get("Gmail message ID", ""),
         extracted_date=metadata.get("Extracted date", ""),
         extracted_time=metadata.get("Extracted time", ""),
@@ -206,13 +215,15 @@ class TranscriptIndex:
             if self._signature(path) != signature:
                 raise WebAppError(f"Transcript changed while being indexed: {path}")
             data = json.dumps(asdict(record), ensure_ascii=False)
+            record_date = _record_date(record)
+            calendar_date = record_date.isoformat() if record_date else None
             if existing.get(path_string) == signature:
                 cached = db.execute(
-                    "SELECT data FROM transcripts WHERE path = ?", (path_string,)
+                    "SELECT data, calendar_date FROM transcripts WHERE path = ?",
+                    (path_string,),
                 ).fetchone()
-                if cached and cached[0] == data:
+                if cached and cached[0] == data and cached[1] == calendar_date:
                     continue
-            record_date = _record_date(record)
             db.execute(
                 """INSERT OR REPLACE INTO transcripts
                     (path, record_id, mtime, ctime, size, inode, device,
@@ -221,8 +232,8 @@ class TranscriptIndex:
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     path_string, record.record_id, *signature,
-                    record_date.isoformat() if record_date else None,
-                    record.email_date, record.source_created,
+                    calendar_date,
+                    record.received_date or record.email_date, record.source_created,
                     record.searchable_text(),
                     _normalized_phone_text(record.filename),
                     _normalized_phone_text(record.source_file),
@@ -655,7 +666,12 @@ def _adjacent_month(month: datetime.date, offset: int) -> str | None:
 
 
 def _record_date(record: TranscriptRecord) -> datetime.date | None:
-    for value in (record.email_date, record.source_created):
+    if record.voicemail_date:
+        try:
+            return datetime.datetime.strptime(record.voicemail_date, "%B %d, %Y").date()
+        except ValueError:
+            logging.warning("Invalid voicemail date in transcript %s", record.filename)
+    for value in (record.received_date, record.email_date, record.source_created):
         try:
             return datetime.datetime.fromisoformat(value).date()
         except ValueError:
@@ -743,7 +759,7 @@ def _sort_records(
 
 
 def _record_timestamp(record: TranscriptRecord) -> datetime.datetime:
-    for value in (record.email_date, record.source_created):
+    for value in (record.received_date, record.email_date, record.source_created):
         if not value:
             continue
         try:
@@ -764,6 +780,9 @@ def _record_to_dict(record: TranscriptRecord) -> dict[str, Any]:
         "source_created": record.source_created,
         "source_modified": record.source_modified,
         "email_date": record.email_date,
+        "received_date": record.received_date,
+        "voicemail_date": record.voicemail_date,
+        "voicemail_time": record.voicemail_time,
         "gmail_message_id": record.gmail_message_id,
         "extracted_date": record.extracted_date,
         "extracted_time": record.extracted_time,

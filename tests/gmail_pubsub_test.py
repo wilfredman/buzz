@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 from PyQt6.QtCore import QLockFile
 
-from buzz.gmail import GmailError, GmailHistoryExpired
+from buzz.gmail import GmailAttachment, GmailError, GmailHistoryExpired
 from buzz.gmail_engine import GmailEngine
 from buzz.gmail_job_queue import GmailJobQueue, run_gmail_jobs
 from buzz.model_loader import ModelType, TranscriptionModel
@@ -50,6 +50,21 @@ def test_gmail_task_selects_configured_engine(monkeypatch, tmp_path, engine, exp
         "audio.mp3", None, "audio.mp3", str(tmp_path), model_engine=engine,
     )
     assert task.transcription_options.model.model_type == expected
+
+
+def test_gmail_task_preserves_received_and_voicemail_metadata(monkeypatch, tmp_path):
+    monkeypatch.setattr(TranscriptionModel, "get_local_model_path", lambda self: "model")
+    received = datetime.datetime(2026, 11, 5, 14, tzinfo=datetime.timezone.utc)
+    task = create_transcription_task(
+        "audio.mp3", None, "audio.mp3", str(tmp_path),
+        received_datetime=received,
+        voicemail_date="November 05, 2026",
+        voicemail_time="01:53 PM",
+    )
+    options = task.file_transcription_options
+    assert options.received_datetime == received
+    assert options.voicemail_date == "November 05, 2026"
+    assert options.voicemail_time == "01:53 PM"
 
 
 def test_listener_rejects_another_listener_for_the_same_subscription(
@@ -247,11 +262,14 @@ def test_history_processor_transcribes_new_message(monkeypatch, tmp_path):
     monkeypatch.setattr(
         "buzz.gmail_pubsub.download_message_attachments",
         lambda service, message_id, output_directory: [
-            SimpleNamespace(
+            GmailAttachment(
                 path=f"{output_directory}/voicemail.mp3",
                 email_datetime=datetime.datetime(2026, 12, 11, 10, 30),
                 filename="voicemail.mp3",
                 message_id="message-1",
+                received_datetime=datetime.datetime(2026, 12, 11, 11, 0),
+                voicemail_date="November 05, 2026",
+                voicemail_time="01:53 PM",
             )
         ],
     )
@@ -263,7 +281,7 @@ def test_history_processor_transcribes_new_message(monkeypatch, tmp_path):
         output_directory,
         model_size,
         prompt,
-        gmail_message_id, model_engine=None: (
+        gmail_message_id, model_engine=None, **kwargs: (
             file_path,
             email_datetime,
             filename,
@@ -271,6 +289,7 @@ def test_history_processor_transcribes_new_message(monkeypatch, tmp_path):
             model_size,
             prompt,
             gmail_message_id,
+            kwargs,
         ),
     )
 
@@ -282,6 +301,11 @@ def test_history_processor_transcribes_new_message(monkeypatch, tmp_path):
         assert task[1] == datetime.datetime(2026, 12, 11, 10, 30)
         assert task[2] == "voicemail.mp3"
         assert task[3] == str(tmp_path)
+        assert task[7] == {
+            "received_datetime": datetime.datetime(2026, 12, 11, 11, 0),
+            "voicemail_date": "November 05, 2026",
+            "voicemail_time": "01:53 PM",
+        }
     assert json.loads(state_file.read_text(encoding="utf-8")) == {
         "history_id": "101"
     }
@@ -314,7 +338,7 @@ def test_history_processor_deduplicates_message_ids(monkeypatch, tmp_path):
     monkeypatch.setattr(
         "buzz.gmail_pubsub.download_message_attachments",
         lambda service, message_id, output_directory: [
-            SimpleNamespace(
+            GmailAttachment(
                 path=f"{output_directory}/voicemail.mp3",
                 email_datetime=datetime.datetime(2026, 12, 11, 10, 30),
                 filename="voicemail.mp3",
@@ -330,7 +354,7 @@ def test_history_processor_deduplicates_message_ids(monkeypatch, tmp_path):
         output_directory,
         model_size,
         prompt,
-        gmail_message_id, model_engine=None: (
+        gmail_message_id, model_engine=None, **kwargs: (
             file_path,
             email_datetime,
             filename,
@@ -418,7 +442,7 @@ def test_history_processor_recovers_expired_history(monkeypatch, tmp_path):
     monkeypatch.setattr(
         "buzz.gmail_pubsub.download_message_attachments",
         lambda service, message_id, output_directory: [
-            SimpleNamespace(
+            GmailAttachment(
                 path=f"{output_directory}/voicemail.mp3",
                 email_datetime=datetime.datetime(2026, 12, 11, 10, 30),
                 filename="voicemail.mp3",
@@ -434,7 +458,7 @@ def test_history_processor_recovers_expired_history(monkeypatch, tmp_path):
         output_directory,
         model_size,
         prompt,
-        gmail_message_id, model_engine=None: (
+        gmail_message_id, model_engine=None, **kwargs: (
             file_path,
             email_datetime,
             filename,
@@ -486,7 +510,7 @@ def test_history_processor_reconciles_existing_voicemails(monkeypatch, tmp_path)
     monkeypatch.setattr(
         "buzz.gmail_pubsub.download_message_attachments",
         lambda service, message_id, output_directory: [
-            SimpleNamespace(
+            GmailAttachment(
                 path=f"{output_directory}/voicemail.mp3",
                 email_datetime=datetime.datetime(2026, 12, 11, 10, 30),
                 filename="voicemail.mp3",
@@ -502,7 +526,7 @@ def test_history_processor_reconciles_existing_voicemails(monkeypatch, tmp_path)
         output_directory,
         model_size,
         prompt,
-        gmail_message_id, model_engine=None: (
+        gmail_message_id, model_engine=None, **kwargs: (
             file_path,
             email_datetime,
             filename,
@@ -547,7 +571,7 @@ def test_history_processor_deduplicates_concurrent_delivery(monkeypatch, tmp_pat
     monkeypatch.setattr(
         "buzz.gmail_pubsub.download_message_attachments",
         lambda service, message_id, output_directory: [
-            SimpleNamespace(
+            GmailAttachment(
                 path=f"{output_directory}/voicemail.mp3",
                 email_datetime=datetime.datetime(2026, 12, 11, 10, 30),
                 filename="voicemail.mp3",
@@ -563,7 +587,7 @@ def test_history_processor_deduplicates_concurrent_delivery(monkeypatch, tmp_pat
         output_directory,
         model_size,
         prompt,
-        gmail_message_id, model_engine=None: (
+        gmail_message_id, model_engine=None, **kwargs: (
             file_path,
             email_datetime,
             filename,
@@ -607,13 +631,13 @@ def test_history_processor_reprocesses_exact_message(monkeypatch, tmp_path):
     monkeypatch.setattr(
         "buzz.gmail_pubsub.download_message_attachments",
         lambda service, message_id, output_directory: [
-            SimpleNamespace(
+            GmailAttachment(
                 path=f"{output_directory}/voicemail.mp3",
                 email_datetime=datetime.datetime(2026, 12, 11, 10, 30),
                 filename="voicemail.mp3",
                 message_id="message-1",
             ),
-            SimpleNamespace(
+            GmailAttachment(
                 path=f"{output_directory}/second.mp3",
                 email_datetime=datetime.datetime(2026, 12, 11, 10, 30),
                 filename="voicemail.mp3",
@@ -629,7 +653,7 @@ def test_history_processor_reprocesses_exact_message(monkeypatch, tmp_path):
         output_directory,
         model_size,
         prompt,
-        gmail_message_id, model_engine=None: (
+        gmail_message_id, model_engine=None, **kwargs: (
             file_path,
             email_datetime,
             filename,

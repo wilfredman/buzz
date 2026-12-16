@@ -194,10 +194,16 @@ Options:
 - `--credentials <file>` — OAuth credentials JSON used for one-time migration.
 - `--token <file>` — Authorized token JSON used for one-time migration.
 - `--max-results <count>` — Maximum Gmail messages to search. Default: `10`.
-- `--txt-details` — Include the email `Date` header in the TXT output.
+- `--txt-details` — Include email and voicemail metadata in the TXT output.
 
 The command downloads only supported audio/video attachments. The email's
-`Date` header is written as `Email date:` in TXT details.
+`Date` header is written as `Email date:` in TXT details. Gmail's `internalDate`
+is written separately as `Received date:` in the processing computer's local
+timezone. When call information in the email body includes a valid date and
+time, they are written as `Voicemail date:` and `Voicemail time:` without an
+assumed timezone. Older transcripts retain their original email date (usually
+the sender's `Date` header, or Gmail's `internalDate` when it was unavailable);
+reprocess a message to add the new fields.
 Extracted dates, times, and phone numbers are best-effort matches from the
 transcript text. Spoken dates without a year are shown as written; the app
 does not infer a year or resolve relative dates.
@@ -310,8 +316,10 @@ The app provides text search,
 date filtering, phone filtering, transcript detail pages, and exact Gmail
 message reprocessing. The calendar initially shows today's transcripts in the
 server's local time zone; select another day or navigate months to view its
-transcripts. Text and phone searches apply to the selected day. Transcripts
-without a usable date are available under **Undated transcripts**.
+transcripts. The calendar uses the voicemail date when available, otherwise
+the received date, email date, or source creation date. Text and phone searches
+apply to the selected day. Transcripts without a usable date are available
+under **Undated transcripts**.
 
 The web app caches transcript contents in a SQLite index under Buzz's
 current-user cache directory, in `transcript-indexes`. The index contains

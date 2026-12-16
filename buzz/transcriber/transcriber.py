@@ -172,6 +172,9 @@ class FileTranscriptionOptions:
     include_txt_details: bool = False
     source_datetime: Optional[datetime.datetime] = None
     gmail_message_id: Optional[str] = None
+    received_datetime: Optional[datetime.datetime] = None
+    voicemail_date: Optional[str] = None
+    voicemail_time: Optional[str] = None
 
 
 @dataclass_json

@@ -1,11 +1,34 @@
+import datetime
 import os
 from tempfile import mkdtemp
+from unittest.mock import MagicMock
 
 import pytest
 from pytestqt.qtbot import QtBot
 
-from buzz.cli import parse_command_line
+from buzz.cli import _add_transcription_tasks, parse_command_line
+from buzz.transcriber.transcriber import OutputFormat, TranscriptionOptions
 from tests.audio import test_audio_path, test_multibyte_utf8_audio_path
+
+
+def test_add_gmail_tasks_preserves_separate_metadata():
+    app = MagicMock()
+    received = datetime.datetime(2026, 11, 5, 14, tzinfo=datetime.timezone.utc)
+    _add_transcription_tasks(
+        app, ["first.mp3", "second.mp3"], "model", TranscriptionOptions(),
+        {OutputFormat.TXT}, include_txt_details=True,
+        received_datetimes=[received, None],
+        voicemail_dates=["November 05, 2026", None],
+        voicemail_times=["01:53 PM", None],
+    )
+    first = app.add_task.call_args_list[0].args[0].file_transcription_options
+    second = app.add_task.call_args_list[1].args[0].file_transcription_options
+    assert (first.received_datetime, first.voicemail_date, first.voicemail_time) == (
+        received, "November 05, 2026", "01:53 PM",
+    )
+    assert (second.received_datetime, second.voicemail_date, second.voicemail_time) == (
+        None, None, None,
+    )
 
 
 class TestCLI:

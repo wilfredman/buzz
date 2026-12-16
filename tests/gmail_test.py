@@ -9,6 +9,7 @@ from buzz.gmail import (
     _load_or_migrate_secret,
     create_gmail_service,
     download_gmail_attachments,
+    download_message_attachments,
     get_message_attachment,
     resolve_latest_message_ids,
 )
@@ -116,6 +117,96 @@ def test_download_gmail_attachment_uses_email_date(tmp_path):
         2026, 12, 11, 10, 30, tzinfo=datetime.timezone(datetime.timedelta(hours=-5))
     )
     assert (tmp_path / "message-123-voicemail.mp3").read_bytes() == b"voicemail"
+
+
+@pytest.mark.parametrize("mime_type, body", [
+    ("text/plain", "> Call information\n> Date | November 05, 2026\n> Time | 01:53 PM\n"
+     "> Length | 00:49\n> Priority | Normal"),
+    ("text/html", "<h2>Call information</h2><table><tr><td>Date</td>"
+     "<td>November 05, 2026</td></tr><tr><td>Time</td><td>01:53 PM</td>"
+     "</tr></table>"),
+])
+def test_gmail_attachment_uses_received_time_and_call_information(tmp_path, mime_type, body):
+    service = MagicMock()
+    message = {
+        "internalDate": "1793880000000",
+        "payload": {
+            "headers": [{"name": "Date", "value": "Wed, 4 Nov 2026 12:00:00 -0500"}],
+            "parts": [
+                {"mimeType": mime_type, "body": {"data": base64.urlsafe_b64encode(
+                    body.encode("utf-8"),
+                ).decode()}},
+                {"filename": "voice.mp3", "body": {"data": base64.urlsafe_b64encode(
+                    b"audio",
+                ).decode()}},
+            ],
+        },
+    }
+    service.users.return_value.messages.return_value.get.return_value.execute.return_value = message
+    attachment = download_message_attachments(service, "message-1", str(tmp_path))[0]
+    assert attachment.received_datetime.astimezone(datetime.timezone.utc) == (
+        datetime.datetime.fromtimestamp(1793880000, tz=datetime.timezone.utc)
+    )
+    assert attachment.email_datetime.date() == datetime.date(2026, 11, 4)
+    assert attachment.voicemail_date == "November 05, 2026"
+    assert attachment.voicemail_time == "01:53 PM"
+
+
+@pytest.mark.parametrize("internal_date", [None, "invalid"])
+def test_gmail_unavailable_received_or_call_time_is_not_invented(
+    tmp_path, caplog, internal_date
+):
+    service = MagicMock()
+    service.users.return_value.messages.return_value.get.return_value.execute.return_value = {
+        "internalDate": internal_date,
+        "payload": {
+            "headers": [{"name": "Date", "value": "Wed, 4 Nov 2026 12:00:00 -0500"}],
+            "parts": [
+                {"mimeType": "text/plain", "body": {"data": base64.urlsafe_b64encode(
+                    b"Call information Date | November 99, 2026 Time | 01:53 PM"
+                ).decode()}},
+                {"filename": "voice.mp3", "body": {"data": "YXVkaW8="}},
+            ],
+        },
+    }
+    attachment = download_message_attachments(service, "message-1", str(tmp_path))[0]
+    assert attachment.received_datetime is None
+    assert attachment.voicemail_date is None
+    assert attachment.voicemail_time is None
+    assert "internalDate" in caplog.text
+    assert "valid voicemail date and time" in caplog.text
+
+
+def test_gmail_reads_nested_attachment_backed_html_body(tmp_path):
+    service = MagicMock()
+    service.users.return_value.messages.return_value.get.return_value.execute.return_value = {
+        "internalDate": "1793880000000",
+        "payload": {
+            "headers": [{"name": "Date", "value": "Wed, 4 Nov 2026 12:00:00 -0500"}],
+            "parts": [{
+                "mimeType": "multipart/alternative",
+                "parts": [
+                    {"mimeType": "text/plain", "body": {"data": "bm8gY2FsbCBpbmZv"}},
+                    {"mimeType": "text/html", "body": {"attachmentId": "body-id"}},
+                ],
+            }, {"filename": "voice.mp3", "body": {"data": "YXVkaW8="}}],
+        },
+    }
+    html = (
+        "<div>Call information</div><table><tr><td>Date</td>"
+        "<td>November 05, 2026</td></tr><tr><td>Time</td>"
+        "<td>01:53 PM</td></tr></table>"
+    )
+    service.users.return_value.messages.return_value.attachments.return_value.get.return_value.execute.return_value = {
+        "data": base64.urlsafe_b64encode(html.encode()).decode()
+    }
+    attachment = download_message_attachments(service, "message-1", str(tmp_path))[0]
+    assert (attachment.voicemail_date, attachment.voicemail_time) == (
+        "November 05, 2026", "01:53 PM"
+    )
+    service.users.return_value.messages.return_value.attachments.return_value.get.assert_called_once_with(
+        userId="me", messageId="message-1", id="body-id"
+    )
 
 
 def test_get_message_attachment_matches_original_filename():

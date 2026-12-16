@@ -1,5 +1,6 @@
 import datetime
 import hmac
+import json
 import os
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
@@ -151,6 +152,103 @@ def test_load_and_parse_transcript(tmp_path):
     assert record.extracted_phone == "613, 377, 1287"
     assert record.transcript == "Please call 613, 377, 1287."
     assert load_transcripts(str(tmp_path))[0].record_id == record.record_id
+
+
+def test_received_and_voicemail_dates_in_web_and_index(tmp_path):
+    transcript_path = tmp_path / "voicemail.txt"
+    transcript_path.write_text(
+        "Email date: 2026-11-04 12:00:00-05:00\n"
+        "Received date: 2026-11-05 14:00:00-05:00\n"
+        "Voicemail date: November 03, 2026\n"
+        "Voicemail time: 01:53 PM\n\nTranscript:\nMessage.",
+        encoding="utf-8",
+    )
+    record = parse_transcript(transcript_path)
+    index = webapp.TranscriptIndex(str(tmp_path))
+    assert index.search("", "2026-11-05", "")[0].record_id == record.record_id
+    assert index.search("", "2026-11-04", "") == []
+    records, counts, _ = index.calendar("", "", datetime.date(2026, 11, 3))
+    assert records[0].record_id == record.record_id
+    assert counts == {datetime.date(2026, 11, 3): 1}
+    assert index.calendar("", "", datetime.date(2026, 11, 5))[0] == []
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+    for path in ("/?date=2026-11-03", f"/transcript/{record.record_id}"):
+        response = client.get(path)
+        assert b"Received date" in response.data
+        assert b"2026-11-05 14:00:00-05:00" in response.data
+        assert b"Voicemail date" in response.data
+        assert b"November 03, 2026" in response.data
+        assert b"Voicemail time" in response.data
+        assert b"01:53 PM" in response.data
+        assert b"Email date" not in response.data
+    data = client.get("/api/transcripts").get_json()[0]
+    assert data["email_date"] == "2026-11-04 12:00:00-05:00"
+    assert data["received_date"] == "2026-11-05 14:00:00-05:00"
+    assert data["voicemail_date"] == "November 03, 2026"
+    assert data["voicemail_time"] == "01:53 PM"
+
+
+def test_calendar_refreshes_cached_date_when_transcript_is_unchanged(tmp_path):
+    (tmp_path / "voicemail.txt").write_text(
+        "Received date: 2026-11-05 14:00:00-05:00\n"
+        "Voicemail date: November 03, 2026\n\nTranscript:\nMessage.",
+        encoding="utf-8",
+    )
+    index = webapp.TranscriptIndex(str(tmp_path))
+    index.search("", "", "")
+    with sqlite3.connect(index.path) as db:
+        db.execute("UPDATE transcripts SET calendar_date = '2026-11-05'")
+    refreshed = webapp.TranscriptIndex(str(tmp_path))
+    assert len(refreshed.calendar("", "", datetime.date(2026, 11, 3))[0]) == 1
+    assert refreshed.calendar("", "", datetime.date(2026, 11, 5))[0] == []
+
+
+def test_calendar_falls_back_when_voicemail_date_is_invalid(tmp_path, caplog):
+    (tmp_path / "voicemail.txt").write_text(
+        "Received date: 2026-11-05 14:00:00-05:00\n"
+        "Voicemail date: November 99, 2026\n\nTranscript:\nMessage.",
+        encoding="utf-8",
+    )
+    index = webapp.TranscriptIndex(str(tmp_path))
+    assert len(index.calendar("", "", datetime.date(2026, 11, 5))[0]) == 1
+    assert "Invalid voicemail date" in caplog.text
+
+
+def test_legacy_email_date_is_not_labeled_as_received(tmp_path):
+    transcript_path = tmp_path / "old.txt"
+    transcript_path.write_text(
+        "Email date: 2026-11-04 12:00:00-05:00\n\nTranscript:\nMessage.",
+        encoding="utf-8",
+    )
+    record = parse_transcript(transcript_path)
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+    for path in ("/?date=2026-11-04", f"/transcript/{record.record_id}"):
+        response = client.get(path)
+        assert b"Email date" in response.data
+        assert b"Received date" not in response.data
+
+
+def test_old_cached_records_remain_readable_and_are_refreshed(tmp_path):
+    transcript_path = tmp_path / "voicemail.txt"
+    transcript_path.write_text(
+        "Email date: 2026-11-04 12:00:00-05:00\n"
+        "Received date: 2026-11-05 14:00:00-05:00\n\nTranscript:\nMessage.",
+        encoding="utf-8",
+    )
+    index = webapp.TranscriptIndex(str(tmp_path))
+    index.search("", "", "")
+    with sqlite3.connect(index.path) as db:
+        data = json.loads(db.execute("SELECT data FROM transcripts").fetchone()[0])
+        for field in ("received_date", "voicemail_date", "voicemail_time"):
+            del data[field]
+        db.execute(
+            "UPDATE transcripts SET data = ?, calendar_date = ?, email_date = ?",
+            (json.dumps(data), "2026-11-04", data["email_date"]),
+        )
+    assert index.search("", "", "")[0].received_date == ""
+    refreshed = webapp.TranscriptIndex(str(tmp_path))
+    assert refreshed.search("", "", "")[0].received_date == "2026-11-05 14:00:00-05:00"
+    assert len(refreshed.calendar("", "", datetime.date(2026, 11, 5))[0]) == 1
 
 
 def test_staged_reprocessing_transcripts_are_not_listed(tmp_path):

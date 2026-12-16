@@ -1,10 +1,14 @@
 import base64
 import datetime
+import logging
 import os
+import re
 import tempfile
 import json
 from dataclasses import dataclass
+from email.message import Message
 from email.utils import parsedate_to_datetime
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -40,6 +44,9 @@ class GmailAttachment:
     email_datetime: datetime.datetime
     message_id: str
     filename: str
+    received_datetime: datetime.datetime | None = None
+    voicemail_date: str | None = None
+    voicemail_time: str | None = None
 
 
 def _load_or_migrate_secret(
@@ -155,13 +162,20 @@ def download_message_attachments(
     output_directory: str,
 ) -> list[GmailAttachment]:
     message = _get_message(service, message_id)
+    parts = [
+        part
+        for part in _iter_parts(message.get("payload", {}))
+        if part.get("filename")
+        and Path(part["filename"]).suffix.lower() in SUPPORTED_EXTENSIONS
+    ]
+    if not parts:
+        return []
     email_datetime = _get_email_datetime(message)
+    received_datetime = _get_received_datetime(message)
+    voicemail_date, voicemail_time = _get_voicemail_datetime(service, message_id, message)
     attachments = []
-    for part in _iter_parts(message.get("payload", {})):
-        filename = part.get("filename", "")
-        if not filename or Path(filename).suffix.lower() not in SUPPORTED_EXTENSIONS:
-            continue
-
+    for part in parts:
+        filename = part["filename"]
         attachment_data = _get_attachment_data(service, message_id, part)
         safe_filename = Path(filename).name
         output_path = os.path.join(
@@ -176,6 +190,9 @@ def download_message_attachments(
                 email_datetime=email_datetime,
                 message_id=message_id,
                 filename=filename,
+                received_datetime=received_datetime,
+                voicemail_date=voicemail_date,
+                voicemail_time=voicemail_time,
             )
         )
     return attachments
@@ -397,6 +414,76 @@ def _get_email_datetime(message: dict[str, Any]) -> datetime.datetime:
         )
 
     raise GmailError("Gmail message has no usable Date header or internalDate")
+
+
+def _get_received_datetime(message: dict[str, Any]) -> datetime.datetime | None:
+    try:
+        return datetime.datetime.fromtimestamp(
+            int(message["internalDate"]) / 1000, tz=datetime.timezone.utc
+        ).astimezone()
+    except (KeyError, TypeError, ValueError, OverflowError, OSError):
+        logging.warning("Gmail internalDate unavailable or invalid; received time is unknown")
+        return None
+
+
+class _HTMLText(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.parts: list[str] = []
+
+    def handle_data(self, data: str) -> None:
+        self.parts.append(data)
+
+
+def _get_voicemail_datetime(
+    service: Any, message_id: str, message: dict[str, Any]
+) -> tuple[str | None, str | None]:
+    parts = list(_iter_parts(message.get("payload", {})))
+    for mime_type in ("text/plain", "text/html"):
+        for part in parts:
+            if part.get("mimeType", "").lower() != mime_type or part.get("filename"):
+                continue
+            body = part.get("body", {})
+            if not body.get("data") and not body.get("attachmentId"):
+                continue
+            content_type = Message()
+            for header in part.get("headers", []):
+                if header.get("name", "").lower() == "content-type":
+                    content_type["Content-Type"] = header["value"]
+                    break
+            charset = content_type.get_content_charset() or "utf-8"
+            try:
+                text = _get_attachment_data(service, message_id, part).decode(charset)
+            except (LookupError, UnicodeDecodeError):
+                logging.warning("Could not decode Gmail message body using %s", charset)
+                continue
+            if mime_type == "text/html":
+                parser = _HTMLText()
+                parser.feed(text)
+                text = " ".join(parser.parts)
+            else:
+                text = re.sub(r"(?m)^\s*(?:>\s*)+", "", text)
+            text = " ".join(text.split())
+            section = re.search(r"\bcall\s+information\b", text, re.IGNORECASE)
+            if not section:
+                continue
+            match = re.search(
+                r"\bdate\s*[|:]?\s*([a-z]+\s+\d{1,2},\s*\d{4})"
+                r"\s+time\s*[|:]?\s*(\d{1,2}:\d{2}\s*[ap]m)\b",
+                text[section.end():],
+                re.IGNORECASE,
+            )
+            if match:
+                date, time = match.groups()
+                try:
+                    datetime.datetime.strptime(date, "%B %d, %Y")
+                    datetime.datetime.strptime(time, "%I:%M %p")
+                except ValueError:
+                    pass
+                else:
+                    return date, time
+            logging.warning("Could not read a valid voicemail date and time from call information")
+    return None, None
 
 
 def create_gmail_temp_directory() -> tempfile.TemporaryDirectory[str]:
