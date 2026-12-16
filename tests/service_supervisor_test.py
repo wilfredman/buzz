@@ -72,6 +72,75 @@ def test_config_rejects_partial_proxy_configuration(tmp_path):
         ServiceConfig.load(path)
 
 
+def test_configured_web_title_is_passed_to_service(tmp_path, monkeypatch):
+    path = tmp_path / "services.json"
+    path.write_text(json.dumps({
+        "project_id": "project",
+        "output_directory": str(tmp_path),
+        "web_username": "admin",
+        "web_title": "Family voicemail",
+    }), encoding="utf-8")
+    config = ServiceConfig.load(path)
+    monkeypatch.setattr(service_supervisor, "user_log_dir", lambda name: str(tmp_path))
+    monkeypatch.setattr(service_supervisor, "_buzz_command", lambda: (["buzz"], str(tmp_path)))
+    monkeypatch.setattr(service_supervisor.ServiceTray, "tick", lambda self: None)
+
+    class TrayIcon:
+        def __init__(self, icon):
+            pass
+
+        def setContextMenu(self, menu):
+            pass
+
+        def setToolTip(self, text):
+            pass
+
+        def show(self):
+            pass
+
+        def hide(self):
+            pass
+
+    class Menu:
+        def addAction(self, *args):
+            return SimpleNamespace(setEnabled=lambda enabled: None)
+
+        def addSeparator(self):
+            pass
+
+    class Timer:
+        def __init__(self):
+            self.timeout = SimpleNamespace(connect=lambda callback: None)
+
+        def start(self, interval):
+            pass
+
+        def stop(self):
+            pass
+
+    monkeypatch.setattr(service_supervisor, "QSystemTrayIcon", TrayIcon)
+    monkeypatch.setattr(service_supervisor, "QMenu", Menu)
+    monkeypatch.setattr(service_supervisor, "QTimer", Timer)
+    monkeypatch.setattr(service_supervisor, "QIcon", lambda path: None)
+    app = SimpleNamespace(aboutToQuit=SimpleNamespace(connect=lambda callback: None))
+    tray = service_supervisor.ServiceTray(app, config, "secret")
+    try:
+        assert tray.web.command[-2:] == ["--title", "Family voicemail"]
+    finally:
+        tray.shutdown()
+
+
+@pytest.mark.parametrize("title", ["", "  ", 42])
+def test_config_rejects_invalid_web_title(tmp_path, title):
+    path = tmp_path / "services.json"
+    path.write_text(json.dumps({
+        "project_id": "project", "output_directory": str(tmp_path),
+        "web_username": "admin", "web_title": title,
+    }), encoding="utf-8")
+    with pytest.raises(ValueError, match="web_title"):
+        ServiceConfig.load(path)
+
+
 def test_job_status_reports_pending_retries(tmp_path):
     queue = GmailJobQueue(tmp_path / ".gmail-history.jobs.sqlite3")
     queue.enqueue("history", "101")

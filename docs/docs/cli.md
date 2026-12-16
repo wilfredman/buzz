@@ -224,6 +224,7 @@ put passwords, OAuth tokens, or service-account JSON in this file:
   "project_id": "your-google-cloud-project",
   "output_directory": "C:\\Users\\you\\Downloads",
   "web_username": "your-web-username",
+  "web_title": "My voicemail",
   "topic": "buzz-gmail",
   "subscription": "buzz-gmail-transcripts",
   "model_size": "small",
@@ -231,6 +232,11 @@ put passwords, OAuth tokens, or service-account JSON in this file:
   "caddy_config": "C:\\path\\to\\Caddyfile"
 }
 ```
+
+`web_title` is optional and sets the title on the login and transcript pages.
+Change it in the service configuration and restart Buzz services to apply it.
+For a manually started web app, use `buzz web --title "My voicemail"` along
+with the other required options. Omit `web_title` to retain the default titles.
 
 Omit both Caddy fields if HTTPS is configured separately. The Gmail OAuth
 credentials, token, Pub/Sub service account, and web password must already be in

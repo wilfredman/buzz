@@ -38,6 +38,7 @@ class ServiceConfig:
     caddy_executable: str = ""
     caddy_config: str = ""
     https_port: int = 8443
+    web_title: str | None = None
 
     @classmethod
     def load(cls, path: Path) -> "ServiceConfig":
@@ -69,6 +70,10 @@ class ServiceConfig:
             raise ValueError("Caddy paths must be strings")
         if bool(self.caddy_executable) != bool(self.caddy_config):
             raise ValueError("Both Caddy paths must be configured together")
+        if self.web_title is not None and (
+            not isinstance(self.web_title, str) or not self.web_title.strip()
+        ):
+            raise ValueError("Service configuration web_title must be a non-empty string")
 
 
 class ManagedService:
@@ -362,13 +367,16 @@ class ServiceTray:
             cwd, env.copy(), self.log_dir / "listener.log",
         )
         self.watch_status_path: Path | None = None
+        web_command = command + [
+            "web", "--directory", config.output_directory,
+            "--source-directory", config.output_directory,
+            "--port", str(config.web_port),
+        ]
+        if config.web_title is not None:
+            web_command += ["--title", config.web_title]
         self.web = ManagedService(
             "Transcript web server",
-            command + [
-                "web", "--directory", config.output_directory,
-                "--source-directory", config.output_directory,
-                "--port", str(config.web_port),
-            ],
+            web_command,
             cwd, web_env, self.log_dir / "web.log",
         )
         self.proxy = None

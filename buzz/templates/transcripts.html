@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Buzz transcripts</title>
+  <title>{{ title }}</title>
   <style>
     body { font-family: system-ui, sans-serif; margin: 2rem auto; max-width: 1100px; padding: 0 1rem; color: #222; }
     form { display: flex; gap: .75rem; flex-wrap: wrap; margin-bottom: 1.5rem; }
@@ -22,7 +22,7 @@
   </style>
 </head>
 <body>
-  <h1>Buzz transcripts</h1>
+  <h1>{{ title }}</h1>
   <form method="post" action="{{ url_for('logout') }}">
     <input type="hidden" name="csrf_token" value="{{ logout_token }}">
     <button type="submit">Sign out</button>

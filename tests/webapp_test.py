@@ -29,6 +29,44 @@ def _logged_in(app):
     return client
 
 
+def test_configured_title_on_login_and_transcripts(tmp_path):
+    app = create_app(str(tmp_path), "admin", "secret", title="Family & Friends")
+    client = app.test_client()
+    login = client.get("/login")
+    assert b"<title>Family &amp; Friends</title>" in login.data
+    assert b"<h1>Family &amp; Friends</h1>" in login.data
+    with client.session_transaction() as state:
+        csrf = state["login_csrf"]
+    failed = client.post("/login", data={
+        "username": "admin", "password": "wrong", "csrf_token": csrf,
+    })
+    assert b"<h1>Family &amp; Friends</h1>" in failed.data
+    assert client.post("/login", data={
+        "username": "admin", "password": "secret", "csrf_token": csrf,
+    }).status_code == 302
+    main = client.get("/")
+    assert b"<title>Family &amp; Friends</title>" in main.data
+    assert b"<h1>Family &amp; Friends</h1>" in main.data
+
+
+def test_default_title_and_invalid_title(tmp_path):
+    app = create_app(str(tmp_path), "admin", "secret")
+    assert b"<h1>Buzz</h1>" in app.test_client().get("/login").data
+    assert b"<h1>Buzz transcripts</h1>" in _logged_in(app).get("/").data
+    with pytest.raises(webapp.WebAppError, match="non-empty"):
+        create_app(str(tmp_path), "admin", "secret", title="  ")
+
+
+def test_web_title_command_line(tmp_path, monkeypatch):
+    apps = []
+    monkeypatch.setenv("BUZZ_WEB_USERNAME", "admin")
+    monkeypatch.setenv("BUZZ_WEB_PASSWORD", "secret")
+    monkeypatch.setattr(webapp, "serve", lambda app, **kwargs: apps.append(app))
+    assert webapp.run_web_app(["--directory", str(tmp_path), "--title", "Voicemail"]) == 0
+    assert b"<h1>Voicemail</h1>" in apps[0].test_client().get("/login").data
+    assert b"<h1>Voicemail</h1>" in _logged_in(apps[0]).get("/").data
+
+
 def test_login_logout_and_session_security(tmp_path):
     app = create_app(str(tmp_path), "admin", "secret")
     client = app.test_client()

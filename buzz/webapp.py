@@ -321,11 +321,16 @@ def create_app(
     password: str,
     source_directory: str | None = None,
     health_token: str = "",
+    title: str | None = None,
 ) -> Flask:
     if not username or not password:
         raise WebAppError(
             "Set BUZZ_WEB_USERNAME and BUZZ_WEB_PASSWORD before starting the web app"
         )
+    if title is not None and (not isinstance(title, str) or not title.strip()):
+        raise WebAppError("Web title must be a non-empty string")
+    login_title = title if title is not None else "Buzz"
+    main_title = title if title is not None else "Buzz transcripts"
 
     app = Flask(__name__, template_folder="templates")
     app.secret_key = secrets.token_bytes(32)
@@ -379,7 +384,9 @@ def create_app(
     def login():
         if request.method == "GET":
             session["login_csrf"] = secrets.token_urlsafe(32)
-            return render_template("login.html", csrf_token=session["login_csrf"])
+            return render_template(
+                "login.html", csrf_token=session["login_csrf"], title=login_title
+            )
         csrf = session.get("login_csrf")
         if (
             not isinstance(csrf, str)
@@ -401,7 +408,8 @@ def create_app(
             if not valid:
                 failed_attempts.append(now)
                 return render_template(
-                    "login.html", csrf_token=csrf, error="Invalid username or password."
+                    "login.html", csrf_token=csrf, title=login_title,
+                    error="Invalid username or password."
                 ), 401
             failed_attempts.clear()
             for token, expiration in list(active_sessions.items()):
@@ -460,6 +468,7 @@ def create_app(
         ]
         return render_template(
             "transcripts.html",
+            title=main_title,
             records=filtered,
             query=query,
             date=date,
@@ -786,6 +795,7 @@ def run_web_app(argv: list[str]) -> int:
     )
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument("--title", help="Title shown on the login and transcript pages.")
     parser.add_argument("--debug", action="store_true")
     parser.add_argument(
         "--threads",
@@ -806,6 +816,7 @@ def run_web_app(argv: list[str]) -> int:
             password,
             source_directory=args.source_directory,
             health_token=os.environ.get("BUZZ_WEB_HEALTH_TOKEN", ""),
+            title=args.title,
         )
         if args.debug:
             app.run(host=args.host, port=args.port, debug=True)
