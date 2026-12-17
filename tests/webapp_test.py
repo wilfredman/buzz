@@ -160,7 +160,9 @@ def test_received_and_voicemail_dates_in_web_and_index(tmp_path):
         "Email date: 2026-11-04 12:00:00-05:00\n"
         "Received date: 2026-11-05 14:00:00-05:00\n"
         "Voicemail date: November 03, 2026\n"
-        "Voicemail time: 01:53 PM\n\nTranscript:\nMessage.",
+        "Voicemail time: 01:53 PM\n"
+        "Extracted phone: 416-832-0610\n"
+        "Gmail message ID: 1a2805b6b873c9f0\n\nTranscript:\nMessage.",
         encoding="utf-8",
     )
     record = parse_transcript(transcript_path)
@@ -181,6 +183,16 @@ def test_received_and_voicemail_dates_in_web_and_index(tmp_path):
         assert b"Voicemail time" in response.data
         assert b"01:53 PM" in response.data
         assert b"Email date" not in response.data
+        metadata_values = [
+            b"November 03, 2026",
+            b"01:53 PM",
+            b"416-832-0610",
+            b"2026-11-05 14:00:00-05:00",
+            b"1a2805b6b873c9f0",
+        ]
+        assert [response.data.index(value) for value in metadata_values] == sorted(
+            response.data.index(value) for value in metadata_values
+        )
     data = client.get("/api/transcripts").get_json()[0]
     assert data["email_date"] == "2026-11-04 12:00:00-05:00"
     assert data["received_date"] == "2026-11-05 14:00:00-05:00"
