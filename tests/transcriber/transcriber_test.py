@@ -91,7 +91,7 @@ def test_write_output_with_txt_details(tmp_path: pathlib.Path):
     assert "Source modified:" in output
     assert "Extracted date: December 11, 2026" in output
     assert "Extracted time: 3:30 PM" in output
-    assert "Extracted phone: (555) 123-4567" in output
+    assert "|  |  | (555) 123-4567 |  |  |" in output
 
 
 def test_write_output_detects_comma_separated_phone(tmp_path: pathlib.Path):
@@ -106,7 +106,7 @@ def test_write_output_detects_comma_separated_phone(tmp_path: pathlib.Path):
     )
 
     output = output_file_path.read_text(encoding="utf-8")
-    assert "Extracted phone: 613, 377, 1287" in output
+    assert "|  |  | 613, 377, 1287 |  |  |" in output
 
 
 @pytest.mark.parametrize(
@@ -141,7 +141,10 @@ def test_write_output_extracts_common_spoken_formats(tmp_path, text, expected):
 
     output = output_file_path.read_text(encoding="utf-8")
     for field, value in zip(("date", "time", "phone"), expected):
-        assert f"Extracted {field}: {value}\n" in output
+        if field == "phone":
+            assert f"| {value} |  |  |" in output
+        else:
+            assert f"Extracted {field}: {value}\n" in output
 
 
 def test_write_output_includes_email_date(tmp_path: pathlib.Path):
@@ -184,16 +187,14 @@ def test_write_output_orders_voicemail_metadata(tmp_path: pathlib.Path):
         voicemail_time="01:53 PM",
     )
     output = output_file_path.read_text(encoding="utf-8")
-    expected_order = [
-        "Voicemail date: November 05, 2026",
-        "Voicemail time: 01:53 PM",
-        "Extracted phone: 416-555-0123",
-        "Received date: 2026-11-05 14:00:00-05:00",
-        "Gmail message ID: 1a2752b0d775f8e9",
-    ]
-    assert [
-        line for line in output.splitlines() if line in expected_order
-    ] == expected_order
+    assert (
+        "| Voicemail date | Voicemail time | Extracted phone | Received date "
+        "| Gmail message ID |"
+    ) in output
+    assert (
+        "| November 05, 2026 | 01:53 PM | 416-555-0123 | "
+        "2026-11-05 14:00:00-05:00 | 1a2752b0d775f8e9 |"
+    ) in output
     assert "Extracted time: 3 PM\n" in output
 
 
@@ -210,4 +211,4 @@ def test_write_output_includes_gmail_message_id(tmp_path: pathlib.Path):
     )
 
     output = output_file_path.read_text(encoding="utf-8")
-    assert "Gmail message ID: 1a2752b0d775f8e9" in output
+    assert "|  |  | not detected |  | 1a2752b0d775f8e9 |" in output

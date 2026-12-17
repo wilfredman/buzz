@@ -154,6 +154,27 @@ def test_load_and_parse_transcript(tmp_path):
     assert load_transcripts(str(tmp_path))[0].record_id == record.record_id
 
 
+def test_parse_transcript_metadata_table(tmp_path):
+    transcript_path = tmp_path / "voicemail.txt"
+    transcript_path.write_text(
+        "| Voicemail date | Voicemail time | Extracted phone | Received date | "
+        "Gmail message ID |\n"
+        "| --- | --- | --- | --- | --- |\n"
+        "| November 03, 2026 | 01:53 PM | 416-832-0610 | "
+        "2026-11-05 14:00:00-05:00 | 1a2805b6b873c9f0 |\n"
+        "\nTranscript:\nMessage.",
+        encoding="utf-8",
+    )
+
+    record = parse_transcript(transcript_path)
+    assert record.voicemail_date == "November 03, 2026"
+    assert record.voicemail_time == "01:53 PM"
+    assert record.extracted_phone == "416-832-0610"
+    assert record.received_date == "2026-11-05 14:00:00-05:00"
+    assert record.gmail_message_id == "1a2805b6b873c9f0"
+    assert record.transcript == "Message."
+
+
 def test_received_and_voicemail_dates_in_web_and_index(tmp_path):
     transcript_path = tmp_path / "voicemail.txt"
     transcript_path.write_text(

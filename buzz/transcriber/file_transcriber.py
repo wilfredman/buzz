@@ -429,15 +429,25 @@ def _format_txt_details(
 
     if source_datetime:
         lines.append(f"Email date: {source_datetime.isoformat(' ')}")
-    if voicemail_date:
-        lines.append(f"Voicemail date: {voicemail_date}")
-    if voicemail_time:
-        lines.append(f"Voicemail time: {voicemail_time}")
-    lines.append(f"Extracted phone: {_find_first(transcript, _PHONE_PATTERNS)}")
-    if received_datetime:
-        lines.append(f"Received date: {received_datetime.isoformat(' ')}")
-    if gmail_message_id:
-        lines.append(f"Gmail message ID: {gmail_message_id}")
+
+    metadata_values = (
+        voicemail_date or "",
+        voicemail_time or "",
+        _find_first(transcript, _PHONE_PATTERNS),
+        received_datetime.isoformat(" ") if received_datetime else "",
+        gmail_message_id or "",
+    )
+    metadata_row = " | ".join(
+        value.replace("|", "\\|").replace("\n", " ")
+        for value in metadata_values
+    )
+    lines.extend(
+        [
+            "| Voicemail date | Voicemail time | Extracted phone | Received date | Gmail message ID |",
+            "| --- | --- | --- | --- | --- |",
+            f"| {metadata_row} |",
+        ]
+    )
 
     lines.append(f"Extracted date: {_find_first(transcript, _DATE_PATTERNS)}")
     lines.append(f"Extracted time: {_find_first(transcript, _TIME_PATTERNS)}")

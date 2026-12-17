@@ -231,11 +231,11 @@ def test_gmail_runner_reuses_process_and_recovers_after_crash(monkeypatch, tmp_p
         )
         runner.run([task])
         output = next(tmp_path.glob("*.txt")).read_text(encoding="utf-8")
-        assert "Gmail message ID: test-message" in output
+        assert (
+            "| November 05, 2026 | 01:53 PM | not detected | "
+            "2026-11-05 14:00:00 | test-message |"
+        ) in output
         assert "Email date: 2025-01-02 03:04:00" in output
-        assert "Received date: 2026-11-05 14:00:00" in output
-        assert "Voicemail date: November 05, 2026" in output
-        assert "Voicemail time: 01:53 PM" in output
         assert "Transcript:\nvoicemail.mp3" in output
         with pytest.raises(RuntimeError, match="bad audio"):
             runner.transcribe(_gmail_task("error"))
