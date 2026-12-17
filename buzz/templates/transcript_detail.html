@@ -9,6 +9,9 @@
     dl { display: grid; grid-template-columns: max-content 1fr; gap: .35rem 1rem; }
     dt { font-weight: bold; }
     pre { white-space: pre-wrap; line-height: 1.55; }
+    .metadata-table { overflow-x: auto; margin: 1rem 0; }
+    .metadata-table table { width: 100%; min-width: 700px; table-layout: fixed; border-collapse: collapse; }
+    .metadata-table td { width: 20%; border: 1px solid #ddd; padding: .55rem; vertical-align: top; overflow-wrap: anywhere; }
   </style>
 </head>
 <body>
@@ -18,12 +21,8 @@
     {% if record.source_file %}<dt>Source file</dt><dd>{{ record.source_file }}</dd>{% endif %}
     {% if record.source_created %}<dt>Source created</dt><dd>{{ record.source_created }}</dd>{% endif %}
     {% if record.source_modified %}<dt>Source modified</dt><dd>{{ record.source_modified }}</dd>{% endif %}
-    {% if record.voicemail_date %}<dt>Voicemail date</dt><dd>{{ record.voicemail_date }}</dd>{% endif %}
-    {% if record.voicemail_time %}<dt>Voicemail time</dt><dd>{{ record.voicemail_time }}</dd>{% endif %}
-    {% if record.extracted_phone %}<dt>Extracted phone</dt><dd>{{ record.extracted_phone }}</dd>{% endif %}
-    {% if record.received_date %}<dt>Received date</dt><dd>{{ record.received_date }}</dd>{% elif record.email_date %}<dt>Email date</dt><dd>{{ record.email_date }}</dd>{% endif %}
-    {% if gmail_message_id %}<dt>Gmail message ID</dt><dd>{{ gmail_message_id }}</dd>{% endif %}
   </dl>
+  {% include "_voicemail_metadata.html" %}
   {% if record.gmail_attachment_filename %}
   {% include "_attachment_player.html" %}
   {% endif %}

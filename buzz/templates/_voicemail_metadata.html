@@ -1,0 +1,16 @@
+<div class="metadata-table">
+  <table aria-label="Voicemail details">
+    <tbody>
+      <tr>
+        <td><strong>Voicemail date</strong><br>{{ record.voicemail_date or "Not provided" }}</td>
+        <td><strong>Voicemail time</strong><br>{{ record.voicemail_time or "Not provided" }}</td>
+        <td><strong>Phone</strong><br>{{ record.extracted_phone or "Not detected" }}</td>
+        <td>
+          <strong>{% if record.received_date or not record.email_date %}Received date{% else %}Email date{% endif %}</strong><br>
+          {{ record.received_date or record.email_date or "Not provided" }}
+        </td>
+        <td><strong>Gmail message ID</strong><br>{{ record.gmail_message_id or "Not provided" }}</td>
+      </tr>
+    </tbody>
+  </table>
+</div>

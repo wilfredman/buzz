@@ -18,7 +18,9 @@
     article { border: 1px solid #ddd; border-radius: .5rem; padding: 1rem; margin: .75rem 0; }
     .transcript + .transcript { border-top: 1px solid #ddd; margin-top: 1.5rem; }
     .transcript p { white-space: pre-wrap; }
-    .meta { color: #555; font-size: .9rem; }
+    .metadata-table { overflow-x: auto; margin: .75rem 0; }
+    .metadata-table table { width: 100%; min-width: 700px; table-layout: fixed; border-collapse: collapse; }
+    .metadata-table td { width: 20%; border: 1px solid #ddd; padding: .55rem; vertical-align: top; overflow-wrap: anywhere; color: #555; font-size: .9rem; }
   </style>
 </head>
 <body>
@@ -89,13 +91,7 @@
     {% for record in records %}
     <section class="transcript">
     <h3><a href="{{ url_for('transcript_detail', record_id=record.record_id, date=date, month=month, q=query, phone=phone, sort=sort_order) }}">{{ record.filename }}</a></h3>
-    <div class="meta">
-      {% if record.voicemail_date %}Voicemail date: {{ record.voicemail_date }}<br>{% endif %}
-      {% if record.voicemail_time %}Voicemail time: {{ record.voicemail_time }}<br>{% endif %}
-      {% if record.extracted_phone %}Phone: {{ record.extracted_phone }}<br>{% endif %}
-      {% if record.received_date %}Received date: {{ record.received_date }}<br>{% elif record.email_date %}Email date: {{ record.email_date }}<br>{% endif %}
-      {% if record.gmail_message_id %}Gmail message ID: {{ record.gmail_message_id }}<br>{% endif %}
-    </div>
+    {% include "_voicemail_metadata.html" %}
     {% if record.gmail_attachment_filename %}
     {% include "_attachment_player.html" %}
     {% endif %}

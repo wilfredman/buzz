@@ -197,6 +197,8 @@ def test_received_and_voicemail_dates_in_web_and_index(tmp_path):
     client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
     for path in ("/?date=2026-11-03", f"/transcript/{record.record_id}"):
         response = client.get(path)
+        metadata_row = response.data.split(b'<div class="metadata-table">', 1)[1]
+        assert metadata_row.split(b"</tr>", 1)[0].count(b"<td>") == 5
         assert b"Received date" in response.data
         assert b"2026-11-05 14:00:00-05:00" in response.data
         assert b"Voicemail date" in response.data
@@ -219,6 +221,29 @@ def test_received_and_voicemail_dates_in_web_and_index(tmp_path):
     assert data["received_date"] == "2026-11-05 14:00:00-05:00"
     assert data["voicemail_date"] == "November 03, 2026"
     assert data["voicemail_time"] == "01:53 PM"
+
+
+def test_web_metadata_table_shows_phone_not_detected(tmp_path):
+    transcript_path = tmp_path / "voicemail.txt"
+    transcript_path.write_text(
+        "Voicemail date: December 16, 2026\n"
+        "Voicemail time: 02:36 PM\n"
+        "Received date: 2026-12-16 14:36:00-05:00\n"
+        "Gmail message ID: 1a2805b68f73c9f0\n\nTranscript:\nMessage.",
+        encoding="utf-8",
+    )
+    record = parse_transcript(transcript_path)
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+
+    for path in ("/?date=2026-12-16", f"/transcript/{record.record_id}"):
+        response = client.get(path)
+        metadata_row = response.data.split(b'<div class="metadata-table">', 1)[1]
+        assert metadata_row.split(b"</tr>", 1)[0].count(b"<td>") == 5
+        assert b"Not detected" in response.data
+        assert b"December 16, 2026" in response.data
+        assert b"02:36 PM" in response.data
+        assert b"2026-12-16 14:36:00-05:00" in response.data
+        assert b"1a2805b68f73c9f0" in response.data
 
 
 def test_transcripts_sort_by_voicemail_date_and_time(tmp_path):
