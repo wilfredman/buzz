@@ -313,6 +313,8 @@ def test_voicemail_name_extraction_ignores_unlabeled_people(tmp_path):
         ("The message is from Sherry Hubert, calling.", "Sherry Hubert"),
         ("Oh hi, Wayne Randall calling.", "Wayne Randall"),
         ("Sherry Hebert, 416-575-7573.", "Sherry Hebert"),
+        ("Laporte Michael 905 853 6527 you called for me.", "Laporte Michael"),
+        ("Good morning, Ms. Tammy McIntosh calling.", "Tammy McIntosh"),
     ],
 )
 def test_voicemail_caller_name_extraction_supports_introduction_phrases(

@@ -34,12 +34,13 @@ _CALLER_NAME_PATTERNS = (
         re.IGNORECASE,
     ),
     re.compile(
-        r"\b(?:oh\s+)?(?:hi|hello|hey)\s*,?\s+"
+        r"\b(?:(?:oh\s+)?(?:hi|hello|hey)|good\s+(?:morning|afternoon|evening))"
+        r"\s*,?\s+(?:(?:mr|mrs|ms|miss|dr)\.?\s+)?"
         r"([^,.;!?\n]+?)\s*,?\s+calling\b",
         re.IGNORECASE,
     ),
     re.compile(
-        r"^\s*([^\d,.;!?\n]+),\s*"
+        r"^\s*((?:[A-Z][\w'’-]*\s+){1,2}[A-Z][\w'’-]*)\s*,?\s*"
         r"(?=(?:\+?1[\s().-]*)?(?:\d[\s().-]*){10,})"
     ),
 )
