@@ -38,6 +38,10 @@ _CALLER_NAME_PATTERNS = (
         r"([^,.;!?\n]+?)\s*,?\s+calling\b",
         re.IGNORECASE,
     ),
+    re.compile(
+        r"^\s*([^\d,.;!?\n]+),\s*"
+        r"(?=(?:\+?1[\s().-]*)?(?:\d[\s().-]*){10,})"
+    ),
 )
 _PATIENT_NAME_PATTERNS = (
     re.compile(
