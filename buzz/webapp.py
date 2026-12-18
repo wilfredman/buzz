@@ -339,6 +339,7 @@ def create_app(
     app = Flask(__name__, template_folder="templates")
     app.secret_key = secrets.token_bytes(32)
     app.config.update(
+        SESSION_COOKIE_NAME="buzz_session",
         SESSION_COOKIE_SECURE=True,
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE="Strict",
@@ -387,9 +388,12 @@ def create_app(
     @app.route("/login", methods=["GET", "POST"])
     def login():
         if request.method == "GET":
-            session["login_csrf"] = secrets.token_urlsafe(32)
+            csrf = session.get("login_csrf")
+            if not isinstance(csrf, str):
+                csrf = secrets.token_urlsafe(32)
+                session["login_csrf"] = csrf
             return render_template(
-                "login.html", csrf_token=session["login_csrf"], title=login_title
+                "login.html", csrf_token=csrf, title=login_title
             )
         csrf = session.get("login_csrf")
         if (

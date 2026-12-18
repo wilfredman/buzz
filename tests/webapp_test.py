@@ -78,6 +78,7 @@ def test_login_logout_and_session_security(tmp_path):
     assert client.post("/login", data={"username": "admin", "password": "secret"}).status_code == 400
     login_page = client.get("/login")
     cookie = login_page.headers["Set-Cookie"]
+    assert cookie.startswith("buzz_session=")
     assert "Secure" in cookie and "HttpOnly" in cookie and "SameSite=Strict" in cookie
     with client.session_transaction() as state:
         csrf = state["login_csrf"]
@@ -85,14 +86,30 @@ def test_login_logout_and_session_security(tmp_path):
         "username": "admin", "password": "secret", "csrf_token": csrf,
     }).status_code == 302
     assert client.get("/api/transcripts").status_code == 200
-    saved_cookie = client.get_cookie("session")
+    saved_cookie = client.get_cookie("buzz_session")
     assert saved_cookie is not None
     assert client.post("/logout").status_code == 400
     token = webapp._action_token(app, "global", "logout")
     assert client.post("/logout", data={"csrf_token": token}).status_code == 302
     assert client.get("/api/transcripts").status_code == 401
-    client.set_cookie("session", saved_cookie.value)
+    client.set_cookie("buzz_session", saved_cookie.value)
     assert client.get("/api/transcripts").status_code == 401
+
+
+def test_login_csrf_token_survives_multiple_login_page_loads(tmp_path):
+    client = create_app(str(tmp_path), "admin", "secret").test_client()
+    client.get("/login")
+    with client.session_transaction() as state:
+        csrf = state["login_csrf"]
+
+    client.get("/login")
+    with client.session_transaction() as state:
+        assert state["login_csrf"] == csrf
+
+    response = client.post(
+        "/login", data={"username": "admin", "password": "secret", "csrf_token": csrf}
+    )
+    assert response.status_code == 302
 
 
 def test_login_attempts_are_throttled_and_recover(tmp_path, monkeypatch):
