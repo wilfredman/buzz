@@ -61,6 +61,7 @@ class TranscriptRecord:
     voicemail_time: str = ""
     caller_name: str = ""
     patient_name: str = ""
+    related_name: str = ""
 
     @property
     def gmail_attachment_filename(self) -> str | None:
@@ -114,7 +115,7 @@ def load_transcripts(directory: str) -> list[TranscriptRecord]:
 def parse_transcript(path: Path) -> TranscriptRecord:
     content = path.read_text(encoding="utf-8")
     metadata, transcript = parse_transcript_text(content)
-    caller_name, patient_name = extract_voicemail_names(transcript)
+    caller_name, patient_name, related_name = extract_voicemail_names(transcript)
 
     record_id = hashlib.sha256(str(path.resolve()).encode("utf-8")).hexdigest()[:16]
     return TranscriptRecord(
@@ -141,6 +142,7 @@ def parse_transcript(path: Path) -> TranscriptRecord:
         transcript=transcript.strip(),
         caller_name=caller_name,
         patient_name=patient_name,
+        related_name=related_name,
     )
 
 

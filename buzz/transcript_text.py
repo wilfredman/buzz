@@ -54,6 +54,26 @@ _PATIENT_NAME_PATTERNS = (
         re.IGNORECASE,
     ),
 )
+_RELATIONSHIP_TERMS = (
+    r"(?:daughter|son|wife|husband|mother|father|mom|dad|parent|sister|brother|"
+    r"child|spouse|partner|aunt|uncle|cousin|grandmother|grandfather|grandma|"
+    r"grandpa|niece|nephew|granddaughter|grandson|stepdaughter|stepson|"
+    r"stepmother|stepfather|stepmom|stepdad|friend|caregiver|guardian|neighbor|"
+    r"neighbour|colleague|coworker|assistant|girlfriend|boyfriend|fiance|"
+    r"fiancée|relative|family\s+member|significant\s+other)"
+)
+_RELATED_NAME_PATTERNS = (
+    re.compile(
+        rf"\bmy\s+{_RELATIONSHIP_TERMS}(?:['’]s)?\s+name\s*(?:is|:)\s*"
+        r"([^,.;!?\n]+)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        rf"\bmy\s+{_RELATIONSHIP_TERMS}(?:['’]s)?\b.{{0,180}}?"
+        r"\b(?:her|his|their)\s+name\s*(?:is|:)\s*([^,.;!?\n]+)",
+        re.IGNORECASE | re.DOTALL,
+    ),
+)
 
 
 def transcript_paths(root: Path) -> Iterator[Path]:
@@ -95,7 +115,7 @@ def parse_transcript_text(content: str) -> tuple[dict[str, str], str]:
     return metadata, transcript
 
 
-def extract_voicemail_names(transcript: str) -> tuple[str, str]:
+def extract_voicemail_names(transcript: str) -> tuple[str, str, str]:
     def extract(patterns: tuple[re.Pattern[str], ...], check_capitalization: bool = False) -> str:
         for pattern in patterns:
             for match in pattern.finditer(transcript):
@@ -118,7 +138,8 @@ def extract_voicemail_names(transcript: str) -> tuple[str, str]:
     patient_name = extract(_PATIENT_NAME_PATTERNS[:1]) or extract(
         _PATIENT_NAME_PATTERNS[1:], check_capitalization=True
     )
-    return caller_name, patient_name
+    related_name = extract(_RELATED_NAME_PATTERNS, check_capitalization=True)
+    return caller_name, patient_name, related_name
 
 
 def _markdown_table_cells(line: str) -> list[str]:

@@ -9,6 +9,10 @@
           {% if record.caller_name %}<br>{% endif %}
           <span>Patient: {{ record.patient_name }}</span>
           {% endif %}
+          {% if record.related_name %}
+          {% if record.caller_name or record.patient_name %}<br>{% endif %}
+          <span>Related: {{ record.related_name }}</span>
+          {% endif %}
         </td>
         <td><strong>Voicemail date</strong><br>{{ record.voicemail_date or "Not provided" }}</td>
         <td><strong>Voicemail time</strong><br>{{ record.voicemail_time or "Not provided" }}</td>

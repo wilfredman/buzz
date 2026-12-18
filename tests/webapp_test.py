@@ -279,6 +279,7 @@ def test_voicemail_names_are_extracted_and_shown_in_name_column(tmp_path):
     record = parse_transcript(transcript_path)
     assert record.caller_name == "Alex Morgan"
     assert record.patient_name == "Jamie Lee"
+    assert record.related_name == ""
 
     client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
     response = client.get("/?date=2026-12-16")
@@ -301,10 +302,11 @@ def test_voicemail_name_extraction_ignores_unlabeled_people(tmp_path):
         f"\n\nTranscript:\n{text}",
         encoding="utf-8",
     )
-    assert extract_voicemail_names(text) == ("", "")
+    assert extract_voicemail_names(text) == ("", "", "")
     record = parse_transcript(transcript_path)
     assert record.caller_name == ""
     assert record.patient_name == ""
+    assert record.related_name == ""
 
 
 @pytest.mark.parametrize(
@@ -320,7 +322,42 @@ def test_voicemail_name_extraction_ignores_unlabeled_people(tmp_path):
 def test_voicemail_caller_name_extraction_supports_introduction_phrases(
     text, expected_name
 ):
-    assert extract_voicemail_names(text) == (expected_name, "")
+    assert extract_voicemail_names(text) == (expected_name, "", "")
+
+
+@pytest.mark.parametrize(
+    ("text", "expected_name"),
+    [
+        (
+            "My daughter's prescription needs a copy. Her name is Alyssa Lorenza.",
+            "Alyssa Lorenza",
+        ),
+        ("My daughter's name is Alyssa Lorenza.", "Alyssa Lorenza"),
+        ("My friend needs a copy. Her name is Morgan Lee.", "Morgan Lee"),
+    ],
+)
+def test_voicemail_related_name_is_extracted_from_relationship_reference(
+    text, expected_name
+):
+    assert extract_voicemail_names(text) == ("", "", expected_name)
+
+
+def test_voicemail_related_name_is_shown_with_generic_label(tmp_path):
+    transcript_path = tmp_path / "voicemail.txt"
+    transcript_path.write_text(
+        "Voicemail date: December 16, 2026\n\nTranscript:\n"
+        "My daughter's prescription needs a copy. Her name is Alyssa Lorenza.",
+        encoding="utf-8",
+    )
+    record = parse_transcript(transcript_path)
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+
+    response = client.get("/?date=2026-12-16")
+    row = response.data.split(b'<div class="metadata-table">', 1)[1]
+    cell = row.split(b"<td>", 1)[1].split(b"</td>", 1)[0]
+    assert record.related_name == "Alyssa Lorenza"
+    assert b"Related: Alyssa Lorenza" in cell
+    assert b"Patient:" not in cell
 
 
 def test_transcripts_sort_by_voicemail_date_and_time(tmp_path):
