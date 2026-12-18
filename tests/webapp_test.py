@@ -307,6 +307,19 @@ def test_voicemail_name_extraction_ignores_unlabeled_people(tmp_path):
     assert record.patient_name == ""
 
 
+@pytest.mark.parametrize(
+    ("text", "expected_name"),
+    [
+        ("The message is from Sherry Hubert, calling.", "Sherry Hubert"),
+        ("Oh hi, Wayne Randall calling.", "Wayne Randall"),
+    ],
+)
+def test_voicemail_caller_name_extraction_supports_greeting_phrases(
+    text, expected_name
+):
+    assert extract_voicemail_names(text) == (expected_name, "")
+
+
 def test_transcripts_sort_by_voicemail_date_and_time(tmp_path):
     fixtures = {
         "morning.txt": (

@@ -29,6 +29,15 @@ _CALLER_NAME_PATTERNS = (
         r"\b(?:this\s+is|i\s+am|i['’]m|it['’]s)\s*([^,.;!?\n]+)",
         re.IGNORECASE,
     ),
+    re.compile(
+        r"\b(?:the\s+)?message\s+is\s+from\s+([^,.;!?\n]+)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:oh\s+)?(?:hi|hello|hey)\s*,?\s+"
+        r"([^,.;!?\n]+?)\s*,?\s+calling\b",
+        re.IGNORECASE,
+    ),
 )
 _PATIENT_NAME_PATTERNS = (
     re.compile(
