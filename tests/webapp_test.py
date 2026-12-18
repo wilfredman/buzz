@@ -858,7 +858,7 @@ def test_calendar_defaults_to_today_and_groups_selected_day(tmp_path):
     assert b'"calendar messages"\n        "search messages"\n        "reprocess messages"' in response.data
     assert b"gap: .55rem 1.35rem;" in response.data
     assert b"overflow-y: auto;" in response.data
-    assert b".transcript:nth-child(even) { background: #f4f8f8; }" in response.data
+    assert b".transcript:nth-child(even) { background: #e5efef; }" in response.data
     assert b'html[data-theme="dark"] .transcript:nth-child(even)' in response.data
     assert b'aria-label="Transcript calendar"' in response.data
     assert b'aria-label="Messages"' in response.data
