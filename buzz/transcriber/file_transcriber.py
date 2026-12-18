@@ -430,6 +430,12 @@ def _format_txt_details(
     if source_datetime:
         lines.append(f"Email date: {source_datetime.isoformat(' ')}")
 
+    transcribed_datetime = datetime.datetime.now().astimezone()
+    lines.append(
+        "Transcribed date: "
+        f"{transcribed_datetime.isoformat(' ', timespec='seconds')}"
+    )
+
     metadata_values = (
         voicemail_date or "",
         voicemail_time or "",

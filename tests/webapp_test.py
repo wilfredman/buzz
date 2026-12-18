@@ -9,6 +9,7 @@ import pytest
 
 from buzz import webapp
 from buzz.gmail import GmailError
+from buzz.transcript_text import extract_voicemail_names
 from buzz.webapp import create_app, load_transcripts, parse_transcript
 
 
@@ -197,6 +198,7 @@ def test_received_and_voicemail_dates_in_web_and_index(tmp_path):
     transcript_path.write_text(
         "Email date: 2026-11-04 12:00:00-05:00\n"
         "Received date: 2026-11-05 14:00:00-05:00\n"
+        "Transcribed date: 2026-11-06 09:00:00-05:00\n"
         "Voicemail date: November 03, 2026\n"
         "Voicemail time: 01:53 PM\n"
         "Extracted phone: 416-832-0610\n"
@@ -215,9 +217,10 @@ def test_received_and_voicemail_dates_in_web_and_index(tmp_path):
     for path in ("/?date=2026-11-03", f"/transcript/{record.record_id}"):
         response = client.get(path)
         metadata_row = response.data.split(b'<div class="metadata-table">', 1)[1]
-        assert metadata_row.split(b"</tr>", 1)[0].count(b"<td>") == 5
-        assert b"Received date" in response.data
-        assert b"2026-11-05 14:00:00-05:00" in response.data
+        assert metadata_row.split(b"</tr>", 1)[0].count(b"<td>") == 6
+        assert b"Transcribed date" in response.data
+        assert b"Received date" not in response.data
+        assert b"2026-11-06 09:00:00-05:00" in response.data
         assert b"Voicemail date" in response.data
         assert b"November 03, 2026" in response.data
         assert b"Voicemail time" in response.data
@@ -227,7 +230,7 @@ def test_received_and_voicemail_dates_in_web_and_index(tmp_path):
             b"November 03, 2026",
             b"01:53 PM",
             b"416-832-0610",
-            b"2026-11-05 14:00:00-05:00",
+            b"2026-11-06 09:00:00-05:00",
             b"1a2805b6b873c9f0",
         ]
         assert [response.data.index(value) for value in metadata_values] == sorted(
@@ -246,6 +249,7 @@ def test_web_metadata_table_shows_phone_not_detected(tmp_path):
         "Voicemail date: December 16, 2026\n"
         "Voicemail time: 02:36 PM\n"
         "Received date: 2026-12-16 14:36:00-05:00\n"
+        "Transcribed date: 2026-12-16 14:37:00-05:00\n"
         "Gmail message ID: 1a2805b68f73c9f0\n\nTranscript:\nMessage.",
         encoding="utf-8",
     )
@@ -255,12 +259,52 @@ def test_web_metadata_table_shows_phone_not_detected(tmp_path):
     for path in ("/?date=2026-12-16", f"/transcript/{record.record_id}"):
         response = client.get(path)
         metadata_row = response.data.split(b'<div class="metadata-table">', 1)[1]
-        assert metadata_row.split(b"</tr>", 1)[0].count(b"<td>") == 5
+        assert metadata_row.split(b"</tr>", 1)[0].count(b"<td>") == 6
         assert b"Not detected" in response.data
         assert b"December 16, 2026" in response.data
         assert b"02:36 PM" in response.data
-        assert b"2026-12-16 14:36:00-05:00" in response.data
+        assert b"2026-12-16 14:37:00-05:00" in response.data
+        assert b"2026-12-16 14:36:00-05:00" not in response.data
         assert b"1a2805b68f73c9f0" in response.data
+
+
+def test_voicemail_names_are_extracted_and_shown_in_name_column(tmp_path):
+    transcript_path = tmp_path / "voicemail.txt"
+    transcript_path.write_text(
+        "Voicemail date: December 16, 2026\n\nTranscript:\n"
+        "Hi, it's Alex Morgan calling about the patient. "
+        "The patient's name is Jamie Lee.",
+        encoding="utf-8",
+    )
+    record = parse_transcript(transcript_path)
+    assert record.caller_name == "Alex Morgan"
+    assert record.patient_name == "Jamie Lee"
+
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+    response = client.get("/?date=2026-12-16")
+    row = response.data.split(b'<div class="metadata-table">', 1)[1]
+    cells = [cell.split(b"</td>", 1)[0] for cell in row.split(b"<td>")[1:]]
+    assert len(cells) == 6
+    assert b"<strong>Name</strong>" in cells[0]
+    assert b"Caller: Alex Morgan" in cells[0]
+    assert b"Patient: Jamie Lee" in cells[0]
+    assert b"Voicemail date" in cells[1]
+
+
+def test_voicemail_name_extraction_ignores_unlabeled_people(tmp_path):
+    transcript_path = tmp_path / "voicemail.txt"
+    text = (
+        "I am calling about Alex Morgan and Jamie Lee. "
+        "The patient is stable. This is the clinic."
+    )
+    transcript_path.write_text(
+        f"\n\nTranscript:\n{text}",
+        encoding="utf-8",
+    )
+    assert extract_voicemail_names(text) == ("", "")
+    record = parse_transcript(transcript_path)
+    assert record.caller_name == ""
+    assert record.patient_name == ""
 
 
 def test_transcripts_sort_by_voicemail_date_and_time(tmp_path):
@@ -342,17 +386,27 @@ def test_calendar_falls_back_when_voicemail_date_is_invalid(tmp_path, caplog):
     assert "Invalid voicemail date" in caplog.text
 
 
-def test_legacy_email_date_is_not_labeled_as_received(tmp_path):
+def test_legacy_transcript_uses_file_time_for_transcribed_date(tmp_path):
     transcript_path = tmp_path / "old.txt"
     transcript_path.write_text(
         "Email date: 2026-11-04 12:00:00-05:00\n\nTranscript:\nMessage.",
         encoding="utf-8",
     )
+    modified_timestamp = datetime.datetime(
+        2026, 11, 6, 9, 0,
+        tzinfo=datetime.timezone(datetime.timedelta(hours=-5)),
+    ).timestamp()
+    os.utime(transcript_path, (modified_timestamp, modified_timestamp))
     record = parse_transcript(transcript_path)
+    expected_transcribed_date = datetime.datetime.fromtimestamp(
+        modified_timestamp
+    ).astimezone().isoformat(" ", timespec="seconds")
     client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
     for path in ("/?date=2026-11-04", f"/transcript/{record.record_id}"):
         response = client.get(path)
-        assert b"Email date" in response.data
+        assert b"Transcribed date" in response.data
+        assert expected_transcribed_date.encode() in response.data
+        assert b"Email date" not in response.data
         assert b"Received date" not in response.data
 
 
@@ -518,6 +572,40 @@ def test_web_app_requires_auth_and_filters(tmp_path):
     assert response.get_json() == []
 
 
+def test_web_app_filters_by_gmail_id_and_clears_search(tmp_path):
+    (tmp_path / "matching.txt").write_text(
+        "Voicemail date: December 11, 2026\n"
+        "Gmail message ID: ABCDEF123456\n\nTranscript:\nMatching message.",
+        encoding="utf-8",
+    )
+    (tmp_path / "other.txt").write_text(
+        "Voicemail date: December 11, 2026\n"
+        "Gmail message ID: 987654FEDCBA\n\nTranscript:\n"
+        "Other message. Reference ABCDEF12 appears in this transcript.",
+        encoding="utf-8",
+    )
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+
+    response = client.get(
+        "/?date=2026-12-11&month=2026-12&gmail_id=abcdef12"
+    )
+    assert response.status_code == 200
+    assert b"Matching message." in response.data
+    assert b"Other message." not in response.data
+    assert b'name="gmail_id" value="abcdef12"' in response.data
+    assert b"2026-12-11, 1 transcripts" in response.data
+    assert (
+        b'href="/?date=2026-12-11&amp;month=2026-12&amp;sort=newest"'
+        in response.data
+    )
+
+    api_response = client.get("/api/transcripts?gmail_id=abcdef12")
+    assert api_response.status_code == 200
+    assert [record["gmail_message_id"] for record in api_response.get_json()] == [
+        "ABCDEF123456"
+    ]
+
+
 def test_web_app_detail_page(tmp_path):
     transcript_path = tmp_path / "voicemail.txt"
     transcript_path.write_text(
@@ -558,7 +646,7 @@ def test_web_pages_hide_extracted_date_and_time(tmp_path):
         assert b"January 21st" not in response.data
         assert b"7:42 p.m." not in response.data
         assert b"416-555-0123" in response.data
-        assert b"2026-12-11" in response.data
+        assert b"2026-12-11 10:30:00-05:00" not in response.data
 
     data = client.get("/api/transcripts").get_json()
     assert data[0]["extracted_date"] == "January 21st"
@@ -711,8 +799,23 @@ def test_calendar_defaults_to_today_and_groups_selected_day(tmp_path):
     assert response.status_code == 200
     assert today.isoformat().encode() in response.data
     assert b'<main class="workspace">' in response.data
+    assert b'<html lang="en" data-theme="dark">' in response.data
+    assert b'>Settings</a>' in response.data
+    assert b"buzz-web-theme" in response.data
+    assert b'"calendar messages"\n        "search messages"\n        "reprocess messages"' in response.data
+    assert b"gap: .55rem 1.35rem;" in response.data
+    assert b"overflow-y: auto;" in response.data
     assert b'aria-label="Transcript calendar"' in response.data
     assert b'aria-label="Messages"' in response.data
+    assert b'aria-label="Optometry eye logo"' in response.data
+    assert b'aria-label="Eyeglasses illustration"' in response.data
+    assert b'aria-label="Eye chart illustration"' in response.data
+    assert b'<form class="search-panel panel"' in response.data
+    assert b'<details class="reprocess-panel">' in response.data
+    assert b'data-record-id="' in response.data
+    assert b'id="new-message-notice"' in response.data
+    assert b'window.setInterval(checkForNewMessages, 30000)' in response.data
+    assert b"if (!playing)" not in response.data
     assert b">Search</button>" in response.data
     assert b"Search selected day" not in response.data
     assert b"First today" in response.data
@@ -724,6 +827,29 @@ def test_calendar_defaults_to_today_and_groups_selected_day(tmp_path):
     assert b"Yesterday only" in response.data
     assert b"First today" not in response.data
     assert b"Second today" not in response.data
+
+
+def test_settings_page_is_protected_and_preserves_calendar_context(tmp_path):
+    app = create_app(str(tmp_path), "admin", "secret")
+    client = app.test_client()
+    response = client.get("/settings")
+    assert response.status_code == 302
+    assert response.headers["Location"].endswith("/login")
+
+    client = _logged_in(app)
+    response = client.get(
+        "/settings?date=2026-02-13&month=2026-02&q=eye&phone=555&sort=oldest"
+    )
+    assert response.status_code == 200
+    assert b'<title>Settings - Buzz transcripts</title>' in response.data
+    assert (
+        b'href="/?date=2026-02-13&amp;month=2026-02&amp;q=eye&amp;phone=555&amp;sort=oldest"'
+        in response.data
+    )
+    assert b'name="theme" value="dark"' in response.data
+    assert b'name="theme" value="light"' in response.data
+    assert b">Save appearance</button>" in response.data
+    assert b"buzz-web-theme" in response.data
 
 
 def test_calendar_navigation_search_date_priority_and_undated(tmp_path):

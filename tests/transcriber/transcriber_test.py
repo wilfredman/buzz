@@ -68,6 +68,7 @@ def test_write_output_with_txt_details(tmp_path: pathlib.Path):
     output_file_path = tmp_path / "details.txt"
     source_file = tmp_path / "source.mp3"
     source_file.write_bytes(b"audio")
+    before_write = datetime.datetime.now().astimezone()
     segments = [
         Segment(
             0,
@@ -86,6 +87,14 @@ def test_write_output_with_txt_details(tmp_path: pathlib.Path):
     )
 
     output = output_file_path.read_text(encoding="utf-8")
+    transcribed_date = next(
+        line.removeprefix("Transcribed date: ")
+        for line in output.splitlines()
+        if line.startswith("Transcribed date: ")
+    )
+    transcribed_datetime = datetime.datetime.fromisoformat(transcribed_date)
+    assert transcribed_datetime.tzinfo is not None
+    assert abs((transcribed_datetime - before_write).total_seconds()) < 2
     assert "Source file:" in output
     assert "Source created:" in output
     assert "Source modified:" in output

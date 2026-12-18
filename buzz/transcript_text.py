@@ -11,6 +11,35 @@ METADATA_TABLE_HEADERS = (
     "Received date",
     "Gmail message ID",
 )
+_NAME_TOKEN = re.compile(r"[^\W\d_][\w'’-]*", re.UNICODE)
+_NAME_STOP_WORDS = {
+    "a", "about", "am", "an", "and", "at", "because", "but", "call", "calling",
+    "can", "doctor", "dr", "for", "from", "has", "have", "he", "here", "i", "is",
+    "mr", "mrs", "ms", "my", "needs", "or", "our", "please", "regarding", "she",
+    "speaking", "that", "the", "they", "this", "to", "was", "we", "which", "who",
+    "with", "would",
+}
+_CALLER_NAME_PATTERNS = (
+    re.compile(
+        r"\b(?:my\s+name\s+is|caller(?:'s)?\s+name\s*(?:is|:)|caller\s*:)"
+        r"\s*([^,.;!?\n]+)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:this\s+is|i\s+am|i['’]m|it['’]s)\s*([^,.;!?\n]+)",
+        re.IGNORECASE,
+    ),
+)
+_PATIENT_NAME_PATTERNS = (
+    re.compile(
+        r"\bpatient(?:'s)?\s+name\s*(?:is|:)\s*([^,.;!?\n]+)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\bpatient\s+(?:is|:)\s*([^,.;!?\n]+)",
+        re.IGNORECASE,
+    ),
+)
 
 
 def transcript_paths(root: Path) -> Iterator[Path]:
@@ -50,6 +79,32 @@ def parse_transcript_text(content: str) -> tuple[dict[str, str], str]:
             if separator:
                 metadata[key.strip()] = value.strip()
     return metadata, transcript
+
+
+def extract_voicemail_names(transcript: str) -> tuple[str, str]:
+    def extract(patterns: tuple[re.Pattern[str], ...], check_capitalization: bool = False) -> str:
+        for pattern in patterns:
+            for match in pattern.finditer(transcript):
+                names = []
+                for token in _NAME_TOKEN.findall(match.group(1)):
+                    if token.casefold() in _NAME_STOP_WORDS:
+                        break
+                    names.append(token)
+                    if len(names) == 3:
+                        break
+                if names and (
+                    not check_capitalization or names[0][0].isupper()
+                ):
+                    return " ".join(names)
+        return ""
+
+    caller_name = extract(_CALLER_NAME_PATTERNS[:1]) or extract(
+        _CALLER_NAME_PATTERNS[1:], check_capitalization=True
+    )
+    patient_name = extract(_PATIENT_NAME_PATTERNS[:1]) or extract(
+        _PATIENT_NAME_PATTERNS[1:], check_capitalization=True
+    )
+    return caller_name, patient_name
 
 
 def _markdown_table_cells(line: str) -> list[str]:

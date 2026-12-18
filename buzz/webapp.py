@@ -31,7 +31,9 @@ from waitress import serve
 from buzz.gmail import GmailError, create_gmail_service, get_message_attachment
 from buzz.headless import current_memory_usage
 from buzz.store.keyring_store import get_secret
-from buzz.transcript_text import parse_transcript_text, transcript_paths
+from buzz.transcript_text import (
+    extract_voicemail_names, parse_transcript_text, transcript_paths,
+)
 from buzz.transcriber.transcriber import SUPPORTED_EXTENSIONS
 
 
@@ -54,8 +56,11 @@ class TranscriptRecord:
     extracted_phone: str
     transcript: str
     received_date: str = ""
+    transcribed_date: str = ""
     voicemail_date: str = ""
     voicemail_time: str = ""
+    caller_name: str = ""
+    patient_name: str = ""
 
     @property
     def gmail_attachment_filename(self) -> str | None:
@@ -109,6 +114,7 @@ def load_transcripts(directory: str) -> list[TranscriptRecord]:
 def parse_transcript(path: Path) -> TranscriptRecord:
     content = path.read_text(encoding="utf-8")
     metadata, transcript = parse_transcript_text(content)
+    caller_name, patient_name = extract_voicemail_names(transcript)
 
     record_id = hashlib.sha256(str(path.resolve()).encode("utf-8")).hexdigest()[:16]
     return TranscriptRecord(
@@ -120,6 +126,12 @@ def parse_transcript(path: Path) -> TranscriptRecord:
         source_modified=metadata.get("Source modified", ""),
         email_date=metadata.get("Email date", ""),
         received_date=metadata.get("Received date", ""),
+        transcribed_date=(
+            metadata.get("Transcribed date")
+            or datetime.datetime.fromtimestamp(path.stat().st_mtime)
+            .astimezone()
+            .isoformat(" ", timespec="seconds")
+        ),
         voicemail_date=metadata.get("Voicemail date", ""),
         voicemail_time=metadata.get("Voicemail time", ""),
         gmail_message_id=metadata.get("Gmail message ID", ""),
@@ -127,6 +139,8 @@ def parse_transcript(path: Path) -> TranscriptRecord:
         extracted_time=metadata.get("Extracted time", ""),
         extracted_phone=metadata.get("Extracted phone", ""),
         transcript=transcript.strip(),
+        caller_name=caller_name,
+        patient_name=patient_name,
     )
 
 
@@ -248,7 +262,9 @@ class TranscriptIndex:
         )
 
     @staticmethod
-    def _filters(query: str, date: str, phone: str) -> tuple[str, list[str]]:
+    def _filters(
+        query: str, date: str, phone: str, gmail_id: str = ""
+    ) -> tuple[str, list[str]]:
         clauses = []
         parameters = []
         if query:
@@ -269,6 +285,11 @@ class TranscriptIndex:
                     "OR instr(extracted_phone, ?) > 0 OR instr(transcript_phone, ?) > 0)"
                 )
                 parameters.extend((normalized,) * 4)
+        if gmail_id:
+            clauses.append(
+                "instr(lower(json_extract(data, '$.gmail_message_id')), ?) = 1"
+            )
+            parameters.append(gmail_id)
         return " AND ".join(clauses) if clauses else "1", parameters
 
     @staticmethod
@@ -282,9 +303,10 @@ class TranscriptIndex:
         return [TranscriptRecord(**json.loads(row[1])) for row in rows]
 
     def calendar(
-        self, query: str, phone: str, selected_date: datetime.date | None
+        self, query: str, phone: str, selected_date: datetime.date | None,
+        gmail_id: str = "",
     ) -> tuple[list[TranscriptRecord], dict[datetime.date | None, int], int]:
-        where, parameters = self._filters(query, "", phone)
+        where, parameters = self._filters(query, "", phone, gmail_id)
         with self._snapshot() as db:
             total = db.execute("SELECT COUNT(*) FROM transcripts").fetchone()[0]
             counts = {
@@ -300,8 +322,10 @@ class TranscriptIndex:
             )
             return records, counts, total
 
-    def search(self, query: str, date: str, phone: str) -> list[TranscriptRecord]:
-        where, parameters = self._filters(query, date, phone)
+    def search(
+        self, query: str, date: str, phone: str, gmail_id: str = ""
+    ) -> list[TranscriptRecord]:
+        where, parameters = self._filters(query, date, phone, gmail_id)
         with self._snapshot() as db:
             return self._records(db, where, parameters)
 
@@ -444,11 +468,20 @@ def create_app(
         session.clear()
         return redirect(url_for("login"))
 
+    @app.get("/settings")
+    def settings():
+        return render_template(
+            "settings.html",
+            title=main_title,
+            back_url=url_for("index", **_calendar_query_args()),
+        )
+
     @app.get("/")
     def index():
         query = request.args.get("q", "").strip().lower()
         date = request.args.get("date", "").strip() or datetime.date.today().isoformat()
         phone = request.args.get("phone", "").strip()
+        gmail_id = request.args.get("gmail_id", "").strip().lower()
         sort_order = request.args.get("sort", "newest").strip().lower()
         try:
             selected_date = None if date == "undated" else _parse_calendar_date(date)
@@ -463,7 +496,9 @@ def create_app(
         except ValueError as exc:
             return Response(str(exc), status=400)
 
-        records, date_counts, total = transcript_index.calendar(query, phone, selected_date)
+        records, date_counts, total = transcript_index.calendar(
+            query, phone, selected_date, gmail_id
+        )
         filtered = _sort_records(records, sort_order)
         weeks = [
             [
@@ -484,6 +519,7 @@ def create_app(
             month_date=month_date,
             weeks=weeks,
             date_counts=date_counts,
+            gmail_id=gmail_id,
             previous_month=_adjacent_month(month_date, -1),
             next_month=_adjacent_month(month_date, 1),
             phone=phone,
@@ -624,8 +660,9 @@ def create_app(
         query = request.args.get("q", "").strip().lower()
         date = request.args.get("date", "").strip()
         phone = request.args.get("phone", "").strip()
+        gmail_id = request.args.get("gmail_id", "").strip().lower()
         sort_order = request.args.get("sort", "newest").strip().lower()
-        filtered = transcript_index.search(query, date, phone)
+        filtered = transcript_index.search(query, date, phone, gmail_id)
         filtered = _sort_records(filtered, sort_order)
         return jsonify([_record_to_dict(record) for record in filtered])
 
@@ -647,7 +684,7 @@ def create_app(
 def _calendar_query_args() -> dict[str, str]:
     return {
         key: request.args[key]
-        for key in ("date", "month", "q", "phone", "sort")
+        for key in ("date", "month", "q", "phone", "gmail_id", "sort")
         if key in request.args
     }
 
