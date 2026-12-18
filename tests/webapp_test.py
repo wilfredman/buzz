@@ -312,9 +312,10 @@ def test_voicemail_name_extraction_ignores_unlabeled_people(tmp_path):
     [
         ("The message is from Sherry Hubert, calling.", "Sherry Hubert"),
         ("Oh hi, Wayne Randall calling.", "Wayne Randall"),
+        ("Sherry Hebert, 416-575-7573.", "Sherry Hebert"),
     ],
 )
-def test_voicemail_caller_name_extraction_supports_greeting_phrases(
+def test_voicemail_caller_name_extraction_supports_introduction_phrases(
     text, expected_name
 ):
     assert extract_voicemail_names(text) == (expected_name, "")
@@ -818,6 +819,8 @@ def test_calendar_defaults_to_today_and_groups_selected_day(tmp_path):
     assert b'"calendar messages"\n        "search messages"\n        "reprocess messages"' in response.data
     assert b"gap: .55rem 1.35rem;" in response.data
     assert b"overflow-y: auto;" in response.data
+    assert b".transcript:nth-child(even) { background: #f4f8f8; }" in response.data
+    assert b'html[data-theme="dark"] .transcript:nth-child(even)' in response.data
     assert b'aria-label="Transcript calendar"' in response.data
     assert b'aria-label="Messages"' in response.data
     assert b'aria-label="Optometry eye logo"' in response.data
