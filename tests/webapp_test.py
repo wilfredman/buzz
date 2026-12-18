@@ -710,6 +710,11 @@ def test_calendar_defaults_to_today_and_groups_selected_day(tmp_path):
     response = client.get("/")
     assert response.status_code == 200
     assert today.isoformat().encode() in response.data
+    assert b'<main class="workspace">' in response.data
+    assert b'aria-label="Transcript calendar"' in response.data
+    assert b'aria-label="Messages"' in response.data
+    assert b">Search</button>" in response.data
+    assert b"Search selected day" not in response.data
     assert b"First today" in response.data
     assert b"Second today" in response.data
     assert b"Yesterday only" not in response.data

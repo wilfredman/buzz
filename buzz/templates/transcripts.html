@@ -5,102 +5,333 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{ title }}</title>
   <style>
-    body { font-family: system-ui, sans-serif; margin: 2rem auto; max-width: 1100px; padding: 0 1rem; color: #222; }
-    form { display: flex; gap: .75rem; flex-wrap: wrap; margin-bottom: 1.5rem; }
-    input, button { font: inherit; padding: .55rem .7rem; }
-    .calendar { max-width: 32rem; margin: 1rem 0; }
+    :root {
+      color-scheme: light;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      color: #203348;
+      background: #f1f7f8;
+      font-synthesis: none;
+    }
+    * { box-sizing: border-box; }
+    body {
+      min-height: 100vh;
+      margin: 0;
+      padding: clamp(1.25rem, 3vw, 2.75rem);
+      background:
+        radial-gradient(ellipse at 2% 0%, #d7eff0 0, transparent 34rem),
+        #f1f7f8;
+    }
+    .page-shell { width: min(100%, 1440px); margin: 0 auto; }
+    .app-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1.5rem;
+      margin-bottom: 1.75rem;
+    }
+    .brand { display: flex; align-items: center; gap: .9rem; min-width: 0; }
+    .brand-mark {
+      display: grid;
+      width: 3.25rem;
+      height: 3.25rem;
+      flex: 0 0 auto;
+      place-items: center;
+      border-radius: 1rem;
+      color: #fff;
+      background: linear-gradient(145deg, #24a9a0, #167d85);
+      box-shadow: 0 .45rem 1rem #167d8526;
+    }
+    .brand-mark svg { width: 1.65rem; height: 1.65rem; }
+    .eyebrow {
+      margin: 0 0 .2rem;
+      color: #287c7e;
+      font-size: .72rem;
+      font-weight: 750;
+      letter-spacing: .12em;
+      text-transform: uppercase;
+    }
+    h1 { margin: 0; color: #1d3448; font-size: clamp(1.4rem, 3vw, 2rem); letter-spacing: -.035em; }
+    .logout-form { margin: 0; }
+    button, input, select { font: inherit; }
+    button {
+      min-height: 2.75rem;
+      padding: .65rem 1rem;
+      border: 0;
+      border-radius: .65rem;
+      color: #fff;
+      background: #167f83;
+      font-weight: 700;
+      cursor: pointer;
+      transition: background .15s ease, transform .15s ease;
+    }
+    button:hover { background: #11696e; transform: translateY(-1px); }
+    .logout-form button {
+      border: 1px solid #d5e2e5;
+      color: #385467;
+      background: #fff;
+      box-shadow: 0 .25rem .75rem #234b5510;
+    }
+    .logout-form button:hover { background: #f8fbfb; }
+    button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible, summary:focus-visible {
+      outline: 3px solid #69c5c0;
+      outline-offset: 3px;
+    }
+    .workspace {
+      display: grid;
+      grid-template-columns: minmax(17rem, .78fr) minmax(0, 1.75fr);
+      align-items: start;
+      gap: 1.35rem;
+    }
+    .panel, article {
+      border: 1px solid #dce8e9;
+      border-radius: 1rem;
+      background: #fff;
+      box-shadow: 0 .6rem 1.8rem #244d5b0d;
+    }
+    .calendar-panel { padding: clamp(1rem, 2vw, 1.5rem); }
     .calendar nav { display: flex; justify-content: space-between; align-items: center; gap: .75rem; }
-    .calendar table { width: 100%; border-collapse: collapse; text-align: center; }
-    .calendar th, .calendar td { padding: .3rem; }
-    .calendar td a { display: block; padding: .4rem; border-radius: .35rem; }
-    .calendar a[aria-current="date"] { background: #e2edff; font-weight: bold; }
-    .calendar .count { display: block; font-size: .75rem; }
-    article { border: 1px solid #ddd; border-radius: .5rem; padding: 1rem; margin: .75rem 0; }
-    .transcript + .transcript { border-top: 1px solid #ddd; margin-top: 1.5rem; }
-    .transcript p { white-space: pre-wrap; }
+    .calendar nav h2 { margin: 0; color: #203b4e; font-size: 1.12rem; }
+    .calendar nav a, .undated-link, .transcript h3 a {
+      color: #167b7e;
+      font-weight: 650;
+      text-decoration: none;
+    }
+    .calendar nav a { font-size: .85rem; }
+    .calendar nav a:hover, .undated-link:hover, .transcript h3 a:hover { text-decoration: underline; }
+    .calendar-note { margin: .7rem 0 1rem; color: #72858f; font-size: .83rem; }
+    .calendar table { width: 100%; border-collapse: separate; border-spacing: .2rem; text-align: center; }
+    .calendar th { padding: .35rem 0; color: #748791; font-size: .72rem; font-weight: 700; }
+    .calendar td { height: 3.6rem; padding: 0; }
+    .calendar td a {
+      display: flex;
+      min-height: 3.25rem;
+      height: 100%;
+      flex-direction: column;
+      justify-content: center;
+      gap: .05rem;
+      border-radius: .7rem;
+      color: #375366;
+      font-size: .9rem;
+      text-decoration: none;
+      transition: background .15s ease, color .15s ease;
+    }
+    .calendar td a:hover { color: #126d70; background: #eaf6f5; }
+    .calendar a[aria-current="date"] { color: #fff; background: #16878a; font-weight: 750; }
+    .calendar a[aria-current="date"]:hover { color: #fff; background: #116f73; }
+    .calendar .count { color: #65828a; font-size: .68rem; line-height: 1; }
+    .calendar a[aria-current="date"] .count { color: #d7f3f0; }
+    .undated-link { display: inline-block; margin-top: .8rem; font-size: .84rem; }
+    .messages-column { min-width: 0; }
+    .search-panel { margin-bottom: 1rem; padding: 1rem; }
+    .search-panel label {
+      display: block;
+      margin: 0 0 .6rem;
+      color: #385467;
+      font-size: .82rem;
+      font-weight: 700;
+    }
+    .search-controls {
+      display: grid;
+      grid-template-columns: minmax(9rem, 1.5fr) minmax(8rem, 1fr) minmax(8rem, .85fr) auto;
+      align-items: end;
+      gap: .65rem;
+    }
+    .search-controls input, .search-controls select {
+      width: 100%;
+      min-width: 0;
+      min-height: 2.75rem;
+      padding: .65rem .75rem;
+      border: 1px solid #cbdadd;
+      border-radius: .65rem;
+      color: #203348;
+      background: #fff;
+    }
+    .search-controls input::placeholder { color: #8a9ba2; }
+    .search-controls button { white-space: nowrap; }
+    article { overflow: hidden; }
+    .messages-heading {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+      padding: 1.25rem 1.4rem;
+      border-bottom: 1px solid #e6eeee;
+      background: linear-gradient(110deg, #fbfefe, #f3fafa);
+    }
+    .messages-heading h2 { margin: 0; color: #203b4e; font-size: 1.1rem; }
+    .result-count { margin: .25rem 0 0; color: #788b93; font-size: .82rem; }
+    .date-label {
+      flex: 0 0 auto;
+      padding: .38rem .65rem;
+      border: 1px solid #d9eae8;
+      border-radius: 99px;
+      color: #267c7c;
+      background: #eff9f7;
+      font-size: .77rem;
+      font-weight: 700;
+    }
+    .message-list { padding: .3rem 1.4rem 1rem; }
+    .transcript { padding: 1rem 0; }
+    .transcript + .transcript { border-top: 1px solid #e7eeee; }
+    .transcript h3 { margin: 0 0 .65rem; font-size: 1rem; }
+    .transcript p { margin: .75rem 0 0; color: #40586a; line-height: 1.6; white-space: pre-wrap; }
+    .empty-state { padding: 1.7rem 0; color: #71858e; }
     .metadata-table { overflow-x: auto; margin: .75rem 0; }
     .metadata-table table { width: 100%; min-width: 700px; table-layout: fixed; border-collapse: collapse; }
-    .metadata-table td { width: 20%; border: 1px solid #ddd; padding: .55rem; vertical-align: top; overflow-wrap: anywhere; color: #555; font-size: .9rem; }
+    .metadata-table td {
+      width: 20%;
+      border: 1px solid #e2e9ea;
+      padding: .55rem;
+      vertical-align: top;
+      overflow-wrap: anywhere;
+      color: #536873;
+      font-size: .9rem;
+    }
+    details { margin-top: 1rem; padding: .9rem 1rem; border: 1px solid #dce8e9; border-radius: .8rem; background: #fff; }
+    summary { color: #496574; font-size: .88rem; font-weight: 650; cursor: pointer; }
+    details form { display: flex; gap: .65rem; margin-top: .8rem; }
+    details input {
+      width: 100%;
+      min-width: 0;
+      padding: .65rem .75rem;
+      border: 1px solid #cbdadd;
+      border-radius: .65rem;
+    }
+    @media (max-width: 850px) {
+      .workspace { grid-template-columns: minmax(15rem, .9fr) minmax(0, 1.4fr); gap: 1rem; }
+      .search-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .search-controls button { width: 100%; }
+    }
+    @media (max-width: 640px) {
+      body { padding: 1rem; }
+      .app-header { margin-bottom: 1rem; }
+      .brand-mark { width: 2.8rem; height: 2.8rem; border-radius: .85rem; }
+      .workspace { grid-template-columns: minmax(0, 1fr); }
+      .calendar-panel { order: 0; }
+      .messages-column { order: 1; }
+      .calendar table { border-spacing: .12rem; }
+      .messages-heading { padding: 1rem; }
+      .message-list { padding: .2rem 1rem .75rem; }
+      .search-controls { grid-template-columns: minmax(0, 1fr); }
+      details form { flex-direction: column; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; }
+    }
   </style>
 </head>
 <body>
-  <h1>{{ title }}</h1>
-  <form method="post" action="{{ url_for('logout') }}">
-    <input type="hidden" name="csrf_token" value="{{ logout_token }}">
-    <button type="submit">Sign out</button>
-  </form>
-  <p>{{ records|length }} of {{ total }} transcripts shown</p>
-  <form method="get">
-    <input type="hidden" name="date" value="{{ date }}">
-    <input type="hidden" name="month" value="{{ month }}">
-    <input name="q" value="{{ query }}" placeholder="Search transcript text">
-    <input name="phone" value="{{ phone }}" placeholder="Phone number">
-    <select name="sort" aria-label="Sort transcripts by date">
-      <option value="newest" {% if sort_order == 'newest' %}selected{% endif %}>Newest first</option>
-      <option value="oldest" {% if sort_order == 'oldest' %}selected{% endif %}>Oldest first</option>
-    </select>
-    <button type="submit">Search selected day</button>
-  </form>
-  <section class="calendar" aria-label="Transcript calendar">
-    <nav aria-label="Choose month">
-      {% if previous_month %}
-      <a href="{{ url_for('index', date=date, month=previous_month, q=query, phone=phone, sort=sort_order) }}">Previous month</a>
-      {% else %}<span></span>{% endif %}
-      <h2>{{ month_date.strftime('%B %Y') }}</h2>
-      {% if next_month %}
-      <a href="{{ url_for('index', date=date, month=next_month, q=query, phone=phone, sort=sort_order) }}">Next month</a>
-      {% else %}<span></span>{% endif %}
-    </nav>
-    <p>Numbers show matching transcripts on each day.</p>
-    <table>
-      <thead><tr><th scope="col">Sun</th><th scope="col">Mon</th><th scope="col">Tue</th><th scope="col">Wed</th><th scope="col">Thu</th><th scope="col">Fri</th><th scope="col">Sat</th></tr></thead>
-      <tbody>
-      {% for week in weeks %}
-      <tr>
-        {% for day in week %}
-        <td>
-          {% if day %}
-          <a href="{{ url_for('index', date=day.isoformat(), month=month, q=query, phone=phone, sort=sort_order) }}"
-             aria-label="{{ day.isoformat() }}, {{ date_counts.get(day, 0) }} transcripts"
-             {% if day.isoformat() == date %}aria-current="date"{% endif %}>
-            {{ day.day }}{% if date_counts.get(day) %}<span class="count">{{ date_counts[day] }}</span>{% endif %}
-          </a>
+  <div class="page-shell">
+    <header class="app-header">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <path d="M9 3.75h6v5.1h5.25v6H15v5.4H9v-5.4H3.75v-6H9v-5.1Z" fill="currentColor"/>
+          </svg>
+        </div>
+        <div>
+          <p class="eyebrow">Care team workspace</p>
+          <h1>{{ title }}</h1>
+        </div>
+      </div>
+      <form class="logout-form" method="post" action="{{ url_for('logout') }}">
+        <input type="hidden" name="csrf_token" value="{{ logout_token }}">
+        <button type="submit">Sign out</button>
+      </form>
+    </header>
+
+    <main class="workspace">
+      <section class="calendar-panel panel" aria-label="Transcript calendar">
+        <div class="calendar">
+          <nav aria-label="Choose month">
+            {% if previous_month %}
+            <a href="{{ url_for('index', date=date, month=previous_month, q=query, phone=phone, sort=sort_order) }}">Previous</a>
+            {% else %}<span></span>{% endif %}
+            <h2>{{ month_date.strftime('%B %Y') }}</h2>
+            {% if next_month %}
+            <a href="{{ url_for('index', date=date, month=next_month, q=query, phone=phone, sort=sort_order) }}">Next</a>
+            {% else %}<span></span>{% endif %}
+          </nav>
+          <p class="calendar-note">Select a day to view its messages.</p>
+          <table>
+            <thead><tr><th scope="col">Sun</th><th scope="col">Mon</th><th scope="col">Tue</th><th scope="col">Wed</th><th scope="col">Thu</th><th scope="col">Fri</th><th scope="col">Sat</th></tr></thead>
+            <tbody>
+            {% for week in weeks %}
+            <tr>
+              {% for day in week %}
+              <td>
+                {% if day %}
+                <a href="{{ url_for('index', date=day.isoformat(), month=month, q=query, phone=phone, sort=sort_order) }}"
+                   aria-label="{{ day.isoformat() }}, {{ date_counts.get(day, 0) }} transcripts"
+                   {% if day.isoformat() == date %}aria-current="date"{% endif %}>
+                  {{ day.day }}{% if date_counts.get(day) %}<span class="count">{{ date_counts[day] }}</span>{% endif %}
+                </a>
+                {% endif %}
+              </td>
+              {% endfor %}
+            </tr>
+            {% endfor %}
+            </tbody>
+          </table>
+          {% if date_counts.get(none) %}
+          <a class="undated-link" href="{{ url_for('index', date='undated', month=month, q=query, phone=phone, sort=sort_order) }}">Undated messages ({{ date_counts[none] }})</a>
           {% endif %}
-        </td>
-        {% endfor %}
-      </tr>
-      {% endfor %}
-      </tbody>
-    </table>
-    {% if date_counts.get(none) %}
-    <p><a href="{{ url_for('index', date='undated', month=month, q=query, phone=phone, sort=sort_order) }}">Undated transcripts ({{ date_counts[none] }})</a></p>
-    {% endif %}
-  </section>
-  <details>
-    <summary>Reprocess a Gmail message</summary>
-    <form method="post" action="{{ url_for('reprocess_gmail_message', date=date, month=month, q=query, phone=phone, sort=sort_order) }}"
-          onsubmit="return confirm('Reprocess this Gmail message?');">
-      <input name="message_id" required placeholder="Gmail message ID">
-      <input type="hidden" name="reprocess_token" value="{{ reprocess_token }}">
-      <input type="hidden" name="confirm" value="REPROCESS">
-      <button type="submit">Reprocess message</button>
-    </form>
-  </details>
-  <article>
-    <h2>{% if date == 'undated' %}Undated transcripts{% else %}{{ date }}{% endif %}</h2>
-    {% for record in records %}
-    <section class="transcript">
-    <h3><a href="{{ url_for('transcript_detail', record_id=record.record_id, date=date, month=month, q=query, phone=phone, sort=sort_order) }}">{{ record.filename }}</a></h3>
-    {% include "_voicemail_metadata.html" %}
-    {% if record.gmail_attachment_filename %}
-    {% include "_attachment_player.html" %}
-    {% endif %}
-    <p>{{ record.transcript[:500] }}{% if record.transcript|length > 500 %}...{% endif %}</p>
-    </section>
-    {% else %}
-    <p>No transcripts match this day and these filters.</p>
-    {% endfor %}
-  </article>
+        </div>
+      </section>
+
+      <section class="messages-column" aria-label="Messages">
+        <form class="search-panel panel" method="get">
+          <input type="hidden" name="date" value="{{ date }}">
+          <input type="hidden" name="month" value="{{ month }}">
+          <label for="message-search">Find a message</label>
+          <div class="search-controls">
+            <input id="message-search" name="q" value="{{ query }}" placeholder="Search transcript text">
+            <input name="phone" value="{{ phone }}" placeholder="Phone number" aria-label="Phone number">
+            <select name="sort" aria-label="Sort messages by date">
+              <option value="newest" {% if sort_order == 'newest' %}selected{% endif %}>Newest first</option>
+              <option value="oldest" {% if sort_order == 'oldest' %}selected{% endif %}>Oldest first</option>
+            </select>
+            <button type="submit">Search</button>
+          </div>
+        </form>
+
+        <article>
+          <header class="messages-heading">
+            <div>
+              <h2>{% if date == 'undated' %}Undated messages{% else %}Messages for {{ date }}{% endif %}</h2>
+              <p class="result-count">{{ records|length }} of {{ total }} messages shown</p>
+            </div>
+            <span class="date-label">{% if date == 'undated' %}No date{% else %}{{ month_date.strftime('%b %Y') }}{% endif %}</span>
+          </header>
+          <div class="message-list">
+            {% for record in records %}
+            <section class="transcript">
+              <h3><a href="{{ url_for('transcript_detail', record_id=record.record_id, date=date, month=month, q=query, phone=phone, sort=sort_order) }}">{{ record.filename }}</a></h3>
+              {% include "_voicemail_metadata.html" %}
+              {% if record.gmail_attachment_filename %}
+              {% include "_attachment_player.html" %}
+              {% endif %}
+              <p>{{ record.transcript[:500] }}{% if record.transcript|length > 500 %}...{% endif %}</p>
+            </section>
+            {% else %}
+            <p class="empty-state">No transcripts match this day and these filters.</p>
+            {% endfor %}
+          </div>
+        </article>
+
+        <details>
+          <summary>Reprocess a Gmail message</summary>
+          <form method="post" action="{{ url_for('reprocess_gmail_message', date=date, month=month, q=query, phone=phone, sort=sort_order) }}"
+                onsubmit="return confirm('Reprocess this Gmail message?');">
+            <input name="message_id" required placeholder="Gmail message ID" aria-label="Gmail message ID">
+            <input type="hidden" name="reprocess_token" value="{{ reprocess_token }}">
+            <input type="hidden" name="confirm" value="REPROCESS">
+            <button type="submit">Reprocess message</button>
+          </form>
+        </details>
+      </section>
+    </main>
+  </div>
   <script>
     setInterval(() => {
       const playing = Array.from(document.querySelectorAll("audio")).some(
