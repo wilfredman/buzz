@@ -501,6 +501,19 @@ def create_app(
         records, date_counts, total = transcript_index.calendar(
             query, phone, selected_date, gmail_id
         )
+        if request.args.get("find_latest") == "1":
+            if query or phone or gmail_id:
+                matching_dates = [day for day in date_counts if day is not None]
+                if matching_dates:
+                    latest = max(matching_dates)
+                    date = latest.isoformat()
+                    month = date[:7]
+                elif date_counts.get(None):
+                    date = "undated"
+            return redirect(url_for(
+                "index", date=date, month=month, q=query, phone=phone,
+                gmail_id=gmail_id, sort=sort_order,
+            ))
         filtered = _sort_records(records, sort_order)
         weeks = [
             [

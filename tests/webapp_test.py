@@ -959,6 +959,65 @@ def test_calendar_navigation_search_date_priority_and_undated(tmp_path):
 
 
 @pytest.mark.parametrize(
+    "search", ["q=unique", "phone=4165551234", "gmail_id=abcdef"]
+)
+def test_search_selects_latest_matching_day_and_preserves_navigation(tmp_path, search):
+    for filename, day, text in (
+        ("old.txt", "November 30, 2026", "Older unique message."),
+        ("new.txt", "January 12, 2027", "Latest unique message."),
+    ):
+        (tmp_path / filename).write_text(
+            f"Voicemail date: {day}\n"
+            "Extracted phone: 416-555-1234\n"
+            f"Gmail message ID: ABCDEF{filename}\n\nTranscript:\n{text}",
+            encoding="utf-8",
+        )
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+    response = client.get(
+        f"/?date=2026-12-01&month=2026-12&find_latest=1&{search}",
+        follow_redirects=True,
+    )
+    assert response.status_code == 200
+    assert b"January 2027" in response.data
+    assert b"Messages for 2027-01-12" in response.data
+    assert b"Latest unique message." in response.data
+    assert b"Older unique message." not in response.data
+    assert b'name="find_latest" value="1"' in response.data
+
+    response = client.get(f"/?date=2026-11-30&month=2026-11&{search}")
+    assert b"Messages for 2026-11-30" in response.data
+    assert b"Older unique message." in response.data
+    assert b"Latest unique message." not in response.data
+
+
+def test_search_without_dated_matches_preserves_or_shows_undated(tmp_path):
+    (tmp_path / "undated.txt").write_text(
+        "Transcript without date.", encoding="utf-8"
+    )
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+
+    response = client.get(
+        "/?date=2026-12-01&month=2026-12&find_latest=1&q=missing",
+        follow_redirects=True,
+    )
+    assert b"Messages for 2026-12-01" in response.data
+    assert b"No transcripts match this day and these filters." in response.data
+
+    response = client.get(
+        "/?date=2026-12-01&month=2026-12&find_latest=1&q=without",
+        follow_redirects=True,
+    )
+    assert b"Undated messages" in response.data
+    assert b"Transcript without date." in response.data
+
+    response = client.get(
+        "/?date=2026-12-01&month=2026-12&find_latest=1",
+        follow_redirects=True,
+    )
+    assert b"Messages for 2026-12-01" in response.data
+
+
+@pytest.mark.parametrize(
     "query", ["date=2028-02-30", "date=20280229", "month=2028-13", "month=2028-2"]
 )
 def test_calendar_rejects_invalid_date_or_month(tmp_path, query):
