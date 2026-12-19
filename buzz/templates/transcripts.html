@@ -139,13 +139,13 @@
     .calendar-panel { grid-area: calendar; padding: clamp(1rem, 2vw, 1.5rem); }
     .calendar nav { display: flex; justify-content: space-between; align-items: center; gap: .75rem; }
     .calendar nav h2 { margin: 0; color: #203b4e; font-size: 1.12rem; }
-    .calendar nav a, .undated-link, .transcript h3 a {
+    .calendar nav a, .undated-link, .metadata-table a {
       color: #167b7e;
       font-weight: 650;
       text-decoration: none;
     }
     .calendar nav a { font-size: .85rem; }
-    .calendar nav a:hover, .undated-link:hover, .transcript h3 a:hover { text-decoration: underline; }
+    .calendar nav a:hover, .undated-link:hover, .metadata-table a:hover { text-decoration: underline; }
     .calendar-note { margin: .7rem 0 1rem; color: #72858f; font-size: .83rem; }
     .calendar table { width: 100%; border-collapse: separate; border-spacing: .2rem; text-align: center; }
     .calendar th { padding: .35rem 0; color: #748791; font-size: .72rem; font-weight: 700; }
@@ -276,13 +276,11 @@
     .transcript { padding: 1rem; border-radius: .65rem; }
     .transcript:nth-child(even) { background: #e5efef; }
     .transcript + .transcript { border-top: 1px solid #e7eeee; }
-    .transcript h3 { margin: 0 0 .65rem; font-size: 1rem; }
     .transcript p { margin: .75rem 0 0; color: #40586a; line-height: 1.6; white-space: pre-wrap; }
     .empty-state { padding: 1.7rem 0; color: #71858e; }
     .metadata-table { overflow-x: auto; margin: .75rem 0; }
-    .metadata-table table { width: 100%; min-width: 700px; table-layout: fixed; border-collapse: collapse; }
+    .metadata-table table { width: 100%; min-width: 1200px; table-layout: fixed; border-collapse: collapse; }
     .metadata-table td {
-      width: 16.666%;
       border: 1px solid #e2e9ea;
       padding: .55rem;
       vertical-align: top;
@@ -290,6 +288,9 @@
       color: #536873;
       font-size: .9rem;
     }
+    .metadata-table td:first-child { width: 5rem; }
+    .metadata-table td:nth-child(2) { width: 19rem; }
+    .metadata-table audio { width: 100%; }
     .reprocess-panel {
       grid-area: reprocess;
       margin: 0;
@@ -342,7 +343,7 @@
     html[data-theme="dark"] .settings-button:hover { background: #253c49; }
     html[data-theme="dark"] .calendar nav a,
     html[data-theme="dark"] .undated-link,
-    html[data-theme="dark"] .transcript h3 a { color: #73d0ca; }
+    html[data-theme="dark"] .metadata-table a { color: #73d0ca; }
     html[data-theme="dark"] .calendar-note,
     html[data-theme="dark"] .calendar th,
     html[data-theme="dark"] .result-count,
@@ -525,7 +526,7 @@
             <option value="oldest" {% if sort_order == 'oldest' %}selected{% endif %}>Oldest first</option>
           </select>
           <button type="submit">Search</button>
-          <a class="clear-search" href="{{ url_for('index', date=date, month=month, sort='newest') }}">Clear search</a>
+          <a class="clear-search" href="{{ url_for('index') }}">Clear search</a>
         </div>
       </form>
 
@@ -552,11 +553,8 @@
           <div class="message-list">
             {% for record in records %}
             <section class="transcript" data-record-id="{{ record.record_id }}">
-              <h3><a href="{{ url_for('transcript_detail', record_id=record.record_id, date=date, month=month, q=query, phone=phone, gmail_id=gmail_id, sort=sort_order) }}">{{ record.filename }}</a></h3>
+              {% set show_list_actions = true %}
               {% include "_voicemail_metadata.html" %}
-              {% if record.gmail_attachment_filename %}
-              {% include "_attachment_player.html" %}
-              {% endif %}
               <p>{{ record.transcript[:500] }}{% if record.transcript|length > 500 %}...{% endif %}</p>
             </section>
             {% else %}

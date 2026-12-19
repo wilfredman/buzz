@@ -2,6 +2,14 @@
   <table aria-label="Voicemail details">
     <tbody>
       <tr>
+        {% if show_list_actions %}
+        <td><a href="{{ url_for('transcript_detail', record_id=record.record_id, date=date, month=month, q=query, phone=phone, gmail_id=gmail_id, sort=sort_order) }}">Details</a></td>
+        <td>
+          {% if record.gmail_attachment_filename %}
+          {% include "_attachment_player.html" %}
+          {% endif %}
+        </td>
+        {% endif %}
         <td>
           <strong>Name</strong><br>
           {% if record.caller_name %}<span>Caller: {{ record.caller_name }}</span>{% endif %}

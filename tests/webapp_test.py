@@ -217,7 +217,9 @@ def test_received_and_voicemail_dates_in_web_and_index(tmp_path):
     for path in ("/?date=2026-11-03", f"/transcript/{record.record_id}"):
         response = client.get(path)
         metadata_row = response.data.split(b'<div class="metadata-table">', 1)[1]
-        assert metadata_row.split(b"</tr>", 1)[0].count(b"<td>") == 6
+        assert metadata_row.split(b"</tr>", 1)[0].count(b"<td>") == (
+            8 if path.startswith("/?") else 6
+        )
         assert b"Transcribed date" in response.data
         assert b"Received date" not in response.data
         assert b"2026-11-06 09:00:00-05:00" in response.data
@@ -259,7 +261,9 @@ def test_web_metadata_table_shows_phone_not_detected(tmp_path):
     for path in ("/?date=2026-12-16", f"/transcript/{record.record_id}"):
         response = client.get(path)
         metadata_row = response.data.split(b'<div class="metadata-table">', 1)[1]
-        assert metadata_row.split(b"</tr>", 1)[0].count(b"<td>") == 6
+        assert metadata_row.split(b"</tr>", 1)[0].count(b"<td>") == (
+            8 if path.startswith("/?") else 6
+        )
         assert b"Not detected" in response.data
         assert b"December 16, 2026" in response.data
         assert b"02:36 PM" in response.data
@@ -285,11 +289,11 @@ def test_voicemail_names_are_extracted_and_shown_in_name_column(tmp_path):
     response = client.get("/?date=2026-12-16")
     row = response.data.split(b'<div class="metadata-table">', 1)[1]
     cells = [cell.split(b"</td>", 1)[0] for cell in row.split(b"<td>")[1:]]
-    assert len(cells) == 6
-    assert b"<strong>Name</strong>" in cells[0]
-    assert b"Caller: Alex Morgan" in cells[0]
-    assert b"Patient: Jamie Lee" in cells[0]
-    assert b"Voicemail date" in cells[1]
+    assert len(cells) == 8
+    assert b"<strong>Name</strong>" in cells[2]
+    assert b"Caller: Alex Morgan" in cells[2]
+    assert b"Patient: Jamie Lee" in cells[2]
+    assert b"Voicemail date" in cells[3]
 
 
 def test_voicemail_name_extraction_ignores_unlabeled_people(tmp_path):
@@ -354,7 +358,7 @@ def test_voicemail_related_name_is_shown_with_generic_label(tmp_path):
 
     response = client.get("/?date=2026-12-16")
     row = response.data.split(b'<div class="metadata-table">', 1)[1]
-    cell = row.split(b"<td>", 1)[1].split(b"</td>", 1)[0]
+    cell = row.split(b"<td>")[3].split(b"</td>", 1)[0]
     assert record.related_name == "Alyssa Lorenza"
     assert b"Related: Alyssa Lorenza" in cell
     assert b"Patient:" not in cell
@@ -408,7 +412,7 @@ def test_sort_uses_received_time_when_voicemail_time_unavailable(tmp_path, time,
     )
     client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
     page = client.get("/?date=2026-11-05").data
-    assert page.index(b"afternoon.txt") < page.index(b"fallback.txt")
+    assert page.index(b"Afternoon.") < page.index(b"Fallback.")
     if time:
         assert "Invalid voicemail time" in caplog.text
 
@@ -647,16 +651,44 @@ def test_web_app_filters_by_gmail_id_and_clears_search(tmp_path):
     assert b"Other message." not in response.data
     assert b'name="gmail_id" value="abcdef12"' in response.data
     assert b"2026-12-11, 1 transcripts" in response.data
-    assert (
-        b'href="/?date=2026-12-11&amp;month=2026-12&amp;sort=newest"'
-        in response.data
-    )
+    assert b'<a class="clear-search" href="/">Clear search</a>' in response.data
 
     api_response = client.get("/api/transcripts?gmail_id=abcdef12")
     assert api_response.status_code == 200
     assert [record["gmail_message_id"] for record in api_response.get_json()] == [
         "ABCDEF123456"
     ]
+
+
+@pytest.mark.parametrize("date", ["2000-01-15", "undated"])
+def test_clear_search_returns_calendar_to_today(tmp_path, date):
+    today = datetime.date.today()
+    (tmp_path / "today.txt").write_text(
+        f"Email date: {today.isoformat()} 12:00:00-05:00\n\n"
+        "Transcript:\nCurrent message.",
+        encoding="utf-8",
+    )
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+    search_page = client.get(
+        f"/?date={date}&month=2000-01&q=missing&phone=123&gmail_id=abc&sort=oldest"
+    )
+    clear_url = search_page.data.split(b'<a class="clear-search" href="', 1)[1].split(
+        b'"', 1
+    )[0]
+    response = client.get(clear_url.decode())
+
+    assert response.status_code == 200
+    assert f"Messages for {today.isoformat()}".encode() in response.data
+    assert today.strftime("%B %Y").encode() in response.data
+    today_link = response.data.split(
+        f'aria-label="{today.isoformat()}, 1 transcripts"'.encode(), 1
+    )[1].split(b">", 1)[0]
+    assert b'aria-current="date"' in today_link
+    assert b"Current message." in response.data
+    assert b'name="q" value=""' in response.data
+    assert b'name="phone" value=""' in response.data
+    assert b'name="gmail_id" value=""' in response.data
+    assert b'value="newest" selected' in response.data
 
 
 def test_web_app_detail_page(tmp_path):
@@ -747,7 +779,7 @@ def test_web_app_main_page_displays_gmail_message_id(tmp_path):
 
 def test_web_app_plays_original_gmail_attachment(tmp_path, monkeypatch):
     message_id = "1a2752b0d775f8e9"
-    transcript_path = tmp_path / "voicemail.txt"
+    transcript_path = tmp_path / "voicemail (transcribed on 16-Dec-2026 14-37-00).txt"
     transcript_path.write_text(
         f"Source file: {tmp_path / (message_id[:12] + '-voicemail.mp3')}\n"
         f"Gmail message ID: {message_id}\n\n"
@@ -777,6 +809,16 @@ def test_web_app_plays_original_gmail_attachment(tmp_path, monkeypatch):
         assert url.encode() in page_data
         assert b'Download to play' in page_data
         assert b'<audio controls preload="none"' in page_data
+    row = client.get("/?date=undated&q=voicemail").data.split(
+        b'<div class="metadata-table">', 1
+    )[1].split(b"</tr>", 1)[0]
+    cells = [cell.split(b"</td>", 1)[0] for cell in row.split(b"<td>")[1:]]
+    assert b">Details</a>" in cells[0]
+    assert f"/transcript/{record.record_id}?".encode() in cells[0]
+    assert b"q=voicemail" in cells[0]
+    assert b'<audio controls preload="none"' in cells[1]
+    assert url.encode() in cells[1]
+    assert record.filename.encode() not in row
     response = client.get(url)
 
     assert response.status_code == 200
@@ -800,7 +842,12 @@ def test_web_app_attachment_unavailable_without_matching_metadata(tmp_path):
     record = parse_transcript(transcript_path)
     client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
 
-    assert b"Download to play" not in client.get("/").data
+    page_data = client.get("/?date=undated").data
+    assert b"Download to play" not in page_data
+    row = page_data.split(b'<div class="metadata-table">', 1)[1].split(b"</tr>", 1)[0]
+    cells = [cell.split(b"</td>", 1)[0] for cell in row.split(b"<td>")[1:]]
+    assert b">Details</a>" in cells[0]
+    assert not cells[1].strip()
     response = client.get(
         f"/transcript/{record.record_id}/attachment"
     )
