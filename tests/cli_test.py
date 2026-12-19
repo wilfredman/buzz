@@ -21,6 +21,7 @@ def test_add_gmail_tasks_preserves_separate_metadata():
         voicemail_dates=["November 05, 2026", None],
         voicemail_times=["01:53 PM", None],
         voicemail_priorities=["High", None],
+        caller_ids=["416 555-1234", None],
     )
     first = app.add_task.call_args_list[0].args[0].file_transcription_options
     second = app.add_task.call_args_list[1].args[0].file_transcription_options
@@ -32,6 +33,8 @@ def test_add_gmail_tasks_preserves_separate_metadata():
     )
     assert first.voicemail_priority == "High"
     assert second.voicemail_priority is None
+    assert first.caller_id == "416 555-1234"
+    assert second.caller_id is None
 
 
 class TestCLI:

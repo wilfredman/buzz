@@ -67,6 +67,7 @@ class TranscriptRecord:
     voicemail_date: str = ""
     voicemail_time: str = ""
     voicemail_priority: str = ""
+    caller_id: str = ""
     caller_name: str = ""
     patient_name: str = ""
     related_name: str = ""
@@ -103,6 +104,7 @@ class TranscriptRecord:
                 self.voicemail_date,
                 self.voicemail_time,
                 self.voicemail_priority,
+                self.caller_id,
                 self.extracted_date,
                 self.extracted_time,
                 self.extracted_phone,
@@ -140,15 +142,11 @@ def parse_transcript(path: Path) -> TranscriptRecord:
         source_modified=metadata.get("Source modified", ""),
         email_date=metadata.get("Email date", ""),
         received_date=metadata.get("Received date", ""),
-        transcribed_date=(
-            metadata.get("Transcribed date")
-            or datetime.datetime.fromtimestamp(path.stat().st_mtime)
-            .astimezone()
-            .isoformat(" ", timespec="seconds")
-        ),
+        transcribed_date=metadata.get("Transcribed date") or _transcribed_date_fallback(path),
         voicemail_date=metadata.get("Voicemail date", ""),
         voicemail_time=metadata.get("Voicemail time", ""),
         voicemail_priority=metadata.get("Priority", ""),
+        caller_id=metadata.get("Caller ID", ""),
         gmail_message_id=metadata.get("Gmail message ID", ""),
         extracted_date=metadata.get("Extracted date", ""),
         extracted_time=metadata.get("Extracted time", ""),
@@ -157,6 +155,23 @@ def parse_transcript(path: Path) -> TranscriptRecord:
         caller_name=caller_name,
         patient_name=patient_name,
         related_name=related_name,
+    )
+
+
+def _transcribed_date_fallback(path: Path) -> str:
+    match = re.search(
+        r"\(transcribed on (\d{2}-[^-()]+-\d{4} \d{2}-\d{2}-\d{2})\)",
+        path.name, re.IGNORECASE,
+    )
+    if match:
+        try:
+            return datetime.datetime.strptime(
+                match.group(1), "%d-%b-%Y %H-%M-%S"
+            ).isoformat(" ", timespec="seconds")
+        except ValueError:
+            logging.warning("Invalid transcription date in filename %s", path.name)
+    return datetime.datetime.fromtimestamp(path.stat().st_mtime).astimezone().isoformat(
+        " ", timespec="seconds"
     )
 
 
@@ -194,6 +209,7 @@ class TranscriptIndex:
                 with closing(sqlite3.connect(self.path, timeout=30)) as db:
                     db.execute("PRAGMA secure_delete = ON")
                     db.create_function("high_priority", 1, _is_high_priority)
+                    db.create_function("normalize_phone", 1, _normalized_phone_text)
                     with db:
                         db.execute("BEGIN IMMEDIATE")
                         db.execute(
@@ -300,9 +316,10 @@ class TranscriptIndex:
             else:
                 clauses.append(
                     "(instr(filename_phone, ?) > 0 OR instr(source_phone, ?) > 0 "
-                    "OR instr(extracted_phone, ?) > 0 OR instr(transcript_phone, ?) > 0)"
+                    "OR instr(extracted_phone, ?) > 0 OR instr(transcript_phone, ?) > 0 "
+                    "OR instr(normalize_phone(coalesce(json_extract(data, '$.caller_id'), '')), ?) > 0)"
                 )
-                parameters.extend((normalized,) * 4)
+                parameters.extend((normalized,) * 5)
         if gmail_id:
             clauses.append(
                 "instr(lower(json_extract(data, '$.gmail_message_id')), ?) = 1"
@@ -927,6 +944,7 @@ def _record_to_dict(record: TranscriptRecord) -> dict[str, Any]:
         "voicemail_date": record.voicemail_date,
         "voicemail_time": record.voicemail_time,
         "voicemail_priority": record.voicemail_priority,
+        "caller_id": record.caller_id,
         "gmail_message_id": record.gmail_message_id,
         "extracted_date": record.extracted_date,
         "extracted_time": record.extracted_time,

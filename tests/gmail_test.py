@@ -334,6 +334,61 @@ def test_gmail_priority_falls_back_to_html_when_plain_text_omits_it(tmp_path):
     assert attachment.voicemail_priority == "High"
 
 
+@pytest.mark.parametrize(("mime_type", "body"), [
+    ("text/plain", "Office phone 212-555-0000\nCaller 416 555-1234 <(416)%20555-1234>\n"
+     "Call information\nDate | November 05, 2026\nTime | 01:53 PM\nPriority | Normal"),
+    ("text/html", "<p>Office phone 212-555-0000</p><table><tr><th>Caller</th>\r\n"
+     "<td><a href='tel:4165551234'>416 555-1234</a></td></tr></table>"
+     "<h2>Call information</h2><table><tr><td>Priority</td><td>Normal</td></tr></table>"),
+])
+def test_gmail_reads_caller_id_from_caller_field(tmp_path, mime_type, body):
+    service = MagicMock()
+    service.users.return_value.messages.return_value.get.return_value.execute.return_value = {
+        "internalDate": "1793880000000",
+        "payload": {"parts": [
+            {"mimeType": mime_type, "body": {"data": base64.urlsafe_b64encode(
+                body.encode(),
+            ).decode()}},
+            {"filename": "voice.mp3", "body": {"data": "YXVkaW8="}},
+        ]},
+    }
+    attachment = download_message_attachments(service, "message-1", str(tmp_path))[0]
+    assert attachment.caller_id == "416 555-1234"
+
+
+def test_gmail_does_not_use_unrelated_phone_as_caller_id(tmp_path):
+    service = MagicMock()
+    text = "Call information\nPriority | Normal\nOffice phone: 212-555-0000"
+    service.users.return_value.messages.return_value.get.return_value.execute.return_value = {
+        "internalDate": "1793880000000",
+        "payload": {"parts": [
+            {"mimeType": "text/plain", "body": {"data": base64.urlsafe_b64encode(
+                text.encode(),
+            ).decode()}},
+            {"filename": "voice.mp3", "body": {"data": "YXVkaW8="}},
+        ]},
+    }
+    attachment = download_message_attachments(service, "message-1", str(tmp_path))[0]
+    assert attachment.caller_id is None
+
+
+def test_backfill_caller_id_preserves_existing_priority_and_transcript(tmp_path, monkeypatch):
+    from buzz.gmail_priority import backfill_caller_ids
+
+    original = "Gmail message ID: message-1\nPriority: Normal\n\nTranscript:\nOriginal text."
+    path = tmp_path / "message.txt"
+    path.write_text(original, encoding="utf-8")
+    original_mtime = path.stat().st_mtime_ns
+    monkeypatch.setattr("buzz.gmail_priority.get_message_caller_id", lambda service, mid: "416 555-1234")
+    assert backfill_caller_ids(str(tmp_path), object()) == (1, 0, 0)
+    content = path.read_text(encoding="utf-8")
+    assert content == original.replace(
+        "\n\nTranscript:", "\nCaller ID: 416 555-1234\n\nTranscript:"
+    )
+    assert path.stat().st_mtime_ns == original_mtime
+    assert backfill_caller_ids(str(tmp_path), object()) == (0, 0, 0)
+
+
 def test_backfill_priority_preserves_transcript_and_reuses_gmail_lookup(tmp_path, monkeypatch):
     from buzz.gmail_priority import backfill_priorities
 

@@ -23,7 +23,10 @@
         </td>
         <td><strong>Voicemail date</strong><br>{{ record.voicemail_date or "Not provided" }}</td>
         <td><strong>Voicemail time</strong><br>{{ record.voicemail_time or "Not provided" }}</td>
-        <td><strong>Phone</strong><br>{{ record.extracted_phone or "Not detected" }}</td>
+        <td>
+          <strong>CallerID:</strong> {{ record.caller_id or "Not provided" }}<br>
+          <strong>Phone:</strong> {{ record.extracted_phone or "Not detected" }}
+        </td>
         <td>
           <strong>Transcribed date</strong><br>{{ record.transcribed_date or "Not provided" }}
         </td>

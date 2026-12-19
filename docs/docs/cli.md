@@ -202,8 +202,9 @@ is written separately as `Received date:` in the processing computer's local
 timezone. When call information in the email body includes a valid date and
 time, they are written as `Voicemail date:` and `Voicemail time:` without an
 assumed timezone. The email's call-information priority is saved as `Priority:`
-when present. Older transcripts retain their original email date (usually
-the sender's `Date` header, or Gmail's `internalDate` when it was unavailable);
+when present, and its Caller field is saved as `Caller ID:`. Older transcripts
+retain their original email date (usually the sender's `Date` header, or Gmail's
+`internalDate` when it was unavailable);
 reprocess a message to add the new fields.
 Extracted dates, times, and phone numbers are best-effort matches from the
 transcript text. Spoken dates without a year are shown as written; the app
@@ -220,6 +221,21 @@ The command uses the configured Gmail credentials, reads the original email
 bodies without retranscribing audio, and updates files missing priority.
 Messages without a Gmail ID or a priority cannot be recovered; Gmail or file
 errors are reported and the command can be rerun.
+
+To recover caller IDs from existing Gmail-linked messages, stop the listener
+and transcript editors and run:
+
+```shell
+buzz gmail-caller-id-backfill --directory "C:\path\to\transcripts"
+```
+
+In the web app, **CallerID** is the number from the email and **Phone** is
+the number detected in the voicemail transcript. Either may be unavailable;
+transcript-based phone detection is best effort. Phone search matches both.
+Backfills preserve the file's modification time. For older transcripts without
+an explicit transcribed date, the web app uses a matching `transcribed on`
+filename timestamp when available (without an assumed timezone), or the file
+modification time otherwise.
 
 ### Private transcript web app
 

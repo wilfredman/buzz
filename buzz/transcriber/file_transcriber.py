@@ -15,6 +15,7 @@ from PyQt6.QtCore import QObject, pyqtSignal, pyqtSlot
 
 from buzz import whisper_audio
 from buzz.assets import APP_BASE_DIR
+from buzz.transcript_text import extract_phone_number
 from buzz.transcriber.transcriber import (
     FileTranscriptionTask,
     get_output_file_path,
@@ -144,6 +145,7 @@ class FileTranscriber(QObject):
                 voicemail_date=self.transcription_task.file_transcription_options.voicemail_date,
                 voicemail_time=self.transcription_task.file_transcription_options.voicemail_time,
                 voicemail_priority=self.transcription_task.file_transcription_options.voicemail_priority,
+                caller_id=self.transcription_task.file_transcription_options.caller_id,
                 include_details=(
                     output_format == OutputFormat.TXT
                     and self.transcription_task.file_transcription_options.include_txt_details
@@ -346,6 +348,7 @@ def write_output(
     voicemail_date: str | None = None,
     voicemail_time: str | None = None,
     voicemail_priority: str | None = None,
+    caller_id: str | None = None,
 ):
     logging.debug(
         "Writing transcription output, path = %s, output format = %s, number of segments = %s",
@@ -372,6 +375,7 @@ def write_output(
                         voicemail_date,
                         voicemail_time,
                         voicemail_priority,
+                        caller_id,
                     )
                 )
                 file.write("\n\nTranscript:\n")
@@ -417,6 +421,7 @@ def _format_txt_details(
     voicemail_date: str | None,
     voicemail_time: str | None,
     voicemail_priority: str | None,
+    caller_id: str | None,
 ) -> str:
     transcript = " ".join(segment.text.strip() for segment in segments)
     lines = []
@@ -437,6 +442,9 @@ def _format_txt_details(
     if voicemail_priority:
         lines.append(f"Priority: {voicemail_priority}")
 
+    if caller_id:
+        lines.append(f"Caller ID: {caller_id}")
+
     transcribed_datetime = datetime.datetime.now().astimezone()
     lines.append(
         "Transcribed date: "
@@ -446,7 +454,7 @@ def _format_txt_details(
     metadata_values = (
         voicemail_date or "",
         voicemail_time or "",
-        _find_first(transcript, _PHONE_PATTERNS),
+        extract_phone_number(transcript) or "not detected",
         received_datetime.isoformat(" ") if received_datetime else "",
         gmail_message_id or "",
     )
@@ -489,13 +497,6 @@ _TIME_PATTERNS = [
     r"\b(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?:\s*(?:[AP]\.\s*M\.?|[AP]M))?(?!\w)",
     r"\b(?:[01]?\d|2[0-3])\s*(?:[AP]\.\s*M\.?|[AP]M)(?!\w)",
 ]
-_PHONE_PATTERNS = [
-    r"(?<!\d)(?:\+\d{1,3}[\s,.:-]+)?(?:\(\d{2,4}\)|\d{2,4})[\s,.:-]+\d{3,4}[\s,.:-]+\d{4}\b",
-    r"(?<!\w)(?:\+?1[ .-]?)?\d{10}(?!\w)",
-    r"(?<!\d)(?:\+?1[\s.-]+)?(?:\(\d{3}\)|\d{3})[\s,?.:-]+(?:\d[\s,?.:-]+){3}\d{4}(?!\d)",
-]
-
-
 def to_timestamp(ms: float, ms_separator=".") -> str:
     hr = int(ms / (1000 * 60 * 60))
     ms -= hr * (1000 * 60 * 60)

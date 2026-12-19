@@ -11,6 +11,11 @@ METADATA_TABLE_HEADERS = (
     "Received date",
     "Gmail message ID",
 )
+_PHONE_PATTERNS = (
+    r"(?<!\d)(?:\+\d{1,3}[\s,.:-]+)?(?:\(\d{2,4}\)|\d{2,4})[\s,.:-]+\d{3,4}[\s,.:-]+\d{4}\b",
+    r"(?<!\w)(?:\+?1[ .-]?)?\d{10}(?!\w)",
+    r"(?<!\d)(?:\+?1[\s.-]+)?(?:\(\d{3}\)|\d{3})[\s,?.:-]+(?:\d[\s,?.:-]+){3}\d{4}(?!\d)",
+)
 _NAME_TOKEN = re.compile(r"[^\W\d_][\w'’-]*", re.UNICODE)
 _NAME_STOP_WORDS = {
     "a", "about", "am", "an", "and", "at", "because", "but", "call", "calling",
@@ -83,6 +88,14 @@ def transcript_paths(root: Path) -> Iterator[Path]:
             for part in path.relative_to(root).parts[:-1]
         ):
             yield path
+
+
+def extract_phone_number(text: str) -> str:
+    for pattern in _PHONE_PATTERNS:
+        match = re.search(pattern, text, flags=re.IGNORECASE)
+        if match:
+            return match.group(0).strip()
+    return ""
 
 
 def parse_transcript_text(content: str) -> tuple[dict[str, str], str]:

@@ -605,6 +605,27 @@ def test_legacy_transcript_uses_file_time_for_transcribed_date(tmp_path):
         assert b"Received date" not in response.data
 
 
+def test_legacy_transcription_date_uses_recorded_filename_timestamp(tmp_path):
+    path = tmp_path / "voicemail (transcribed on 05-Nov-2026 14-37-00).txt"
+    path.write_text("Priority: Normal\n\nTranscript:\nMessage.", encoding="utf-8")
+    assert parse_transcript(path).transcribed_date == "2026-11-05 14:37:00"
+    path.write_text(
+        "Transcribed date: 2026-11-06 09:00:00-05:00\n\nTranscript:\nMessage.",
+        encoding="utf-8",
+    )
+    assert parse_transcript(path).transcribed_date == "2026-11-06 09:00:00-05:00"
+
+
+def test_invalid_filename_transcription_date_uses_file_time(tmp_path, caplog):
+    path = tmp_path / "voicemail (transcribed on 99-Nov-2026 14-37-00).txt"
+    path.write_text("Transcript:\nMessage.", encoding="utf-8")
+    expected = datetime.datetime.fromtimestamp(
+        path.stat().st_mtime
+    ).astimezone().isoformat(" ", timespec="seconds")
+    assert parse_transcript(path).transcribed_date == expected
+    assert "Invalid transcription date" in caplog.text
+
+
 def test_old_cached_records_remain_readable_and_are_refreshed(tmp_path):
     transcript_path = tmp_path / "voicemail.txt"
     transcript_path.write_text(
@@ -670,6 +691,22 @@ def test_index_reuses_unchanged_files_and_tracks_changes(tmp_path, monkeypatch):
     assert client.get(f"/transcript/{removed_id}").status_code == 404
     assert client.get("/health").get_json()["transcript_count"] == 1
     assert len(reads) == 3
+
+
+def test_index_detects_backfilled_caller_id_with_preserved_mtime(tmp_path, monkeypatch):
+    from buzz.gmail_priority import backfill_caller_ids
+
+    path = tmp_path / "voicemail.txt"
+    path.write_text("Gmail message ID: message-1\n\nTranscript:\nMessage.", encoding="utf-8")
+    index = webapp.TranscriptIndex(str(tmp_path))
+    assert index.search("", "", "")[0].caller_id == ""
+    mtime = path.stat().st_mtime_ns
+    monkeypatch.setattr(
+        "buzz.gmail_priority.get_message_caller_id", lambda service, mid: "416 555-1234"
+    )
+    assert backfill_caller_ids(str(tmp_path), object()) == (1, 0, 0)
+    assert path.stat().st_mtime_ns == mtime
+    assert index.search("", "", "")[0].caller_id == "416 555-1234"
 
 
 def test_index_periodically_rechecks_files_with_unchanged_metadata(tmp_path, monkeypatch):
@@ -1258,6 +1295,28 @@ def test_phone_search_falls_back_to_transcript_digits(tmp_path):
 
     assert response.status_code == 200
     assert len(response.get_json()) == 1
+
+
+def test_web_displays_and_searches_caller_id_and_transcribed_phone(tmp_path):
+    path = tmp_path / "voicemail.txt"
+    path.write_text(
+        "Caller ID: 416 555-1234\nExtracted phone: 647-555-9876\n\n"
+        "Transcript:\nPlease call 647-555-9876.",
+        encoding="utf-8",
+    )
+    record = parse_transcript(path)
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+    for url in ("/?date=undated", f"/transcript/{record.record_id}"):
+        page = client.get(url).data
+        row = page.split(b'<div class="metadata-table">', 1)[1]
+        assert b"<strong>CallerID:</strong> 416 555-1234<br>" in row
+        assert b"<strong>Phone:</strong> 647-555-9876" in row
+    for phone in ("4165551234", "6475559876"):
+        matches = client.get(f"/api/transcripts?phone={phone}").get_json()
+        assert len(matches) == 1
+        assert matches[0]["caller_id"] == "416 555-1234"
+        assert matches[0]["extracted_phone"] == "647-555-9876"
+    assert client.get("/api/transcripts?phone=1234647").get_json() == []
 
 
 def test_phone_search_matches_txt_filename(tmp_path):

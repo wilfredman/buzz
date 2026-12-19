@@ -6,9 +6,12 @@ import stat
 import tempfile
 import threading
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
-from buzz.gmail import GmailError, GmailRequestLimiter, create_gmail_service, get_message_voicemail_priority
+from buzz.gmail import (
+    GmailError, GmailRequestLimiter, create_gmail_service, get_message_caller_id,
+    get_message_voicemail_priority,
+)
 from buzz.transcript_text import parse_transcript_text, transcript_paths
 
 
@@ -29,11 +32,13 @@ def _replace_transcript(path: Path, temporary: str) -> None:
         os.replace(temporary, path)
 
 
-def backfill_priorities(directory: str, service: Any) -> tuple[int, int, int]:
+def _backfill_metadata(
+    directory: str, service: Any, label: str, lookup: Callable[[Any, str], str | None]
+) -> tuple[int, int, int]:
     root = Path(directory)
     if not root.is_dir():
         raise GmailError(f"Transcript directory does not exist: {directory}")
-    priorities: dict[str, str | None] = {}
+    values: dict[str, str | None] = {}
     updated = missing = failed = 0
     for path in sorted(transcript_paths(root)):
         try:
@@ -45,7 +50,7 @@ def backfill_priorities(directory: str, service: Any) -> tuple[int, int, int]:
             normalized = content.replace("\r\n", "\n")
             metadata, _ = parse_transcript_text(normalized)
             message_id = metadata.get("Gmail message ID", "")
-            if metadata.get("Priority"):
+            if metadata.get(label):
                 continue
             if not message_id:
                 missing += 1
@@ -55,40 +60,52 @@ def backfill_priorities(directory: str, service: Any) -> tuple[int, int, int]:
             marker = re.search(r"\r?\n\r?\nTranscript:\r?\n", content)
             if marker is None:
                 raise ValueError("Transcript metadata section is missing")
-            if message_id not in priorities:
-                priorities[message_id] = get_message_voicemail_priority(service, message_id)
-            priority = priorities[message_id]
-            if not priority:
+            if message_id not in values:
+                values[message_id] = lookup(service, message_id)
+            value = values[message_id]
+            if not value:
                 missing += 1
                 continue
             newline = "\r\n" if "\r\n" in content else "\n"
             updated_content = (
-                content[:marker.start()] + newline + f"Priority: {priority}"
+                content[:marker.start()] + newline + f"{label}: {value}"
                 + content[marker.start():]
             )
-            descriptor, temporary = tempfile.mkstemp(prefix=".buzz-priority-", dir=path.parent)
+            descriptor, temporary = tempfile.mkstemp(prefix=".buzz-metadata-", dir=path.parent)
             try:
                 with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as file:
                     file.write(updated_content)
                 os.chmod(temporary, stat.S_IMODE(original_stat.st_mode))
+                os.utime(temporary, ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns))
                 current = path.stat()
                 if (current.st_mtime_ns, current.st_size, current.st_ino) != (
                     original_stat.st_mtime_ns, original_stat.st_size, original_stat.st_ino
                 ):
-                    raise OSError("Transcript changed during priority backfill")
+                    raise OSError("Transcript changed during metadata backfill")
                 _replace_transcript(path, temporary)
             finally:
                 if os.path.exists(temporary):
                     os.unlink(temporary)
             updated += 1
         except (GmailError, OSError, UnicodeError, ValueError) as exc:
-            logging.error("Could not backfill priority for %s: %s", path, exc)
+            logging.error("Could not backfill %s for %s: %s", label, path, exc)
             failed += 1
     return updated, missing, failed
 
 
-def run_priority_backfill(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(prog="buzz gmail-priority-backfill")
+def backfill_priorities(directory: str, service: Any) -> tuple[int, int, int]:
+    return _backfill_metadata(directory, service, "Priority", get_message_voicemail_priority)
+
+
+def backfill_caller_ids(directory: str, service: Any) -> tuple[int, int, int]:
+    return _backfill_metadata(directory, service, "Caller ID", get_message_caller_id)
+
+
+def _run_backfill(
+    argv: list[str], command: str, label: str,
+    backfill: Callable[[str, Any], tuple[int, int, int]],
+) -> int:
+    parser = argparse.ArgumentParser(prog=f"buzz {command}")
     parser.add_argument("--directory", required=True, help="Directory containing TXT transcripts")
     args = parser.parse_args(argv)
     if not Path(args.directory).is_dir():
@@ -97,12 +114,20 @@ def run_priority_backfill(argv: list[str]) -> int:
         service = create_gmail_service(
             request_limiter=GmailRequestLimiter(threading.Event())
         )
-        updated, missing, failed = backfill_priorities(args.directory, service)
+        updated, missing, failed = backfill(args.directory, service)
     except GmailError as exc:
-        logging.error("Could not backfill Gmail priorities: %s", exc)
+        logging.error("Could not backfill Gmail %s: %s", label, exc)
         return 1
     print(
-        f"Updated {updated} transcripts; missing Gmail ID or priority: {missing}; "
+        f"Updated {updated} transcripts; missing Gmail ID or {label}: {missing}; "
         f"failed: {failed}."
     )
     return 1 if failed else 0
+
+
+def run_priority_backfill(argv: list[str]) -> int:
+    return _run_backfill(argv, "gmail-priority-backfill", "priority", backfill_priorities)
+
+
+def run_caller_id_backfill(argv: list[str]) -> int:
+    return _run_backfill(argv, "gmail-caller-id-backfill", "caller ID", backfill_caller_ids)

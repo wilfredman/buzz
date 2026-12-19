@@ -195,9 +195,11 @@ def test_write_output_orders_voicemail_metadata(tmp_path: pathlib.Path):
         voicemail_date="November 05, 2026",
         voicemail_time="01:53 PM",
         voicemail_priority="High",
+        caller_id="416 555-1234",
     )
     output = output_file_path.read_text(encoding="utf-8")
     assert "Priority: High\n" in output
+    assert "Caller ID: 416 555-1234\n" in output
     assert (
         "| Voicemail date | Voicemail time | Extracted phone | Received date "
         "| Gmail message ID |"

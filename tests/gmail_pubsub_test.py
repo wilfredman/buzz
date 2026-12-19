@@ -67,12 +67,14 @@ def test_gmail_task_preserves_received_and_voicemail_metadata(monkeypatch, tmp_p
         voicemail_date="November 05, 2026",
         voicemail_time="01:53 PM",
         voicemail_priority="Urgent",
+        caller_id="416 555-1234",
     )
     options = task.file_transcription_options
     assert options.received_datetime == received
     assert options.voicemail_date == "November 05, 2026"
     assert options.voicemail_time == "01:53 PM"
     assert options.voicemail_priority == "Urgent"
+    assert options.caller_id == "416 555-1234"
 
 
 def test_listener_rejects_another_listener_for_the_same_subscription(
@@ -292,6 +294,7 @@ def test_history_processor_transcribes_new_message(monkeypatch, tmp_path):
                 voicemail_date="November 05, 2026",
                 voicemail_time="01:53 PM",
                 voicemail_priority="Urgent",
+                caller_id="416 555-1234",
             )
         ],
     )
@@ -328,6 +331,7 @@ def test_history_processor_transcribes_new_message(monkeypatch, tmp_path):
             "voicemail_date": "November 05, 2026",
             "voicemail_time": "01:53 PM",
             "voicemail_priority": "Urgent",
+            "caller_id": "416 555-1234",
         }
     assert json.loads(state_file.read_text(encoding="utf-8")) == {
         "history_id": "101"

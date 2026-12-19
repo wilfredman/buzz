@@ -176,6 +176,7 @@ class FileTranscriptionOptions:
     voicemail_date: Optional[str] = None
     voicemail_time: Optional[str] = None
     voicemail_priority: Optional[str] = None
+    caller_id: Optional[str] = None
 
 
 @dataclass_json

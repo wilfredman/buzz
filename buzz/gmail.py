@@ -26,6 +26,7 @@ from googleapiclient.errors import HttpError
 from googleapiclient.http import HttpRequest
 
 from buzz.store.keyring_store import get_secret, set_secret
+from buzz.transcript_text import extract_phone_number
 from buzz.transcriber.transcriber import SUPPORTED_EXTENSIONS
 
 
@@ -151,6 +152,7 @@ class GmailAttachment:
     voicemail_date: str | None = None
     voicemail_time: str | None = None
     voicemail_priority: str | None = None
+    caller_id: str | None = None
 
 
 def _load_or_migrate_secret(
@@ -282,7 +284,7 @@ def download_message_attachments(
         return []
     email_datetime = _get_email_datetime(message)
     received_datetime = _get_received_datetime(message)
-    voicemail_date, voicemail_time, voicemail_priority = _get_voicemail_metadata(
+    voicemail_date, voicemail_time, voicemail_priority, caller_id = _get_voicemail_metadata(
         service, message_id, message
     )
     attachments = []
@@ -306,6 +308,7 @@ def download_message_attachments(
                 voicemail_date=voicemail_date,
                 voicemail_time=voicemail_time,
                 voicemail_priority=voicemail_priority,
+                caller_id=caller_id,
             )
         )
     return attachments
@@ -557,9 +560,9 @@ class _HTMLText(HTMLParser):
 
 def _get_voicemail_metadata(
     service: Any, message_id: str, message: dict[str, Any]
-) -> tuple[str | None, str | None, str | None]:
+) -> tuple[str | None, str | None, str | None, str | None]:
     parts = list(_iter_parts(message.get("payload", {})))
-    voicemail_date = voicemail_time = voicemail_priority = None
+    voicemail_date = voicemail_time = voicemail_priority = caller_id = None
     found_section = False
     for mime_type in ("text/plain", "text/html"):
         for part in parts:
@@ -585,6 +588,13 @@ def _get_voicemail_metadata(
                 text = " ".join(parser.parts)
             else:
                 text = re.sub(r"(?m)^\s*(?:>\s*)+", "", text)
+            if caller_id is None:
+                caller_match = re.search(
+                    r"(?im)^[ \t]*caller(?:[ \t]*id)?[ \t]*(?:[|:][ \t]*)?([^\n|]*)",
+                    text,
+                )
+                if caller_match:
+                    caller_id = extract_phone_number(caller_match.group(1)) or None
             section = re.search(r"\bcall\s+information\b", text, re.IGNORECASE)
             if not section:
                 continue
@@ -613,16 +623,21 @@ def _get_voicemail_metadata(
                     pass
                 else:
                     voicemail_date, voicemail_time = date, time
-            if voicemail_date and voicemail_priority:
-                return voicemail_date, voicemail_time, voicemail_priority
+            if voicemail_date and voicemail_priority and caller_id:
+                return voicemail_date, voicemail_time, voicemail_priority, caller_id
     if voicemail_date is None and found_section:
         logging.warning("Could not read a valid voicemail date and time from call information")
-    return voicemail_date, voicemail_time, voicemail_priority
+    return voicemail_date, voicemail_time, voicemail_priority, caller_id
 
 
 def get_message_voicemail_priority(service: Any, message_id: str) -> str | None:
     message = _get_message(service, message_id)
     return _get_voicemail_metadata(service, message_id, message)[2]
+
+
+def get_message_caller_id(service: Any, message_id: str) -> str | None:
+    message = _get_message(service, message_id)
+    return _get_voicemail_metadata(service, message_id, message)[3]
 
 
 def create_gmail_temp_directory() -> tempfile.TemporaryDirectory[str]:
