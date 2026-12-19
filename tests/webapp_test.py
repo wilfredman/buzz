@@ -432,6 +432,108 @@ def test_high_priority_messages_are_highlighted_and_sorted_first(tmp_path, sort)
     assert data[0]["voicemail_priority"] in ("HIGH", "Urgent")
 
 
+def test_priority_filter_and_date_range_compose_and_preserve_navigation(tmp_path):
+    for name, date, priority in (
+        ("early", "November 01, 2026", "High"),
+        ("first", "November 05, 2026", "High"),
+        ("normal", "November 06, 2026", "Normal"),
+        ("last", "November 07, 2026", "Urgent"),
+        ("late", "November 08, 2026", "High"),
+        ("undated", "", "High"),
+    ):
+        (tmp_path / f"{name}.txt").write_text(
+            f"Priority: {priority}\nVoicemail date: {date}\n"
+            f"Extracted phone: 416-555-1234\n\nTranscript:\n{name} message.",
+            encoding="utf-8",
+        )
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+    params = (
+        "date=2026-11-06&month=2026-11&priority=high"
+        "&date_from=2026-11-05&date_to=2026-11-07&phone=4165551234"
+    )
+    page = client.get(f"/?{params}").data
+    assert b"Messages from 2026-11-05 to 2026-11-07" in page
+    assert b"first message." in page and b"last message." in page
+    for name in (b"early", b"normal", b"late", b"undated"):
+        assert name + b" message." not in page
+    assert b'aria-pressed="true">Priority messages only</button>' in page
+    assert b'aria-label="2026-11-05, 1 transcripts"' in page
+    assert b'aria-label="2026-11-06, 0 transcripts"' in page
+    assert b'name="date_from" value="2026-11-05"' in page
+    assert b'name="date_to" value="2026-11-07"' in page
+    day_label = page.index(b'aria-label="2026-11-05, 1 transcripts"')
+    day_link = page[page.rfind(b"<a href=", 0, day_label):day_label]
+    assert b"priority=high" in day_link
+    assert b"date_from=" not in day_link and b"date_to=" not in day_link
+    record_id = parse_transcript(tmp_path / "first.txt").record_id
+    assert b"priority=high" in page and b"date_from=2026-11-05" in page
+    detail = client.get(f"/transcript/{record_id}?{params}").data
+    assert b"priority=high" in detail and b"date_to=2026-11-07" in detail
+    api = client.get(
+        "/api/transcripts?priority=high&date_from=2026-11-05"
+        "&date_to=2026-11-07&phone=4165551234"
+    ).get_json()
+    assert {item["filename"] for item in api} == {"first.txt", "last.txt"}
+
+    day_page = client.get("/?date=2026-11-06&priority=high").data
+    assert b"Messages for 2026-11-06" in day_page
+    assert b"normal message." not in day_page
+    assert b"No transcripts match this day and these filters." in day_page
+    all_page = client.get("/?date=2026-11-06").data
+    assert b"normal message." in all_page
+
+
+@pytest.mark.parametrize(
+    ("params", "expected"),
+    [
+        ("date_from=2026-11-06", {"later.txt"}),
+        ("date_to=2026-11-05", {"earlier.txt"}),
+    ],
+)
+def test_date_range_supports_single_bound_and_excludes_undated(tmp_path, params, expected):
+    for name, date in (("earlier", "November 05, 2026"), ("later", "November 06, 2026")):
+        (tmp_path / f"{name}.txt").write_text(
+            f"Voicemail date: {date}\n\nTranscript:\n{name}.", encoding="utf-8"
+        )
+    (tmp_path / "undated.txt").write_text("Undated.", encoding="utf-8")
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+    assert {
+        record["filename"] for record in client.get(f"/api/transcripts?{params}").get_json()
+    } == expected
+
+
+def test_priority_filter_selects_latest_or_undated_match(tmp_path):
+    (tmp_path / "undated.txt").write_text(
+        "Priority: Urgent\n\nTranscript:\nUndated message.", encoding="utf-8"
+    )
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+    page = client.get(
+        "/?date=2026-11-05&priority=high&find_latest=1", follow_redirects=True
+    ).data
+    assert b"Undated messages" in page
+    assert b"Undated message." in page
+    (tmp_path / "dated.txt").write_text(
+        "Priority: High\nVoicemail date: November 06, 2026\n\n"
+        "Transcript:\nDated message.",
+        encoding="utf-8",
+    )
+    page = client.get(
+        "/?date=2026-11-05&priority=high&find_latest=1", follow_redirects=True
+    ).data
+    assert b"Messages for 2026-11-06" in page
+    assert b"Dated message." in page
+
+
+@pytest.mark.parametrize("params", [
+    "date_from=2026-02-30", "date_to=20261105",
+    "date_from=2026-11-07&date_to=2026-11-05", "priority=invalid",
+])
+def test_invalid_message_filters_are_rejected(tmp_path, params):
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+    assert client.get(f"/?{params}").status_code == 400
+    assert client.get(f"/api/transcripts?{params}").status_code == 400
+
+
 @pytest.mark.parametrize("time", ["", "invalid"])
 def test_sort_uses_received_time_when_voicemail_time_unavailable(tmp_path, time, caplog):
     (tmp_path / "fallback.txt").write_text(

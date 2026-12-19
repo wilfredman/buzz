@@ -169,6 +169,9 @@
     .calendar .count { color: #65828a; font-size: .68rem; line-height: 1; }
     .calendar a[aria-current="date"] .count { color: #d7f3f0; }
     .undated-link { display: inline-block; margin-top: .8rem; font-size: .84rem; }
+    .priority-filter { margin-top: .8rem; }
+    .priority-filter button { width: 100%; }
+    .priority-filter button[aria-pressed="true"] { background: #a64b0b; }
     .messages-column { grid-area: messages; min-width: 0; }
     .search-panel { grid-area: search; margin: 0; padding: 1rem; }
     .search-panel label {
@@ -482,7 +485,7 @@
         </div>
       </div>
       <nav class="header-actions" aria-label="Account options">
-        <a class="settings-button" href="{{ url_for('settings', date=date, month=month, q=query, phone=phone, gmail_id=gmail_id, sort=sort_order) }}">Settings</a>
+        <a class="settings-button" href="{{ url_for('settings', date=date, month=month, q=query, phone=phone, gmail_id=gmail_id, sort=sort_order, **filter_args) }}">Settings</a>
         <form class="logout-form" method="post" action="{{ url_for('logout') }}">
           <input type="hidden" name="csrf_token" value="{{ logout_token }}">
           <button type="submit">Sign out</button>
@@ -514,11 +517,11 @@
         <div class="calendar">
           <nav aria-label="Choose month">
             {% if previous_month %}
-            <a href="{{ url_for('index', date=date, month=previous_month, q=query, phone=phone, gmail_id=gmail_id, sort=sort_order) }}">Previous</a>
+            <a href="{{ url_for('index', date=date, month=previous_month, q=query, phone=phone, gmail_id=gmail_id, sort=sort_order, **filter_args) }}">Previous</a>
             {% else %}<span></span>{% endif %}
             <h2>{{ month_date.strftime('%B %Y') }}</h2>
             {% if next_month %}
-            <a href="{{ url_for('index', date=date, month=next_month, q=query, phone=phone, gmail_id=gmail_id, sort=sort_order) }}">Next</a>
+            <a href="{{ url_for('index', date=date, month=next_month, q=query, phone=phone, gmail_id=gmail_id, sort=sort_order, **filter_args) }}">Next</a>
             {% else %}<span></span>{% endif %}
           </nav>
           <p class="calendar-note">Select a day to view its messages.</p>
@@ -530,7 +533,7 @@
               {% for day in week %}
               <td>
                 {% if day %}
-                <a href="{{ url_for('index', date=day.isoformat(), month=month, q=query, phone=phone, gmail_id=gmail_id, sort=sort_order) }}"
+                <a href="{{ url_for('index', date=day.isoformat(), month=month, q=query, phone=phone, gmail_id=gmail_id, sort=sort_order, priority='high' if priority_only else none) }}"
                    aria-label="{{ day.isoformat() }}, {{ date_counts.get(day, 0) }} transcripts"
                    {% if day.isoformat() == date %}aria-current="date"{% endif %}>
                   {{ day.day }}{% if date_counts.get(day) %}<span class="count">{{ date_counts[day] }}</span>{% endif %}
@@ -543,20 +546,36 @@
             </tbody>
           </table>
           {% if date_counts.get(none) %}
-          <a class="undated-link" href="{{ url_for('index', date='undated', month=month, q=query, phone=phone, gmail_id=gmail_id, sort=sort_order) }}">Undated messages ({{ date_counts[none] }})</a>
+          <a class="undated-link" href="{{ url_for('index', date='undated', month=month, q=query, phone=phone, gmail_id=gmail_id, sort=sort_order, **filter_args) }}">Undated messages ({{ date_counts[none] }})</a>
           {% endif %}
         </div>
+        <form class="priority-filter" method="get">
+          <input type="hidden" name="date" value="{{ date }}">
+          <input type="hidden" name="month" value="{{ month }}">
+          <input type="hidden" name="q" value="{{ query }}">
+          <input type="hidden" name="phone" value="{{ phone }}">
+          <input type="hidden" name="gmail_id" value="{{ gmail_id }}">
+          <input type="hidden" name="sort" value="{{ sort_order }}">
+          <input type="hidden" name="date_from" value="{{ date_from }}">
+          <input type="hidden" name="date_to" value="{{ date_to }}">
+          {% if not priority_only %}<input type="hidden" name="find_latest" value="1">{% endif %}
+          <button type="submit" name="priority" value="{{ '' if priority_only else 'high' }}"
+                  aria-pressed="{{ 'true' if priority_only else 'false' }}">Priority messages only</button>
+        </form>
       </section>
 
       <form class="search-panel panel" method="get">
         <input type="hidden" name="date" value="{{ date }}">
         <input type="hidden" name="month" value="{{ month }}">
         <input type="hidden" name="find_latest" value="1">
+        {% if priority_only %}<input type="hidden" name="priority" value="high">{% endif %}
         <label for="message-search">Find a message</label>
         <div class="search-controls">
           <input id="message-search" name="q" value="{{ query }}" placeholder="Search transcript text">
           <input name="phone" value="{{ phone }}" placeholder="Phone number" aria-label="Phone number">
           <input name="gmail_id" value="{{ gmail_id }}" placeholder="Gmail message ID" aria-label="Gmail message ID">
+          <label for="date-from">From date<input type="date" id="date-from" name="date_from" value="{{ date_from }}"></label>
+          <label for="date-to">To date<input type="date" id="date-to" name="date_to" value="{{ date_to }}"></label>
           <select name="sort" aria-label="Sort messages by date">
             <option value="newest" {% if sort_order == 'newest' %}selected{% endif %}>Newest first</option>
             <option value="oldest" {% if sort_order == 'oldest' %}selected{% endif %}>Oldest first</option>
@@ -568,7 +587,7 @@
 
       <details class="reprocess-panel">
         <summary>Reprocess a Gmail message</summary>
-        <form method="post" action="{{ url_for('reprocess_gmail_message', date=date, month=month, q=query, phone=phone, gmail_id=gmail_id, sort=sort_order) }}"
+        <form method="post" action="{{ url_for('reprocess_gmail_message', date=date, month=month, q=query, phone=phone, gmail_id=gmail_id, sort=sort_order, **filter_args) }}"
               onsubmit="return confirm('Reprocess this Gmail message?');">
           <input name="message_id" required placeholder="Gmail message ID" aria-label="Gmail message ID">
           <input type="hidden" name="reprocess_token" value="{{ reprocess_token }}">
@@ -581,10 +600,10 @@
         <article>
           <header class="messages-heading">
             <div>
-              <h2>{% if date == 'undated' %}Undated messages{% else %}Messages for {{ date }}{% endif %}</h2>
+              <h2>{% if date_from or date_to %}Messages{% if date_from %} from {{ date_from }}{% endif %}{% if date_to %} to {{ date_to }}{% endif %}{% elif date == 'undated' %}Undated messages{% else %}Messages for {{ date }}{% endif %}</h2>
               <p class="result-count">{{ records|length }} of {{ total }} messages shown</p>
             </div>
-            <span class="date-label">{% if date == 'undated' %}No date{% else %}{{ month_date.strftime('%b %Y') }}{% endif %}</span>
+            {% if not date_from and not date_to %}<span class="date-label">{% if date == 'undated' %}No date{% else %}{{ month_date.strftime('%b %Y') }}{% endif %}</span>{% endif %}
           </header>
           <div class="message-list">
             {% for record in records %}

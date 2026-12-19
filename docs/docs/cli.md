@@ -339,8 +339,12 @@ date filtering, phone filtering, transcript detail pages, and exact Gmail
 message reprocessing. The calendar initially shows today's transcripts in the
 server's local time zone; select another day or navigate months to view its
 transcripts. The calendar uses the voicemail date when available, otherwise
-the received date, email date, or source creation date. Text and phone searches
-apply to the selected day. Messages with an elevated email priority appear
+the received date, email date, or source creation date. Use **From date** and
+**To date** to show matching messages across an inclusive date range; either
+bound may be left blank. Selecting a calendar day returns to single-day view.
+Use **Priority messages only** to show elevated-priority messages, including
+in a date range. Text and phone searches combine with these filters.
+Messages with an elevated email priority appear
 first and are highlighted; normal, low, and missing priorities follow.
 Within each group, listings sort newest first by voicemail date and
 time by default, using the displayed wall-clock values without assuming a
