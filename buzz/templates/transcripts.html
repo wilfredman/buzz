@@ -187,6 +187,13 @@
       align-items: end;
       gap: .65rem;
     }
+    .date-range {
+      grid-column: 1 / -1;
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: .65rem;
+    }
+    .date-range label { min-width: 0; }
     .search-controls input, .search-controls select {
       width: 100%;
       min-width: 0;
@@ -574,8 +581,10 @@
           <input id="message-search" name="q" value="{{ query }}" placeholder="Search transcript text">
           <input name="phone" value="{{ phone }}" placeholder="Phone number" aria-label="Phone number">
           <input name="gmail_id" value="{{ gmail_id }}" placeholder="Gmail message ID" aria-label="Gmail message ID">
-          <label for="date-from">From date<input type="date" id="date-from" name="date_from" value="{{ date_from }}"></label>
-          <label for="date-to">To date<input type="date" id="date-to" name="date_to" value="{{ date_to }}"></label>
+          <div class="date-range">
+            <label for="date-from">From date<input type="date" id="date-from" name="date_from" value="{{ date_from }}"></label>
+            <label for="date-to">To date<input type="date" id="date-to" name="date_to" value="{{ date_to }}"></label>
+          </div>
           <select name="sort" aria-label="Sort messages by date">
             <option value="newest" {% if sort_order == 'newest' %}selected{% endif %}>Newest first</option>
             <option value="oldest" {% if sort_order == 'oldest' %}selected{% endif %}>Oldest first</option>
