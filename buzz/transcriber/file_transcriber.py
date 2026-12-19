@@ -143,6 +143,7 @@ class FileTranscriber(QObject):
                 ),
                 voicemail_date=self.transcription_task.file_transcription_options.voicemail_date,
                 voicemail_time=self.transcription_task.file_transcription_options.voicemail_time,
+                voicemail_priority=self.transcription_task.file_transcription_options.voicemail_priority,
                 include_details=(
                     output_format == OutputFormat.TXT
                     and self.transcription_task.file_transcription_options.include_txt_details
@@ -344,6 +345,7 @@ def write_output(
     received_datetime: datetime.datetime | None = None,
     voicemail_date: str | None = None,
     voicemail_time: str | None = None,
+    voicemail_priority: str | None = None,
 ):
     logging.debug(
         "Writing transcription output, path = %s, output format = %s, number of segments = %s",
@@ -369,6 +371,7 @@ def write_output(
                         received_datetime,
                         voicemail_date,
                         voicemail_time,
+                        voicemail_priority,
                     )
                 )
                 file.write("\n\nTranscript:\n")
@@ -413,6 +416,7 @@ def _format_txt_details(
     received_datetime: datetime.datetime | None,
     voicemail_date: str | None,
     voicemail_time: str | None,
+    voicemail_priority: str | None,
 ) -> str:
     transcript = " ".join(segment.text.strip() for segment in segments)
     lines = []
@@ -429,6 +433,9 @@ def _format_txt_details(
 
     if source_datetime:
         lines.append(f"Email date: {source_datetime.isoformat(' ')}")
+
+    if voicemail_priority:
+        lines.append(f"Priority: {voicemail_priority}")
 
     transcribed_datetime = datetime.datetime.now().astimezone()
     lines.append(

@@ -201,12 +201,25 @@ The command downloads only supported audio/video attachments. The email's
 is written separately as `Received date:` in the processing computer's local
 timezone. When call information in the email body includes a valid date and
 time, they are written as `Voicemail date:` and `Voicemail time:` without an
-assumed timezone. Older transcripts retain their original email date (usually
+assumed timezone. The email's call-information priority is saved as `Priority:`
+when present. Older transcripts retain their original email date (usually
 the sender's `Date` header, or Gmail's `internalDate` when it was unavailable);
 reprocess a message to add the new fields.
 Extracted dates, times, and phone numbers are best-effort matches from the
 transcript text. Spoken dates without a year are shown as written; the app
 does not infer a year or resolve relative dates.
+
+To recover priority for existing Gmail-linked TXT transcripts, stop the
+listener and any other process editing the transcripts, then run:
+
+```shell
+buzz gmail-priority-backfill --directory "C:\path\to\transcripts"
+```
+
+The command uses the configured Gmail credentials, reads the original email
+bodies without retranscribing audio, and updates files missing priority.
+Messages without a Gmail ID or a priority cannot be recovered; Gmail or file
+errors are reported and the command can be rerun.
 
 ### Private transcript web app
 
@@ -327,7 +340,9 @@ message reprocessing. The calendar initially shows today's transcripts in the
 server's local time zone; select another day or navigate months to view its
 transcripts. The calendar uses the voicemail date when available, otherwise
 the received date, email date, or source creation date. Text and phone searches
-apply to the selected day. Listings sort newest first by voicemail date and
+apply to the selected day. Messages with an elevated email priority appear
+first and are highlighted; normal, low, and missing priorities follow.
+Within each group, listings sort newest first by voicemail date and
 time by default, using the displayed wall-clock values without assuming a
 voicemail timezone. When the voicemail date or time is unavailable, the
 corresponding received, email, or source time is used; a date without any

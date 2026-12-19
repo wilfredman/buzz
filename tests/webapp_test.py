@@ -396,6 +396,42 @@ def test_transcripts_sort_by_voicemail_date_and_time(tmp_path):
     ]
 
 
+@pytest.mark.parametrize("sort", ["newest", "oldest"])
+def test_high_priority_messages_are_highlighted_and_sorted_first(tmp_path, sort):
+    for name, priority, time in (
+        ("normal", "Normal", "03:00 PM"),
+        ("urgent", "Urgent", "01:00 PM"),
+        ("high", "HIGH", "02:00 PM"),
+        ("unknown", "", "04:00 PM"),
+    ):
+        (tmp_path / f"{name}.txt").write_text(
+            f"Priority: {priority}\nVoicemail date: November 05, 2026\n"
+            f"Voicemail time: {time}\n\nTranscript:\n{name} message.",
+            encoding="utf-8",
+        )
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+    page = client.get(f"/?date=2026-11-05&sort={sort}").data
+    messages = [part.split(b"</section>", 1)[0] for part in page.split(
+        b'<section class="transcript'
+    )[1:]]
+    expected = ["high", "urgent", "unknown", "normal"] if sort == "newest" else [
+        "urgent", "high", "normal", "unknown"
+    ]
+    assert len(messages) == 4
+    for message, name in zip(messages, expected):
+        assert f"{name} message.".encode() in message
+        assert (b"priority-message" in message) == (name in {"high", "urgent"})
+    assert b"Priority: Urgent" in messages[expected.index("urgent")]
+    assert b"Priority: Normal" in messages[expected.index("normal")]
+    urgent_id = parse_transcript(tmp_path / "urgent.txt").record_id
+    assert b"<dt>Priority</dt><dd>Urgent</dd>" in client.get(
+        f"/transcript/{urgent_id}"
+    ).data
+    data = client.get(f"/api/transcripts?sort={sort}").get_json()
+    assert [item["filename"] for item in data] == [f"{name}.txt" for name in expected]
+    assert data[0]["voicemail_priority"] in ("HIGH", "Urgent")
+
+
 @pytest.mark.parametrize("time", ["", "invalid"])
 def test_sort_uses_received_time_when_voicemail_time_unavailable(tmp_path, time, caplog):
     (tmp_path / "fallback.txt").write_text(

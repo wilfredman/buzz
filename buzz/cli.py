@@ -222,6 +222,7 @@ def _add_transcription_tasks(
     received_datetimes: typing.Optional[typing.List[typing.Optional[datetime.datetime]]] = None,
     voicemail_dates: typing.Optional[typing.List[typing.Optional[str]]] = None,
     voicemail_times: typing.Optional[typing.List[typing.Optional[str]]] = None,
+    voicemail_priorities: typing.Optional[typing.List[typing.Optional[str]]] = None,
 ):
     for index, file_path in enumerate(file_paths):
         path_is_url = is_url(file_path)
@@ -236,6 +237,7 @@ def _add_transcription_tasks(
             received_datetime=received_datetimes[index] if received_datetimes else None,
             voicemail_date=voicemail_dates[index] if voicemail_dates else None,
             voicemail_time=voicemail_times[index] if voicemail_times else None,
+            voicemail_priority=voicemail_priorities[index] if voicemail_priorities else None,
         )
         transcription_task = FileTranscriptionTask(
             file_path=file_path if not path_is_url else None,
@@ -472,6 +474,7 @@ def _handle_gmail_command(app, parser: QCommandLineParser):
         received_datetimes=[attachment.received_datetime for attachment in attachments],
         voicemail_dates=[attachment.voicemail_date for attachment in attachments],
         voicemail_times=[attachment.voicemail_time for attachment in attachments],
+        voicemail_priorities=[attachment.voicemail_priority for attachment in attachments],
         display_names=[attachment.filename for attachment in attachments],
         identify_speakers=identify_speakers,
         speaker_count=speaker_count,

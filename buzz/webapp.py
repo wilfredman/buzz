@@ -59,9 +59,17 @@ class TranscriptRecord:
     transcribed_date: str = ""
     voicemail_date: str = ""
     voicemail_time: str = ""
+    voicemail_priority: str = ""
     caller_name: str = ""
     patient_name: str = ""
     related_name: str = ""
+
+    @property
+    def high_priority(self) -> bool:
+        priority = self.voicemail_priority.strip().casefold()
+        return bool(priority) and priority not in {
+            "normal", "low", "none", "standard", "routine", "ordinary",
+        }
 
     @property
     def gmail_attachment_filename(self) -> str | None:
@@ -90,6 +98,7 @@ class TranscriptRecord:
                 self.received_date,
                 self.voicemail_date,
                 self.voicemail_time,
+                self.voicemail_priority,
                 self.extracted_date,
                 self.extracted_time,
                 self.extracted_phone,
@@ -135,6 +144,7 @@ def parse_transcript(path: Path) -> TranscriptRecord:
         ),
         voicemail_date=metadata.get("Voicemail date", ""),
         voicemail_time=metadata.get("Voicemail time", ""),
+        voicemail_priority=metadata.get("Priority", ""),
         gmail_message_id=metadata.get("Gmail message ID", ""),
         extracted_date=metadata.get("Extracted date", ""),
         extracted_time=metadata.get("Extracted time", ""),
@@ -814,11 +824,12 @@ def _sort_records(
 ) -> list[TranscriptRecord]:
     if sort_order not in ("newest", "oldest"):
         sort_order = "newest"
-    return sorted(
+    dated_records = sorted(
         records,
         key=_record_timestamp,
         reverse=sort_order == "newest",
     )
+    return sorted(dated_records, key=lambda record: record.high_priority, reverse=True)
 
 
 def _record_timestamp(record: TranscriptRecord) -> datetime.datetime:
@@ -857,6 +868,7 @@ def _record_to_dict(record: TranscriptRecord) -> dict[str, Any]:
         "received_date": record.received_date,
         "voicemail_date": record.voicemail_date,
         "voicemail_time": record.voicemail_time,
+        "voicemail_priority": record.voicemail_priority,
         "gmail_message_id": record.gmail_message_id,
         "extracted_date": record.extracted_date,
         "extracted_time": record.extracted_time,

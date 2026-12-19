@@ -259,14 +259,16 @@ def test_download_gmail_attachment_uses_email_date(tmp_path):
     assert (tmp_path / "message-123-voicemail.mp3").read_bytes() == b"voicemail"
 
 
-@pytest.mark.parametrize("mime_type, body", [
+@pytest.mark.parametrize("mime_type, body, priority", [
     ("text/plain", "> Call information\n> Date | November 05, 2026\n> Time | 01:53 PM\n"
-     "> Length | 00:49\n> Priority | Normal"),
+     "> Length | 00:49\n> Priority | Normal", "Normal"),
     ("text/html", "<h2>Call information</h2><table><tr><td>Date</td>"
      "<td>November 05, 2026</td></tr><tr><td>Time</td><td>01:53 PM</td>"
-     "</tr></table>"),
+     "</tr><tr><th>Priority</th>\r\n     <td>Urgent</td></tr></table>", "Urgent"),
 ])
-def test_gmail_attachment_uses_received_time_and_call_information(tmp_path, mime_type, body):
+def test_gmail_attachment_uses_received_time_and_call_information(
+    tmp_path, mime_type, body, priority
+):
     service = MagicMock()
     message = {
         "internalDate": "1793880000000",
@@ -290,6 +292,86 @@ def test_gmail_attachment_uses_received_time_and_call_information(tmp_path, mime
     assert attachment.email_datetime.date() == datetime.date(2026, 11, 4)
     assert attachment.voicemail_date == "November 05, 2026"
     assert attachment.voicemail_time == "01:53 PM"
+    assert attachment.voicemail_priority == priority
+
+
+def test_gmail_priority_can_be_read_without_valid_date(tmp_path):
+    service = MagicMock()
+    body = b"Call information\nDate | invalid\nPriority | High\nLength | 00:49"
+    service.users.return_value.messages.return_value.get.return_value.execute.return_value = {
+        "internalDate": "1793880000000",
+        "payload": {
+            "parts": [
+                {"mimeType": "text/plain", "body": {"data": base64.urlsafe_b64encode(body).decode()}},
+                {"filename": "voice.mp3", "body": {"data": "YXVkaW8="}},
+            ],
+        },
+    }
+    attachment = download_message_attachments(service, "message-1", str(tmp_path))[0]
+    assert attachment.voicemail_priority == "High"
+    assert attachment.voicemail_date is None
+
+
+def test_gmail_priority_falls_back_to_html_when_plain_text_omits_it(tmp_path):
+    service = MagicMock()
+    plain = b"Call information\nDate | November 05, 2026\nTime | 01:53 PM"
+    html = (
+        b"<h2>Call information</h2><table><tr>"
+        b"<td>Priority</td><td>High</td></tr></table>"
+    )
+    service.users.return_value.messages.return_value.get.return_value.execute.return_value = {
+        "internalDate": "1793880000000",
+        "payload": {
+            "parts": [
+                {"mimeType": "text/plain", "body": {"data": base64.urlsafe_b64encode(plain).decode()}},
+                {"mimeType": "text/html", "body": {"data": base64.urlsafe_b64encode(html).decode()}},
+                {"filename": "voice.mp3", "body": {"data": "YXVkaW8="}},
+            ],
+        },
+    }
+    attachment = download_message_attachments(service, "message-1", str(tmp_path))[0]
+    assert attachment.voicemail_date == "November 05, 2026"
+    assert attachment.voicemail_priority == "High"
+
+
+def test_backfill_priority_preserves_transcript_and_reuses_gmail_lookup(tmp_path, monkeypatch):
+    from buzz.gmail_priority import backfill_priorities
+
+    original = "Gmail message ID: message-1\r\n\r\nTranscript:\r\nOriginal text.\r\n"
+    for name in ("first.txt", "second.txt"):
+        (tmp_path / name).write_bytes(original.encode())
+    (tmp_path / "unknown.txt").write_text(
+        "Gmail message ID: message-2\n\nTranscript:\nUnknown.", encoding="utf-8"
+    )
+    calls = []
+
+    def priority(service, message_id):
+        calls.append(message_id)
+        return "Urgent" if message_id == "message-1" else None
+
+    monkeypatch.setattr("buzz.gmail_priority.get_message_voicemail_priority", priority)
+    assert backfill_priorities(str(tmp_path), object()) == (2, 1, 0)
+    assert calls == ["message-1", "message-2"]
+    expected = original.replace("\r\n\r\nTranscript:", "\r\nPriority: Urgent\r\n\r\nTranscript:")
+    assert (tmp_path / "first.txt").read_bytes() == expected.encode()
+    assert (tmp_path / "second.txt").read_bytes() == expected.encode()
+    assert backfill_priorities(str(tmp_path), object()) == (0, 1, 0)
+
+
+def test_backfill_reports_gmail_errors_without_changing_transcript(tmp_path, monkeypatch, caplog):
+    from buzz.gmail_priority import backfill_priorities
+
+    path = tmp_path / "message.txt"
+    content = "Gmail message ID: message-1\n\nTranscript:\nOriginal."
+    path.write_text(content, encoding="utf-8")
+
+    def fail(service, message_id):
+        raise GmailError("Gmail unavailable")
+
+    monkeypatch.setattr("buzz.gmail_priority.get_message_voicemail_priority", fail)
+    assert backfill_priorities(str(tmp_path), object()) == (0, 0, 1)
+    assert path.read_text(encoding="utf-8") == content
+    assert "Gmail unavailable" in caplog.text
 
 
 @pytest.mark.parametrize("internal_date", [None, "invalid"])

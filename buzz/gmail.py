@@ -150,6 +150,7 @@ class GmailAttachment:
     received_datetime: datetime.datetime | None = None
     voicemail_date: str | None = None
     voicemail_time: str | None = None
+    voicemail_priority: str | None = None
 
 
 def _load_or_migrate_secret(
@@ -281,7 +282,9 @@ def download_message_attachments(
         return []
     email_datetime = _get_email_datetime(message)
     received_datetime = _get_received_datetime(message)
-    voicemail_date, voicemail_time = _get_voicemail_datetime(service, message_id, message)
+    voicemail_date, voicemail_time, voicemail_priority = _get_voicemail_metadata(
+        service, message_id, message
+    )
     attachments = []
     for part in parts:
         filename = part["filename"]
@@ -302,6 +305,7 @@ def download_message_attachments(
                 received_datetime=received_datetime,
                 voicemail_date=voicemail_date,
                 voicemail_time=voicemail_time,
+                voicemail_priority=voicemail_priority,
             )
         )
     return attachments
@@ -541,13 +545,22 @@ class _HTMLText(HTMLParser):
         self.parts: list[str] = []
 
     def handle_data(self, data: str) -> None:
-        self.parts.append(data)
+        if data.strip():
+            self.parts.append(data.strip())
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in ("td", "th"):
+            self.parts.append("|")
+        elif tag in ("tr", "p", "div", "br"):
+            self.parts.append("\n")
 
 
-def _get_voicemail_datetime(
+def _get_voicemail_metadata(
     service: Any, message_id: str, message: dict[str, Any]
-) -> tuple[str | None, str | None]:
+) -> tuple[str | None, str | None, str | None]:
     parts = list(_iter_parts(message.get("payload", {})))
+    voicemail_date = voicemail_time = voicemail_priority = None
+    found_section = False
     for mime_type in ("text/plain", "text/html"):
         for part in parts:
             if part.get("mimeType", "").lower() != mime_type or part.get("filename"):
@@ -572,17 +585,26 @@ def _get_voicemail_datetime(
                 text = " ".join(parser.parts)
             else:
                 text = re.sub(r"(?m)^\s*(?:>\s*)+", "", text)
-            text = " ".join(text.split())
             section = re.search(r"\bcall\s+information\b", text, re.IGNORECASE)
             if not section:
                 continue
+            found_section = True
+            section_text = text[section.end():]
+            if voicemail_priority is None:
+                priority_match = re.search(
+                    r"\bpriority[ \t]*(?:[|:][ \t]*)?([a-z][a-z-]*)\b",
+                    section_text, re.IGNORECASE,
+                )
+                if priority_match:
+                    voicemail_priority = priority_match.group(1)
+            text = " ".join(section_text.split())
             match = re.search(
                 r"\bdate\s*[|:]?\s*([a-z]+\s+\d{1,2},\s*\d{4})"
-                r"\s+time\s*[|:]?\s*(\d{1,2}:\d{2}\s*[ap]m)\b",
-                text[section.end():],
+                r"[\s|]+time\s*[|:]?\s*(\d{1,2}:\d{2}\s*[ap]m)\b",
+                text,
                 re.IGNORECASE,
             )
-            if match:
+            if match and voicemail_date is None:
                 date, time = match.groups()
                 try:
                     datetime.datetime.strptime(date, "%B %d, %Y")
@@ -590,9 +612,17 @@ def _get_voicemail_datetime(
                 except ValueError:
                     pass
                 else:
-                    return date, time
-            logging.warning("Could not read a valid voicemail date and time from call information")
-    return None, None
+                    voicemail_date, voicemail_time = date, time
+            if voicemail_date and voicemail_priority:
+                return voicemail_date, voicemail_time, voicemail_priority
+    if voicemail_date is None and found_section:
+        logging.warning("Could not read a valid voicemail date and time from call information")
+    return voicemail_date, voicemail_time, voicemail_priority
+
+
+def get_message_voicemail_priority(service: Any, message_id: str) -> str | None:
+    message = _get_message(service, message_id)
+    return _get_voicemail_metadata(service, message_id, message)[2]
 
 
 def create_gmail_temp_directory() -> tempfile.TemporaryDirectory[str]:

@@ -127,6 +127,11 @@ def main():
 
         sys.exit(run_gmail_listener(sys.argv[2:]))
 
+    if len(sys.argv) > 1 and sys.argv[1] == "gmail-priority-backfill":
+        from buzz.gmail_priority import run_priority_backfill
+
+        sys.exit(run_priority_backfill(sys.argv[2:]))
+
     if "--headless" in sys.argv or (
         len(sys.argv) > 1 and sys.argv[1] == "gmail"
     ):

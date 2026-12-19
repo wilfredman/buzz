@@ -21,6 +21,7 @@
     {% if record.source_file %}<dt>Source file</dt><dd>{{ record.source_file }}</dd>{% endif %}
     {% if record.source_created %}<dt>Source created</dt><dd>{{ record.source_created }}</dd>{% endif %}
     {% if record.source_modified %}<dt>Source modified</dt><dd>{{ record.source_modified }}</dd>{% endif %}
+    {% if record.voicemail_priority %}<dt>Priority</dt><dd>{{ record.voicemail_priority }}</dd>{% endif %}
   </dl>
   {% include "_voicemail_metadata.html" %}
   {% if record.gmail_attachment_filename %}

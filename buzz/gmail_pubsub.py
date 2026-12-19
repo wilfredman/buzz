@@ -269,6 +269,7 @@ class GmailHistoryProcessor:
                     received_datetime=attachment.received_datetime,
                     voicemail_date=attachment.voicemail_date,
                     voicemail_time=attachment.voicemail_time,
+                    voicemail_priority=attachment.voicemail_priority,
                 )
                 for attachment, output_directory in zip(attachments, output_directories)
             ]
@@ -387,6 +388,7 @@ def create_transcription_task(
     received_datetime: datetime.datetime | None = None,
     voicemail_date: str | None = None,
     voicemail_time: str | None = None,
+    voicemail_priority: str | None = None,
 ) -> FileTranscriptionTask:
     model = TranscriptionModel(
         model_type=gmail_model_type(model_engine), whisper_model_size=model_size,
@@ -416,6 +418,7 @@ def create_transcription_task(
             received_datetime=received_datetime,
             voicemail_date=voicemail_date,
             voicemail_time=voicemail_time,
+            voicemail_priority=voicemail_priority,
         ),
         output_directory=output_directory,
         display_name=filename,
