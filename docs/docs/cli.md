@@ -345,7 +345,8 @@ Calendar dates and record IDs are indexed; arbitrary substring searches still
 scan the cached text.
 
 For Gmail listener transcripts with a message ID and source filename, use
-**Download to play original audio/video** to play the attachment on the page.
+**Download to play** in the message list or **Download to play original
+audio/video** on the details page to play the attachment.
 This retrieves it from Gmail and requires Gmail authorization, network access,
 and a browser that supports the audio format. Older transcripts without the
 required metadata cannot provide the player.

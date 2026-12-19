@@ -3,7 +3,6 @@
     <tbody>
       <tr>
         {% if show_list_actions %}
-        <td><a href="{{ url_for('transcript_detail', record_id=record.record_id, date=date, month=month, q=query, phone=phone, gmail_id=gmail_id, sort=sort_order) }}">Details</a></td>
         <td>
           {% if record.gmail_attachment_filename %}
           {% include "_attachment_player.html" %}
@@ -29,6 +28,17 @@
           <strong>Transcribed date</strong><br>{{ record.transcribed_date or "Not provided" }}
         </td>
         <td><strong>Gmail message ID</strong><br>{{ record.gmail_message_id or "Not provided" }}</td>
+        {% if show_list_actions %}
+        <td>
+          <a class="details-link" href="{{ url_for('transcript_detail', record_id=record.record_id, date=date, month=month, q=query, phone=phone, gmail_id=gmail_id, sort=sort_order) }}"
+             aria-label="View transcript details" title="View transcript details">
+            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M6 3h8l4 4v14H6z"></path>
+              <path d="M14 3v4h4M9 12h6M9 16h6"></path>
+            </svg>
+          </a>
+        </td>
+        {% endif %}
       </tr>
     </tbody>
   </table>

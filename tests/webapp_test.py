@@ -290,10 +290,10 @@ def test_voicemail_names_are_extracted_and_shown_in_name_column(tmp_path):
     row = response.data.split(b'<div class="metadata-table">', 1)[1]
     cells = [cell.split(b"</td>", 1)[0] for cell in row.split(b"<td>")[1:]]
     assert len(cells) == 8
-    assert b"<strong>Name</strong>" in cells[2]
-    assert b"Caller: Alex Morgan" in cells[2]
-    assert b"Patient: Jamie Lee" in cells[2]
-    assert b"Voicemail date" in cells[3]
+    assert b"<strong>Name</strong>" in cells[1]
+    assert b"Caller: Alex Morgan" in cells[1]
+    assert b"Patient: Jamie Lee" in cells[1]
+    assert b"Voicemail date" in cells[2]
 
 
 def test_voicemail_name_extraction_ignores_unlabeled_people(tmp_path):
@@ -358,7 +358,7 @@ def test_voicemail_related_name_is_shown_with_generic_label(tmp_path):
 
     response = client.get("/?date=2026-12-16")
     row = response.data.split(b'<div class="metadata-table">', 1)[1]
-    cell = row.split(b"<td>")[3].split(b"</td>", 1)[0]
+    cell = row.split(b"<td>")[2].split(b"</td>", 1)[0]
     assert record.related_name == "Alyssa Lorenza"
     assert b"Related: Alyssa Lorenza" in cell
     assert b"Patient:" not in cell
@@ -813,11 +813,12 @@ def test_web_app_plays_original_gmail_attachment(tmp_path, monkeypatch):
         b'<div class="metadata-table">', 1
     )[1].split(b"</tr>", 1)[0]
     cells = [cell.split(b"</td>", 1)[0] for cell in row.split(b"<td>")[1:]]
-    assert b">Details</a>" in cells[0]
-    assert f"/transcript/{record.record_id}?".encode() in cells[0]
-    assert b"q=voicemail" in cells[0]
-    assert b'<audio controls preload="none"' in cells[1]
-    assert url.encode() in cells[1]
+    assert b'aria-label="View transcript details"' in cells[-1]
+    assert b"<svg" in cells[-1]
+    assert f"/transcript/{record.record_id}?".encode() in cells[-1]
+    assert b"q=voicemail" in cells[-1]
+    assert b'<audio controls preload="none"' in cells[0]
+    assert url.encode() in cells[0]
     assert record.filename.encode() not in row
     response = client.get(url)
 
@@ -846,8 +847,8 @@ def test_web_app_attachment_unavailable_without_matching_metadata(tmp_path):
     assert b"Download to play" not in page_data
     row = page_data.split(b'<div class="metadata-table">', 1)[1].split(b"</tr>", 1)[0]
     cells = [cell.split(b"</td>", 1)[0] for cell in row.split(b"<td>")[1:]]
-    assert b">Details</a>" in cells[0]
-    assert not cells[1].strip()
+    assert b'aria-label="View transcript details"' in cells[-1]
+    assert not cells[0].strip()
     response = client.get(
         f"/transcript/{record.record_id}/attachment"
     )

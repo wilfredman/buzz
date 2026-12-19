@@ -1,5 +1,5 @@
 <div>
-  <p>Download to play original audio/video:</p>
+  <p>{% if show_list_actions %}Download to play:{% else %}Download to play original audio/video:{% endif %}</p>
   <audio controls preload="none" aria-label="Download to play original audio/video"
          src="/transcript/{{ record.record_id }}/attachment"
          onerror="this.nextElementSibling.hidden = false"></audio>
