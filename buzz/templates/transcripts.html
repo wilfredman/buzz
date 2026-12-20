@@ -22,6 +22,7 @@
       min-height: 100vh;
       margin: 0;
       padding: clamp(1.25rem, 3vw, 2.75rem);
+      padding-top: 1.25rem;
       background:
         radial-gradient(ellipse at 2% 0%, #d7eff0 0, transparent 34rem),
         #f1f7f8;
@@ -136,7 +137,7 @@
       background: #fff;
       box-shadow: 0 .6rem 1.8rem #244d5b0d;
     }
-    .calendar-panel { grid-area: calendar; padding: clamp(1rem, 2vw, 1.5rem); }
+    .calendar-panel { grid-area: calendar; padding: .75rem; }
     .calendar nav { display: flex; justify-content: space-between; align-items: center; gap: .75rem; }
     .calendar nav h2 { margin: 0; color: #203b4e; font-size: 1.12rem; }
     .calendar nav a, .undated-link, .metadata-table a {
@@ -146,13 +147,12 @@
     }
     .calendar nav a { font-size: .85rem; }
     .calendar nav a:hover, .undated-link:hover, .metadata-table a:hover { text-decoration: underline; }
-    .calendar-note { margin: .7rem 0 1rem; color: #72858f; font-size: .83rem; }
-    .calendar table { width: 100%; border-collapse: separate; border-spacing: .2rem; text-align: center; }
-    .calendar th { padding: .35rem 0; color: #748791; font-size: .72rem; font-weight: 700; }
-    .calendar td { height: 3.6rem; padding: 0; }
+    .calendar table { width: 100%; border-collapse: separate; border-spacing: .1rem; text-align: center; }
+    .calendar th { padding: .2rem 0; color: #748791; font-size: .72rem; font-weight: 700; }
+    .calendar td { height: 2rem; padding: 0; }
     .calendar td a {
       display: flex;
-      min-height: 3.25rem;
+      min-height: 2rem;
       height: 100%;
       flex-direction: column;
       justify-content: center;
@@ -168,26 +168,36 @@
     .calendar a[aria-current="date"]:hover { color: #fff; background: #116f73; }
     .calendar .count { color: #65828a; font-size: .68rem; line-height: 1; }
     .calendar a[aria-current="date"] .count { color: #d7f3f0; }
-    .undated-link { display: inline-block; margin-top: .8rem; font-size: .84rem; }
-    .priority-filter { margin-top: .8rem; }
+    .undated-link { display: inline-block; margin-top: .35rem; font-size: .84rem; }
+    .priority-filter { margin-top: .4rem; }
     .priority-filter button { width: 100%; }
     .priority-filter button[aria-pressed="true"] { background: #a64b0b; }
-    .followup-filter { display: grid; gap: .45rem; margin-top: .9rem; }
-    .followup-filter label { font-size: .82rem; font-weight: 700; }
+    .followup-filter {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: .2rem .4rem;
+      margin-top: .4rem;
+    }
+    .followup-filter label { grid-column: 1 / -1; font-size: .82rem; font-weight: 700; }
+    .followup-filter small { grid-column: 1 / -1; }
     .followup-filter select {
       width: 100%;
       min-width: 0;
-      padding: .6rem;
+      padding: .35rem .5rem;
       border: 1px solid #cbdadd;
       border-radius: .65rem;
       background: #fff;
       color: #203348;
     }
+    .priority-filter button, .followup-filter button {
+      min-height: 2.25rem;
+      padding: .4rem .65rem;
+    }
     .messages-column { grid-area: messages; min-width: 0; }
-    .search-panel { grid-area: search; margin: 0; padding: 1rem; }
+    .search-panel { grid-area: search; margin: 0; padding: .75rem; }
     .search-panel label {
       display: block;
-      margin: 0 0 .6rem;
+      margin: 0 0 .25rem;
       color: #385467;
       font-size: .82rem;
       font-weight: 700;
@@ -196,34 +206,34 @@
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
       align-items: end;
-      gap: .65rem;
+      gap: .35rem;
     }
     .date-range {
       grid-column: 1 / -1;
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: .65rem;
+      gap: .35rem;
     }
-    .date-range label { min-width: 0; }
+    .date-range label { min-width: 0; margin: 0; }
     .search-controls input, .search-controls select {
       width: 100%;
       min-width: 0;
-      min-height: 2.75rem;
-      padding: .65rem .75rem;
+      min-height: 2.25rem;
+      padding: .4rem .5rem;
       border: 1px solid #cbdadd;
       border-radius: .65rem;
       color: #203348;
       background: #fff;
     }
     .search-controls input::placeholder { color: #8a9ba2; }
-    .search-controls button { white-space: nowrap; }
+    .search-controls button { min-height: 2.25rem; padding: .4rem .5rem; white-space: nowrap; }
     .clear-search {
       display: inline-flex;
       width: 100%;
-      min-height: 2.75rem;
+      min-height: 2.25rem;
       align-items: center;
       justify-content: center;
-      padding: .65rem .75rem;
+      padding: .4rem .5rem;
       border: 1px solid #d5e2e5;
       border-radius: .65rem;
       color: #385467;
@@ -352,7 +362,7 @@
     .reprocess-panel {
       grid-area: reprocess;
       margin: 0;
-      padding: .9rem 1rem;
+      padding: .6rem .75rem;
       border: 1px solid #dce8e9;
       border-radius: .8rem;
       background: #fff;
@@ -402,7 +412,6 @@
     html[data-theme="dark"] .calendar nav a,
     html[data-theme="dark"] .undated-link,
     html[data-theme="dark"] .metadata-table a { color: #73d0ca; }
-    html[data-theme="dark"] .calendar-note,
     html[data-theme="dark"] .calendar th,
     html[data-theme="dark"] .result-count,
     html[data-theme="dark"] .empty-state { color: #a2b7c1; }
@@ -558,7 +567,6 @@
             <a href="{{ url_for('index', date=date, month=next_month, q=query, phone=phone, gmail_id=gmail_id, sort=sort_order, **filter_args) }}">Next</a>
             {% else %}<span></span>{% endif %}
           </nav>
-          <p class="calendar-note">Select a day to view its messages.</p>
           <table>
             <thead><tr><th scope="col">Sun</th><th scope="col">Mon</th><th scope="col">Tue</th><th scope="col">Wed</th><th scope="col">Thu</th><th scope="col">Fri</th><th scope="col">Sat</th></tr></thead>
             <tbody>
@@ -617,8 +625,8 @@
             <option value="value:{{ value }}" {% if priority == "value:" ~ value %}selected{% endif %}>{{ label }}</option>
             {% endfor %}
           </select>
+          <button type="submit" aria-label="Apply priority filter">Apply</button>
           <small>Unrecognized priority values count as elevated.</small>
-          <button type="submit">Apply priority filter</button>
         </form>
         <form class="followup-filter" method="get">
           <input type="hidden" name="date" value="{{ date }}">
@@ -638,7 +646,7 @@
             <option value="in_progress" {% if followup_status == "in_progress" %}selected{% endif %}>In progress</option>
             <option value="completed" {% if followup_status == "completed" %}selected{% endif %}>Completed</option>
           </select>
-          <button type="submit">Apply follow-up filter</button>
+          <button type="submit" aria-label="Apply follow-up filter">Apply</button>
         </form>
       </section>
 
@@ -653,14 +661,14 @@
           <input id="message-search" name="q" value="{{ query }}" placeholder="Search transcript text">
           <input name="phone" value="{{ phone }}" placeholder="Phone number" aria-label="Phone number">
           <input name="gmail_id" value="{{ gmail_id }}" placeholder="Gmail message ID" aria-label="Gmail message ID">
-          <div class="date-range">
-            <label for="date-from">From date<input type="date" id="date-from" name="date_from" value="{{ date_from }}"></label>
-            <label for="date-to">To date<input type="date" id="date-to" name="date_to" value="{{ date_to }}"></label>
-          </div>
           <select name="sort" aria-label="Sort messages by date">
             <option value="newest" {% if sort_order == 'newest' %}selected{% endif %}>Newest first</option>
             <option value="oldest" {% if sort_order == 'oldest' %}selected{% endif %}>Oldest first</option>
           </select>
+          <div class="date-range">
+            <label for="date-from">From date<input type="date" id="date-from" name="date_from" value="{{ date_from }}"></label>
+            <label for="date-to">To date<input type="date" id="date-to" name="date_to" value="{{ date_to }}"></label>
+          </div>
           <button type="submit">Search</button>
           <a class="clear-search" href="{{ url_for('index') }}">Clear search</a>
         </div>
