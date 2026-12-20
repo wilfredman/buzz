@@ -359,7 +359,12 @@ the received date, email date, or source creation date. Use **From date** and
 **To date** to show matching messages across an inclusive date range; either
 bound may be left blank. Selecting a calendar day returns to single-day view.
 Use **Priority messages only** to show elevated-priority messages, including
-in a date range. Text and phone searches combine with these filters.
+in a date range. **Priority type** can also select an individual value found
+in the transcripts, or **Not provided** for messages without a priority.
+Individual values are matched case-insensitively; they do not include other
+elevated types. The elevated shortcut includes unrecognized non-empty
+values as well as High and Urgent. Text and phone searches combine with
+these filters.
 Use **Follow-up** to filter messages by New, In progress, or Completed.
 Start or complete follow-up from the message list; the details page also
 allows changing the status and saving an optional note. Follow-up status is

@@ -567,7 +567,7 @@
               {% for day in week %}
               <td>
                 {% if day %}
-                <a href="{{ url_for('index', date=day.isoformat(), month=month, q=query, phone=phone, gmail_id=gmail_id, sort=sort_order, priority='high' if priority_only else none, followup=followup_status or none) }}"
+                <a href="{{ url_for('index', date=day.isoformat(), month=month, q=query, phone=phone, gmail_id=gmail_id, sort=sort_order, priority=priority or none, followup=followup_status or none) }}"
                    aria-label="{{ day.isoformat() }}, {{ date_counts.get(day, 0) }} transcripts"
                    {% if day.isoformat() == date %}aria-current="date"{% endif %}>
                   {{ day.day }}{% if date_counts.get(day) %}<span class="count">{{ date_counts[day] }}</span>{% endif %}
@@ -606,8 +606,31 @@
           <input type="hidden" name="sort" value="{{ sort_order }}">
           <input type="hidden" name="date_from" value="{{ date_from }}">
           <input type="hidden" name="date_to" value="{{ date_to }}">
+          <input type="hidden" name="followup" value="{{ followup_status }}">
           <input type="hidden" name="find_latest" value="1">
-          {% if priority_only %}<input type="hidden" name="priority" value="high">{% endif %}
+          <label for="priority-select">Priority type</label>
+          <select id="priority-select" name="priority">
+            <option value="" {% if not priority %}selected{% endif %}>All priorities</option>
+            <option value="high" {% if priority == "high" %}selected{% endif %}>Elevated priorities</option>
+            <option value="missing" {% if priority == "missing" %}selected{% endif %}>Not provided (blank)</option>
+            {% for value, label in priority_values %}
+            <option value="value:{{ value }}" {% if priority == "value:" ~ value %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+          </select>
+          <small>Unrecognized priority values count as elevated.</small>
+          <button type="submit">Apply priority filter</button>
+        </form>
+        <form class="followup-filter" method="get">
+          <input type="hidden" name="date" value="{{ date }}">
+          <input type="hidden" name="month" value="{{ month }}">
+          <input type="hidden" name="q" value="{{ query }}">
+          <input type="hidden" name="phone" value="{{ phone }}">
+          <input type="hidden" name="gmail_id" value="{{ gmail_id }}">
+          <input type="hidden" name="sort" value="{{ sort_order }}">
+          <input type="hidden" name="date_from" value="{{ date_from }}">
+          <input type="hidden" name="date_to" value="{{ date_to }}">
+          <input type="hidden" name="find_latest" value="1">
+          {% if priority %}<input type="hidden" name="priority" value="{{ priority }}">{% endif %}
           <label for="followup-filter">Follow-up</label>
           <select id="followup-filter" name="followup">
             <option value="" {% if not followup_status %}selected{% endif %}>All statuses</option>
@@ -623,7 +646,7 @@
         <input type="hidden" name="date" value="{{ date }}">
         <input type="hidden" name="month" value="{{ month }}">
         <input type="hidden" name="find_latest" value="1">
-        {% if priority_only %}<input type="hidden" name="priority" value="high">{% endif %}
+        {% if priority %}<input type="hidden" name="priority" value="{{ priority }}">{% endif %}
         {% if followup_status %}<input type="hidden" name="followup" value="{{ followup_status }}">{% endif %}
         <label for="message-search">Find a message</label>
         <div class="search-controls">
@@ -666,7 +689,7 @@
           <div class="message-list">
             {% for record in records %}
             <section class="transcript{% if record.high_priority %} priority-message{% endif %}" data-record-id="{{ record.record_id }}">
-              {% if record.voicemail_priority %}<span class="priority-badge">Priority: {{ record.voicemail_priority }}</span>{% endif %}
+              <span class="priority-badge">Priority: {{ record.voicemail_priority or "Not provided" }}</span>
               <span class="followup-badge {{ record.followup_status }}">Follow-up: {{ {"new": "New", "in_progress": "In progress", "completed": "Completed"}[record.followup_status] }}</span>
               {% set show_list_actions = true %}
               {% include "_voicemail_metadata.html" %}

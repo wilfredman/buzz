@@ -44,8 +44,12 @@ class WebAppError(RuntimeError):
 FOLLOWUP_STATUSES = ("new", "in_progress", "completed")
 
 
+def _normalize_priority(value: str | None) -> str:
+    return (value or "").strip().casefold()
+
+
 def _is_high_priority(value: str | None) -> bool:
-    priority = (value or "").strip().casefold()
+    priority = _normalize_priority(value)
     return bool(priority) and priority not in {
         "normal", "low", "none", "standard", "routine", "ordinary",
     }
@@ -225,6 +229,7 @@ class TranscriptIndex:
                     db.execute("ATTACH DATABASE ? AS followup", (str(self.followup_path),))
                     db.execute("PRAGMA followup.secure_delete = ON")
                     db.create_function("high_priority", 1, _is_high_priority)
+                    db.create_function("normalize_priority", 1, _normalize_priority)
                     db.create_function("normalize_phone", 1, _normalized_phone_text)
                     db.create_function("followup_key", 2, self._followup_key)
                     with db:
@@ -346,6 +351,7 @@ class TranscriptIndex:
         query: str, date: str, phone: str, gmail_id: str = "",
         priority_only: bool = False, date_from: str = "", date_to: str = "",
         followup_status: str = "",
+        priority_value: str = "",
     ) -> tuple[str, list[str]]:
         clauses = []
         parameters = []
@@ -375,6 +381,11 @@ class TranscriptIndex:
             parameters.append(gmail_id)
         if priority_only:
             clauses.append("high_priority(json_extract(data, '$.voicemail_priority')) = 1")
+        if priority_value:
+            clauses.append("normalize_priority(json_extract(data, '$.voicemail_priority')) = ?")
+            parameters.append(
+                "" if priority_value == "missing" else priority_value.removeprefix("value:")
+            )
         if date_from:
             clauses.append("calendar_date >= ?")
             parameters.append(date_from)
@@ -415,9 +426,11 @@ class TranscriptIndex:
         gmail_id: str = "", priority_only: bool = False,
         date_from: str = "", date_to: str = "",
         followup_status: str = "",
+        priority_value: str = "",
     ) -> tuple[list[TranscriptRecord], dict[datetime.date | None, int], int]:
         where, parameters = self._filters(
-            query, "", phone, gmail_id, priority_only, date_from, date_to, followup_status
+            query, "", phone, gmail_id, priority_only, date_from, date_to, followup_status,
+            priority_value,
         )
         with self._snapshot() as db:
             total = db.execute("SELECT COUNT(*) FROM transcripts").fetchone()[0]
@@ -441,9 +454,11 @@ class TranscriptIndex:
         self, query: str, date: str, phone: str, gmail_id: str = "",
         priority_only: bool = False, date_from: str = "", date_to: str = "",
         followup_status: str = "",
+        priority_value: str = "",
     ) -> list[TranscriptRecord]:
         where, parameters = self._filters(
-            query, date, phone, gmail_id, priority_only, date_from, date_to, followup_status
+            query, date, phone, gmail_id, priority_only, date_from, date_to, followup_status,
+            priority_value,
         )
         with self._snapshot() as db:
             return self._records(db, where, parameters)
@@ -456,6 +471,20 @@ class TranscriptIndex:
     def count(self) -> int:
         with self._snapshot() as db:
             return db.execute("SELECT COUNT(*) FROM transcripts").fetchone()[0]
+
+    def priority_values(self) -> list[tuple[str, str]]:
+        with self._snapshot() as db:
+            values = [
+                row[0].strip()
+                for row in db.execute(
+                    "SELECT DISTINCT json_extract(data, '$.voicemail_priority') FROM transcripts"
+                )
+                if row[0] and row[0].strip()
+            ]
+        choices = {}
+        for value in sorted(values, key=lambda value: (_normalize_priority(value), value)):
+            choices.setdefault(_normalize_priority(value), value)
+        return list(choices.items())
 
     def remove(self, record: TranscriptRecord) -> None:
         with self._snapshot() as db:
@@ -632,7 +661,7 @@ def create_app(
         gmail_id = request.args.get("gmail_id", "").strip().lower()
         sort_order = request.args.get("sort", "newest").strip().lower()
         try:
-            priority_only, date_from, date_to, followup_status = _message_filters()
+            priority, date_from, date_to, followup_status = _message_filters()
             selected_date = None if date == "undated" else _parse_calendar_date(date)
             month = request.args.get("month", "").strip()
             if month:
@@ -646,18 +675,18 @@ def create_app(
             return Response(str(exc), status=400)
 
         records, date_counts, total = transcript_index.calendar(
-            query, phone, selected_date, gmail_id, priority_only, date_from, date_to,
-            followup_status,
+            query, phone, selected_date, gmail_id, priority == "high", date_from, date_to,
+            followup_status, "" if priority == "high" else priority,
         )
         filter_args = {
             key: value for key, value in (
-                ("priority", "high" if priority_only else ""),
+                ("priority", priority),
                 ("date_from", date_from), ("date_to", date_to),
                 ("followup", followup_status),
             ) if value
         }
         if request.args.get("find_latest") == "1":
-            if (query or phone or gmail_id or priority_only or followup_status) and not (
+            if (query or phone or gmail_id or priority or followup_status) and not (
                 date_from or date_to
             ):
                 matching_dates = [day for day in date_counts if day is not None]
@@ -681,6 +710,11 @@ def create_app(
                 month_date.year, month_date.month
             )
         ]
+        priority_values = transcript_index.priority_values()
+        if priority.startswith("value:") and not any(
+            value == priority[6:] for value, _ in priority_values
+        ):
+            priority_values.append((priority[6:], f"{priority[6:]} (not currently present)"))
         return render_template(
             "transcripts.html",
             title=main_title,
@@ -696,7 +730,9 @@ def create_app(
             next_month=_adjacent_month(month_date, 1),
             phone=phone,
             sort_order=sort_order,
-            priority_only=priority_only,
+            priority_only=priority == "high",
+            priority=priority,
+            priority_values=priority_values,
             date_from=date_from,
             date_to=date_to,
             followup_status=followup_status,
@@ -862,11 +898,12 @@ def create_app(
         gmail_id = request.args.get("gmail_id", "").strip().lower()
         sort_order = request.args.get("sort", "newest").strip().lower()
         try:
-            priority_only, date_from, date_to, followup_status = _message_filters()
+            priority, date_from, date_to, followup_status = _message_filters()
         except ValueError as exc:
             return Response(str(exc), status=400)
         filtered = transcript_index.search(
-            query, date, phone, gmail_id, priority_only, date_from, date_to, followup_status
+            query, date, phone, gmail_id, priority == "high", date_from, date_to,
+            followup_status, "" if priority == "high" else priority,
         )
         filtered = _sort_records(filtered, sort_order)
         return jsonify([_record_to_dict(record) for record in filtered])
@@ -897,9 +934,11 @@ def _calendar_query_args() -> dict[str, str]:
     }
 
 
-def _message_filters() -> tuple[bool, str, str, str]:
+def _message_filters() -> tuple[str, str, str, str]:
     priority = request.args.get("priority", "").strip()
-    if priority not in ("", "high"):
+    if priority.startswith("value:") and _normalize_priority(priority[6:]):
+        priority = "value:" + _normalize_priority(priority[6:])
+    elif priority not in ("", "high", "missing"):
         raise ValueError("Invalid priority filter.")
     date_from = request.args.get("date_from", "").strip()
     date_to = request.args.get("date_to", "").strip()
@@ -912,7 +951,7 @@ def _message_filters() -> tuple[bool, str, str, str]:
     followup_status = request.args.get("followup", "").strip()
     if followup_status and followup_status not in FOLLOWUP_STATUSES:
         raise ValueError("Invalid follow-up filter.")
-    return priority == "high", date_from, date_to, followup_status
+    return priority, date_from, date_to, followup_status
 
 
 def _parse_calendar_date(value: str) -> datetime.date:

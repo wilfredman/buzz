@@ -484,6 +484,104 @@ def test_priority_filter_and_date_range_compose_and_preserve_navigation(tmp_path
     assert b"normal message." in all_page
 
 
+def test_priority_choices_filter_each_value_and_missing_metadata(tmp_path):
+    priorities = {
+        "high": "High",
+        "high-case": "HIGH",
+        "urgent": "Urgent",
+        "normal": "Normal",
+        "low": "Low",
+        "unknown": "Unknown",
+        "missing": "",
+        "custom": "Expedited",
+        "unicode": "ÉLEVÉ",
+    }
+    for name, priority in priorities.items():
+        (tmp_path / f"{name}.txt").write_text(
+            f"Priority: {priority}\nVoicemail date: November 05, 2026\n\n"
+            f"Transcript:\n{name} message.",
+            encoding="utf-8",
+        )
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+    page = client.get("/?date=2026-11-05").data
+    for option in (b"value:high", b"value:urgent", b"value:normal", b"value:low",
+                   b"value:unknown", b"value:expedited", b"missing"):
+        assert b'value="' + option + b'"' in page
+    assert page.count(b'value="value:high"') == 1
+    for priority, expected in (
+        ("value:high", {"high.txt", "high-case.txt"}),
+        ("value:urgent", {"urgent.txt"}),
+        ("value:normal", {"normal.txt"}),
+        ("value:low", {"low.txt"}),
+        ("value:unknown", {"unknown.txt"}),
+        ("missing", {"missing.txt"}),
+        ("value:expedited", {"custom.txt"}),
+    ):
+        response = client.get(f"/api/transcripts?priority={priority}")
+        assert response.status_code == 200
+        assert {record["filename"] for record in response.get_json()} == expected
+    response = client.get("/api/transcripts", query_string={"priority": "value:élevé"})
+    assert {record["filename"] for record in response.get_json()} == {"unicode.txt"}
+    assert b"Priority: Not provided" in page
+    absent = client.get("/?date=2026-11-05&priority=value:absent").data
+    assert b'value="value:absent" selected>absent (not currently present)' in absent
+
+
+def test_individual_priority_composes_with_filters_and_navigation(tmp_path):
+    for name, priority, date in (
+        ("match", "Normal", "November 05, 2026"),
+        ("other", "Urgent", "November 05, 2026"),
+        ("outside", "Normal", "November 06, 2026"),
+    ):
+        (tmp_path / f"{name}.txt").write_text(
+            f"Priority: {priority}\nVoicemail date: {date}\n"
+            f"Extracted phone: 416-555-1234\n\nTranscript:\n{name} message.",
+            encoding="utf-8",
+        )
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+    params = (
+        "date=2026-11-05&month=2026-11&priority=value:normal"
+        "&date_from=2026-11-05&date_to=2026-11-05"
+        "&phone=4165551234&followup=completed"
+    )
+    page = client.get(f"/?{params}").data
+    assert b"match message." in page
+    assert b"other message." not in page and b"outside message." not in page
+    assert b'<option value="value:normal" selected>' in page
+    assert b'value="value:urgent"' in page
+    assert b'aria-label="2026-11-05, 1 transcripts"' in page
+    assert b"priority=value:normal" in page
+    assert b'name="priority" value="value:normal"' in page
+    detail_id = parse_transcript(tmp_path / "match.txt").record_id
+    detail = client.get(f"/transcript/{detail_id}?{params}").data
+    assert b"priority=value:normal" in detail
+    assert {
+        row["filename"] for row in client.get(
+            "/api/transcripts?priority=value:normal&followup=completed"
+            "&date_from=2026-11-05&date_to=2026-11-05&phone=4165551234"
+        ).get_json()
+    } == {"match.txt"}
+
+
+def test_priority_choices_update_when_a_message_arrives(tmp_path):
+    (tmp_path / "normal.txt").write_text(
+        "Priority: Normal\nVoicemail date: November 05, 2026\n\nTranscript:\nExisting.",
+        encoding="utf-8",
+    )
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+    assert b'value="value:urgent"' not in client.get("/?date=2026-11-05").data
+    (tmp_path / "urgent.txt").write_text(
+        "Priority: Urgent\nVoicemail date: November 06, 2026\n\nTranscript:\nNew.",
+        encoding="utf-8",
+    )
+    page = client.get(
+        "/?date=2026-11-05&priority=value:urgent&find_latest=1", follow_redirects=True
+    ).data
+    assert b'value="value:urgent" selected' in page
+    assert b"Messages for 2026-11-06" in page
+    assert b"New." in page and b"Existing." not in page
+
+
 def test_followup_initializes_existing_as_completed_and_new_arrivals_as_new(tmp_path):
     existing = tmp_path / "existing.txt"
     existing.write_text(
@@ -689,6 +787,7 @@ def test_priority_filter_selects_latest_or_undated_match(tmp_path):
 @pytest.mark.parametrize("params", [
     "date_from=2026-02-30", "date_to=20261105",
     "date_from=2026-11-07&date_to=2026-11-05", "priority=invalid",
+    "priority=value:",
 ])
 def test_invalid_message_filters_are_rejected(tmp_path, params):
     client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
