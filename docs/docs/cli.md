@@ -5,6 +5,10 @@ sidebar_position: 5
 
 ## Commands
 
+The desktop main window is not available in this build. Transcription commands
+run headlessly by default; `--headless` and `--hide-gui` remain accepted for
+compatibility. The service supervisor still provides a system tray icon.
+
 ### `add`
 
 Start a new transcription task.
@@ -79,8 +83,8 @@ Options:
   --txt                          Output result in a TXT file.
   --txt-details                       Output TXT with source metadata and
                                       detected date, time, and phone.
-  --hide-gui                     Hide the main application window.
-  --headless                     Run transcription without a GUI.
+  --hide-gui                     Accepted for compatibility.
+  --headless                     Accepted for compatibility.
   -h, --help                     Displays help on commandline options.
   --help-all                     Displays help including Qt specific options.
   -v, --version                  Displays version information.
@@ -118,11 +122,8 @@ buzz add --srt --speaker-count 3 panel-discussion.mp4
 # Identify speakers using the Sortformer diarizer (implies --identify-speakers)
 buzz add --txt --speaker-diarizer sortformer podcast.mp3
 
-# Transcribe a YouTube video without opening the app window
-buzz add --txt --hide-gui https://www.youtube.com/watch?v=dQw4w9WgXcQ
-
-# Run a transcription with no GUI or Qt application window
-buzz add --txt --headless interview.mp3
+# Transcribe a YouTube video
+buzz add --txt https://www.youtube.com/watch?v=dQw4w9WgXcQ
 
 # Export TXT with source metadata and detected date, time, and phone
 buzz add --txt-details --headless interview.mp3

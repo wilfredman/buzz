@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import enum
 import datetime
+import logging
 import sys
 import typing
 import urllib.parse
@@ -53,6 +54,7 @@ def parse_command_line(app: QCoreApplication):
         cleanup = getattr(app, "cleanup", None)
         if cleanup:
             cleanup()
+        logging.error("Command-line error: %s", exc)
         print(f"Error: {str(exc)}\n", file=sys.stderr)
         print(parser.helpText())
         sys.exit(1)
@@ -135,7 +137,9 @@ def _add_command_options(parser: QCommandLineParser):
         "txt-details",
         "Output TXT with source metadata and detected date, time, and phone.",
     )
-    hide_gui_option = QCommandLineOption("hide-gui", "Hide the main application window.")
+    hide_gui_option = QCommandLineOption(
+        "hide-gui", "Accepted for compatibility; transcription is always headless."
+    )
     parser.addOptions(
         [
             task_option,
@@ -350,9 +354,6 @@ def _handle_add_command(app, parser: QCommandLineParser):
         speaker_diarizer=diarizer,
     )
 
-    if parser.isSet(opts["hide_gui"]):
-        app.hide_main_window = True
-
 
 def _handle_gmail_command(app, parser: QCommandLineParser):
     from buzz.gmail import (
@@ -487,7 +488,9 @@ def _handle_gmail_command(app, parser: QCommandLineParser):
 
 def parse(app, parser: QCommandLineParser):
     parser.addOption(
-        QCommandLineOption("headless", "Run transcription without a GUI.")
+        QCommandLineOption(
+            "headless", "Accepted for compatibility; transcription is always headless."
+        )
     )
     parser.addPositionalArgument(
         "<command>", "One of the following commands:\n- add\n- gmail"
@@ -499,13 +502,15 @@ def parse(app, parser: QCommandLineParser):
         parser.addHelpOption()
         parser.addVersionOption()
         parser.process(app)
-        return
+        raise CommandLineError("A command is required")
 
     command = args[0]
     if command == "add":
         _handle_add_command(app, parser)
     elif command == "gmail":
         _handle_gmail_command(app, parser)
+    else:
+        raise CommandLineError(f"Unknown command: {command}")
 
 T = typing.TypeVar("T", bound=enum.Enum)
 

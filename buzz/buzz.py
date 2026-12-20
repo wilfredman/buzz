@@ -137,20 +137,8 @@ def main():
 
         sys.exit(run_caller_id_backfill(sys.argv[2:]))
 
-    if "--headless" in sys.argv or (
-        len(sys.argv) > 1 and sys.argv[1] == "gmail"
-    ):
-        from buzz.headless import HeadlessApplication
+    from buzz.headless import HeadlessApplication
 
-        app = HeadlessApplication(sys.argv)
-        parse_command_line(app)
-        sys.exit(app.run())
-
-    from buzz.widgets.application import Application
-
-    app = Application(sys.argv)
+    app = HeadlessApplication(sys.argv)
     parse_command_line(app)
-    app.show_main_window()
-    # Release the window and its Qt children while the event loop can process deferred deletes.
-    app.aboutToQuit.connect(app.window.deleteLater)
-    sys.exit(app.exec())
+    sys.exit(app.run())
