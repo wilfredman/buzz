@@ -1,6 +1,7 @@
 import base64
 import datetime
 import json
+import logging
 from unittest.mock import MagicMock
 
 import pytest
@@ -10,6 +11,7 @@ from googleapiclient.errors import HttpError
 from googleapiclient.http import HttpRequest
 from httplib2 import Response
 
+from buzz import gmail
 from buzz.gmail import (
     GmailError,
     GmailRequestLimiter,
@@ -23,6 +25,118 @@ from buzz.gmail import (
     is_gmail_rate_limit_error,
     resolve_latest_message_ids,
 )
+
+
+@pytest.fixture
+def restore_oauth_log_levels(monkeypatch):
+    for name in ("requests_oauthlib", "oauthlib", "google_auth_oauthlib"):
+        logger = logging.getLogger(name)
+        monkeypatch.setattr(logger, "level", logger.level)
+
+
+@pytest.mark.usefixtures("restore_oauth_log_levels")
+def test_reauthorize_gmail_saves_fresh_credentials(monkeypatch):
+    client_config = {"installed": {"client_id": "test-client"}}
+    credentials = MagicMock(refresh_token="new-refresh-token")
+    credentials.to_json.return_value = '{"refresh_token": "new-refresh-token"}'
+    flow = MagicMock()
+    flow.run_local_server.return_value = credentials
+    create_flow = MagicMock(return_value=flow)
+    save = MagicMock()
+    monkeypatch.setattr(gmail, "get_secret", lambda name: json.dumps(client_config))
+    monkeypatch.setattr(gmail.InstalledAppFlow, "from_client_config", create_flow)
+    monkeypatch.setattr(gmail, "set_secret", save)
+
+    gmail.reauthorize_gmail()
+
+    create_flow.assert_called_once_with(client_config, scopes=[gmail.GMAIL_READONLY_SCOPE])
+    flow.run_local_server.assert_called_once_with(
+        port=0,
+        prompt="consent",
+        timeout_seconds=180,
+        authorization_prompt_message=None,
+    )
+    save.assert_called_once_with(gmail.GMAIL_TOKEN_SECRET, credentials.to_json())
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        gmail.WSGITimeoutError("timed out"),
+        gmail.OAuth2Error("sensitive authorization response"),
+        OSError("browser unavailable"),
+    ],
+)
+@pytest.mark.usefixtures("restore_oauth_log_levels")
+def test_reauthorize_gmail_does_not_save_after_sign_in_failure(monkeypatch, caplog, failure):
+    flow = MagicMock()
+    flow.run_local_server.side_effect = failure
+    save = MagicMock()
+    monkeypatch.setattr(gmail, "get_secret", lambda name: "{}")
+    monkeypatch.setattr(gmail.InstalledAppFlow, "from_client_config", MagicMock(return_value=flow))
+    monkeypatch.setattr(gmail, "set_secret", save)
+
+    with pytest.raises(GmailError):
+        gmail.reauthorize_gmail()
+
+    save.assert_not_called()
+    assert "sensitive authorization response" not in caplog.text
+
+
+@pytest.mark.usefixtures("restore_oauth_log_levels")
+def test_reauthorize_gmail_requires_refresh_token(monkeypatch):
+    flow = MagicMock()
+    flow.run_local_server.return_value = MagicMock(refresh_token=None)
+    save = MagicMock()
+    monkeypatch.setattr(gmail, "get_secret", lambda name: "{}")
+    monkeypatch.setattr(gmail.InstalledAppFlow, "from_client_config", MagicMock(return_value=flow))
+    monkeypatch.setattr(gmail, "set_secret", save)
+
+    with pytest.raises(GmailError, match="refresh token"):
+        gmail.reauthorize_gmail()
+
+    save.assert_not_called()
+
+
+@pytest.mark.parametrize("client_secret", [None, "not-json", "null", '{"installed": null}'])
+@pytest.mark.usefixtures("restore_oauth_log_levels")
+def test_reauthorize_gmail_requires_valid_client_credentials(monkeypatch, client_secret):
+    save = MagicMock()
+    monkeypatch.setattr(gmail, "get_secret", lambda name: client_secret)
+    monkeypatch.setattr(gmail, "set_secret", save)
+
+    with pytest.raises(GmailError):
+        gmail.reauthorize_gmail()
+
+    save.assert_not_called()
+
+
+def test_reauthorize_gmail_reports_client_storage_failure(monkeypatch):
+    monkeypatch.setattr(gmail, "get_secret", MagicMock(side_effect=OSError("keyring unavailable")))
+
+    with pytest.raises(GmailError, match="Could not read"):
+        gmail.reauthorize_gmail()
+
+
+@pytest.mark.usefixtures("restore_oauth_log_levels")
+def test_reauthorize_gmail_reports_storage_failure(monkeypatch):
+    flow = MagicMock()
+    flow.run_local_server.return_value = MagicMock(refresh_token="new-refresh-token")
+    monkeypatch.setattr(gmail, "get_secret", lambda name: "{}")
+    monkeypatch.setattr(gmail.InstalledAppFlow, "from_client_config", MagicMock(return_value=flow))
+    monkeypatch.setattr(gmail, "set_secret", MagicMock(side_effect=OSError("keyring unavailable")))
+
+    with pytest.raises(GmailError, match="Could not save"):
+        gmail.reauthorize_gmail()
+
+
+def test_run_gmail_reauthorization_returns_failure_without_logging_details(monkeypatch, caplog):
+    monkeypatch.setattr(
+        gmail, "reauthorize_gmail", MagicMock(side_effect=GmailError("sign-in failed"))
+    )
+
+    assert gmail.run_gmail_reauthorization([]) == 1
+    assert "sign-in failed" in caplog.text
 
 
 def _http_error(status, reason):

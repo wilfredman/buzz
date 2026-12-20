@@ -411,6 +411,15 @@ class ServiceTray:
 
         self.executor = ThreadPoolExecutor(max_workers=2)
         self.checks: dict[str, tuple[subprocess.Popen, Future[tuple[bool, str]]]] = {}
+        # Keep the sign-in process directly owned so shutdown can cancel it.
+        self.auth_command = (
+            [sys.executable, "gmail-reauthorize"]
+            if getattr(sys, "frozen", False)
+            else [sys.executable, "-m", "buzz", "gmail-reauthorize"]
+        )
+        self.auth_cwd = cwd
+        self.auth_process: subprocess.Popen | None = None
+        self.auth_paused = False
         self.next_health_check = 0.0
         self.web_failures = 0
         self.last_attention: dict[str, bool] = {}
@@ -429,6 +438,7 @@ class ServiceTray:
         self.next_job_check = 0.0
         self.jobs_detail = _("Not initialized")
         self.menu.addSeparator()
+        self.auth_action = self.menu.addAction(_("Reconnect Gmail"), self.reconnect_gmail)
         self.menu.addAction(_("Open transcript website"), self.open_website)
         self.menu.addAction(_("Open service logs"), self.open_logs)
         self.menu.addSeparator()
@@ -444,7 +454,10 @@ class ServiceTray:
 
     def tick(self) -> None:
         now = time.monotonic()
+        self._finish_gmail_reauthorization()
         for service in self.services:
+            if self.auth_paused and service in (self.listener, self.web):
+                continue
             if (
                 service is self.listener and service.process is None
                 and not service.restart_blocked and now >= service.retry_at
@@ -461,9 +474,12 @@ class ServiceTray:
             self.listener.process and not self.listener.restart_blocked
             and self.listener.process.poll() is None
         )
-        watch_detail, watch_attention = _watch_status(
-            self.watch_status_path, running, now - self.listener.started_at
-        )
+        if self.auth_paused:
+            watch_detail, watch_attention = _("Waiting for Gmail sign-in"), False
+        else:
+            watch_detail, watch_attention = _watch_status(
+                self.watch_status_path, running, now - self.listener.started_at
+            )
         self.watch_action.setText(_("Gmail watch: {status}").format(status=watch_detail))
         previous = self.last_attention.get("Gmail watch", False)
         if watch_attention and not previous:
@@ -582,6 +598,83 @@ class ServiceTray:
         if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.log_dir))):
             self.icon.showMessage(_("Buzz services"), _("Could not open the log folder."))
 
+    def reconnect_gmail(self) -> None:
+        if self.auth_paused:
+            return
+        answer = QMessageBox.question(
+            None, _("Reconnect Gmail"),
+            _("The listener and website will pause during Google sign-in. "
+              "An active transcription may be interrupted. Continue?"),
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        services = (self.listener, self.web)
+        if any(service.restart_blocked for service in services):
+            QMessageBox.warning(
+                None, _("Reconnect Gmail"),
+                _("A service could not be stopped previously. Resolve that problem before reconnecting."),
+            )
+            return
+        self.auth_paused = True
+        for service in services:
+            if not service.stop():
+                service.restart_blocked = True
+                service.detail = _("Could not stop; restart blocked")
+                service.attention = True
+                self._resume_after_gmail_sign_in()
+                QMessageBox.warning(
+                    None, _("Reconnect Gmail"),
+                    _("Could not stop {service}; Gmail sign-in was not started.").format(
+                        service=service.name
+                    ),
+                )
+                return
+            service.detail = _("Waiting for Gmail sign-in")
+            service.attention = False
+        try:
+            self.auth_process = subprocess.Popen(
+                self.auth_command, cwd=self.auth_cwd, env=self.listener.env,
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        except OSError as exc:
+            logging.error("Could not start Gmail sign-in: %s", exc)
+            self._resume_after_gmail_sign_in()
+            QMessageBox.warning(
+                None, _("Reconnect Gmail"),
+                _("Could not start Gmail sign-in. See Buzz logs for details."),
+            )
+            return
+        self.auth_action.setEnabled(False)
+        self.icon.showMessage(
+            _("Reconnect Gmail"), _("Complete Google sign-in in your browser."),
+        )
+
+    def _resume_after_gmail_sign_in(self) -> None:
+        self.auth_paused = False
+        self.auth_action.setEnabled(True)
+        for service in (self.listener, self.web):
+            if not service.restart_blocked:
+                service.retry_at = 0
+                service.failures = 0
+        self.web_failures = 0
+        self.next_health_check = 0
+
+    def _finish_gmail_reauthorization(self) -> None:
+        if self.auth_process is None:
+            return
+        result = self.auth_process.poll()
+        if result is None:
+            return
+        self.auth_process = None
+        self._resume_after_gmail_sign_in()
+        if result == 0:
+            message = _("Gmail reconnected. Restarting the listener and website.")
+        else:
+            message = _("Gmail sign-in did not complete. See Buzz logs for details.")
+        self.icon.showMessage(_("Reconnect Gmail"), message)
+
     def quit(self) -> None:
         answer = QMessageBox.question(
             None, _("Stop Buzz services"),
@@ -597,7 +690,19 @@ class ServiceTray:
             return
         self.closed = True
         self.timer.stop()
-        failures = [service.name for service in self.services if not service.stop()]
+        failures = []
+        if self.auth_process is not None and self.auth_process.poll() is None:
+            try:
+                self.auth_process.terminate()
+                try:
+                    self.auth_process.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    self.auth_process.kill()
+                    self.auth_process.wait(timeout=3)
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                logging.error("Could not stop Gmail sign-in: %s", exc)
+                failures.append(_("Gmail sign-in"))
+        failures.extend(service.name for service in self.services if not service.stop())
         if failures:
             QMessageBox.warning(
                 None, _("Buzz services"),

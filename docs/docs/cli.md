@@ -279,8 +279,12 @@ and requires a separate model download. Restart the supervisor to apply changes.
 
 Omit both Caddy fields if HTTPS is configured separately. The Gmail OAuth
 credentials, token, Pub/Sub service account, and web password must already be in
-the signed-in user's Credential Manager. The supervisor never opens a Google
-sign-in window; reauthorize separately if the token needs attention.
+the signed-in user's Credential Manager. To renew Gmail authorization, choose
+**Reconnect Gmail** from the tray and complete sign-in in the browser. The
+listener and website pause during sign-in; an active transcription may be
+interrupted. Sign-in times out after three minutes. If access is denied or
+sign-in times out before a new token is saved, the existing token is not
+replaced and the services resume.
 
 From a source checkout, enable startup for the current Windows user with:
 

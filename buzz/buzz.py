@@ -115,6 +115,11 @@ def main():
 
         sys.exit(run_service_setup(sys.argv[2:]))
 
+    if len(sys.argv) > 1 and sys.argv[1] == "gmail-reauthorize":
+        from buzz.gmail import run_gmail_reauthorization
+
+        sys.exit(run_gmail_reauthorization(sys.argv[2:]))
+
     from buzz.cli import parse_command_line
 
     if len(sys.argv) > 1 and sys.argv[1] == "web":

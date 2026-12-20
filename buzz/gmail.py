@@ -1,3 +1,4 @@
+import argparse
 import base64
 import datetime
 import logging
@@ -9,6 +10,7 @@ import math
 import random
 import threading
 import time
+import webbrowser
 from dataclasses import dataclass
 from email.message import Message
 from email.utils import parsedate_to_datetime
@@ -17,13 +19,16 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from google.auth.transport.requests import Request
-from google.auth.exceptions import RefreshError
+from google.auth.exceptions import GoogleAuthError, RefreshError
 from google.oauth2.credentials import Credentials
 from google.oauth2 import service_account
-from google_auth_oauthlib.flow import InstalledAppFlow
+from google_auth_oauthlib.flow import InstalledAppFlow, WSGITimeoutError
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 from googleapiclient.http import HttpRequest
+from keyring.errors import KeyringError
+from oauthlib.oauth2 import OAuth2Error
+from requests.exceptions import RequestException
 
 from buzz.store.keyring_store import get_secret, set_secret
 from buzz.transcript_text import extract_phone_number
@@ -220,6 +225,61 @@ def create_gmail_service(
             requestBuilder=_rate_limited_request_builder(request_limiter),
         )
     return build("gmail", "v1", credentials=credentials)
+
+
+def reauthorize_gmail() -> None:
+    try:
+        credentials_json = get_secret(GMAIL_CREDENTIALS_SECRET)
+    except (KeyringError, OSError) as exc:
+        logging.warning("Could not read Gmail client credentials (%s)", type(exc).__name__)
+        raise GmailError("Could not read Gmail OAuth client credentials") from exc
+    if not credentials_json:
+        raise GmailError("Gmail OAuth client credentials are not available in Credential Manager")
+
+    # OAuth debug logging can include authorization codes and tokens.
+    for logger_name in ("requests_oauthlib", "oauthlib", "google_auth_oauthlib"):
+        logging.getLogger(logger_name).setLevel(logging.WARNING)
+
+    try:
+        client_config = json.loads(credentials_json)
+        if not isinstance(client_config, dict) or any(
+            key in client_config and not isinstance(client_config[key], dict)
+            for key in ("web", "installed")
+        ):
+            raise ValueError("Invalid OAuth client configuration")
+        flow = InstalledAppFlow.from_client_config(
+            client_config, scopes=[GMAIL_READONLY_SCOPE],
+        )
+        credentials = flow.run_local_server(
+            port=0, prompt="consent", authorization_prompt_message=None,
+            timeout_seconds=180,
+        )
+    except (
+        ValueError, OSError, webbrowser.Error, WSGITimeoutError,
+        OAuth2Error, GoogleAuthError, RequestException,
+    ) as exc:
+        logging.warning("Gmail sign-in failed (%s)", type(exc).__name__)
+        raise GmailError("Gmail sign-in failed, was cancelled, or timed out") from exc
+
+    if not credentials.refresh_token:
+        raise GmailError("Google did not provide a refresh token; Gmail was not reconnected")
+    try:
+        set_secret(GMAIL_TOKEN_SECRET, credentials.to_json())
+    except (KeyringError, OSError) as exc:
+        logging.warning("Could not save Gmail credentials (%s)", type(exc).__name__)
+        raise GmailError("Could not save the new Gmail token") from exc
+
+
+def run_gmail_reauthorization(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="buzz gmail-reauthorize")
+    parser.parse_args(argv)
+    try:
+        reauthorize_gmail()
+    except GmailError as exc:
+        logging.error("%s", exc)
+        print(f"Error: {exc}")
+        return 1
+    return 0
 
 
 def load_pubsub_service_account_credentials(

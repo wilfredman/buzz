@@ -7,6 +7,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -126,6 +127,7 @@ def test_configured_web_title_is_passed_to_service(tmp_path, monkeypatch):
     app = SimpleNamespace(aboutToQuit=SimpleNamespace(connect=lambda callback: None))
     tray = service_supervisor.ServiceTray(app, config, "secret")
     try:
+        assert tray.auth_command == [sys.executable, "-m", "buzz", "gmail-reauthorize"]
         assert tray.web.command[-2:] == ["--title", "Family voicemail"]
         position = tray.listener.command.index("--model-engine")
         assert tray.listener.command[position + 1] == "fasterwhisper"
@@ -245,6 +247,8 @@ def test_tray_displays_watch_result_and_warns_on_failure(tmp_path):
         tick=lambda now: None,
     )
     tray = object.__new__(service_supervisor.ServiceTray)
+    tray.auth_process = None
+    tray.auth_paused = False
     tray.listener = listener
     tray.services = [listener]
     tray.watch_status_path = tmp_path / "watch.json"
@@ -289,6 +293,8 @@ def test_tray_notifies_once_when_retry_changes_to_quota(monkeypatch, tmp_path):
         tick=lambda now: None,
     )
     tray = object.__new__(service_supervisor.ServiceTray)
+    tray.auth_process = None
+    tray.auth_paused = False
     tray.listener = listener
     tray.services = [listener]
     tray.config = SimpleNamespace(output_directory=str(tmp_path))
@@ -318,6 +324,165 @@ def test_tray_notifies_once_when_retry_changes_to_quota(monkeypatch, tmp_path):
     tray.next_job_check = 0
     tray.tick()
     assert len(messages) == 1
+
+
+@pytest.fixture
+def reconnect_tray(monkeypatch):
+    tray = object.__new__(service_supervisor.ServiceTray)
+    tray.listener = SimpleNamespace(
+        name="Gmail listener", restart_blocked=False, stop=MagicMock(return_value=True),
+        tick=MagicMock(), process=None, env={}, detail="", attention=False,
+        retry_at=100, failures=2, started_at=0,
+    )
+    tray.web = SimpleNamespace(
+        name="Transcript web server", restart_blocked=False, stop=MagicMock(return_value=True),
+        tick=MagicMock(), process=None, detail="", attention=False, retry_at=100, failures=2,
+    )
+    tray.proxy = SimpleNamespace(
+        name="HTTPS proxy", tick=MagicMock(), detail="Running", attention=False,
+    )
+    tray.services = [tray.listener, tray.web, tray.proxy]
+    tray.auth_paused = False
+    tray.auth_process = None
+    tray.auth_action = MagicMock()
+    tray.auth_command = ["buzz", "gmail-reauthorize"]
+    tray.auth_cwd = None
+    tray.icon = MagicMock()
+    tray.watch_action = MagicMock()
+    tray.actions = {service.name: MagicMock() for service in tray.services}
+    tray.watch_status_path = None
+    tray.last_attention = {}
+    tray.jobs_detail = "0 queued"
+    tray.next_job_check = float("inf")
+    tray.next_health_check = float("inf")
+    tray.web_failures = 2
+    tray._finish_health_checks = MagicMock()
+    tray._start_health_checks = MagicMock()
+    tray._prepare_watch_status = MagicMock()
+    monkeypatch.setattr(
+        service_supervisor.QMessageBox, "question",
+        MagicMock(return_value=service_supervisor.QMessageBox.StandardButton.Yes),
+    )
+    monkeypatch.setattr(service_supervisor.QMessageBox, "warning", MagicMock())
+    return tray
+
+
+@pytest.mark.parametrize("exit_code", [0, 1])
+def test_reconnect_pauses_services_and_resumes_after_sign_in(monkeypatch, reconnect_tray, exit_code):
+    tray = reconnect_tray
+    process = MagicMock()
+    process.poll.side_effect = [None, exit_code]
+    popen = MagicMock(return_value=process)
+    monkeypatch.setattr(service_supervisor.subprocess, "Popen", popen)
+
+    tray.reconnect_gmail()
+    tray.reconnect_gmail()
+    assert tray.auth_paused
+    assert tray.auth_process is process
+    tray.listener.stop.assert_called_once()
+    tray.web.stop.assert_called_once()
+    popen.assert_called_once()
+    tray.auth_action.setEnabled.assert_called_once_with(False)
+
+    tray.tick()
+    tray.listener.tick.assert_not_called()
+    tray.web.tick.assert_not_called()
+    tray.proxy.tick.assert_called_once()
+    assert tray.auth_paused
+    tray.watch_action.setText.assert_called_with("Gmail watch: Waiting for Gmail sign-in")
+
+    tray.tick()
+    assert not tray.auth_paused
+    assert tray.auth_process is None
+    tray.listener.tick.assert_called_once()
+    tray.web.tick.assert_called_once()
+    assert tray.listener.retry_at == tray.web.retry_at == 0
+    assert tray.listener.failures == tray.web.failures == tray.web_failures == 0
+    tray.auth_action.setEnabled.assert_called_with(True)
+    expected = "Gmail reconnected" if exit_code == 0 else "Gmail sign-in did not complete"
+    assert expected in tray.icon.showMessage.call_args.args[1]
+
+
+def test_reconnect_does_not_start_if_service_stop_fails(monkeypatch, reconnect_tray):
+    tray = reconnect_tray
+    tray.web.stop.return_value = False
+    popen = MagicMock()
+    monkeypatch.setattr(service_supervisor.subprocess, "Popen", popen)
+
+    tray.reconnect_gmail()
+
+    popen.assert_not_called()
+    assert not tray.auth_paused
+    assert tray.listener.retry_at == 0
+    assert tray.web.restart_blocked
+    service_supervisor.QMessageBox.warning.assert_called_once()
+
+
+def test_reconnect_resumes_services_if_process_start_fails(monkeypatch, reconnect_tray):
+    tray = reconnect_tray
+    monkeypatch.setattr(
+        service_supervisor.subprocess, "Popen", MagicMock(side_effect=OSError("cannot launch"))
+    )
+
+    tray.reconnect_gmail()
+
+    assert not tray.auth_paused
+    assert tray.auth_process is None
+    assert tray.listener.retry_at == tray.web.retry_at == 0
+    service_supervisor.QMessageBox.warning.assert_called_once()
+
+
+def test_reconnect_cancelled_before_stopping_services(monkeypatch, reconnect_tray):
+    tray = reconnect_tray
+    service_supervisor.QMessageBox.question.return_value = (
+        service_supervisor.QMessageBox.StandardButton.No
+    )
+    popen = MagicMock()
+    monkeypatch.setattr(service_supervisor.subprocess, "Popen", popen)
+
+    tray.reconnect_gmail()
+
+    tray.listener.stop.assert_not_called()
+    tray.web.stop.assert_not_called()
+    popen.assert_not_called()
+    assert not tray.auth_paused
+
+
+def test_shutdown_kills_unresponsive_gmail_sign_in(reconnect_tray):
+    tray = reconnect_tray
+    tray.auth_process = MagicMock()
+    tray.auth_process.poll.return_value = None
+    tray.auth_process.wait.side_effect = [subprocess.TimeoutExpired("sign-in", 3), 0]
+    tray.closed = False
+    tray.timer = MagicMock()
+    tray.executor = MagicMock()
+    tray.log_handler = MagicMock()
+    tray._remove_watch_status = MagicMock()
+    tray.proxy.stop = MagicMock(return_value=True)
+
+    tray.shutdown()
+
+    tray.auth_process.terminate.assert_called_once()
+    tray.auth_process.kill.assert_called_once()
+    assert tray.auth_process.wait.call_count == 2
+    service_supervisor.QMessageBox.warning.assert_not_called()
+
+
+def test_shutdown_warns_if_gmail_sign_in_cannot_be_stopped(reconnect_tray):
+    tray = reconnect_tray
+    tray.auth_process = MagicMock()
+    tray.auth_process.poll.return_value = None
+    tray.auth_process.terminate.side_effect = OSError("cannot stop")
+    tray.closed = False
+    tray.timer = MagicMock()
+    tray.executor = MagicMock()
+    tray.log_handler = MagicMock()
+    tray._remove_watch_status = MagicMock()
+    tray.proxy.stop = MagicMock(return_value=True)
+
+    tray.shutdown()
+
+    assert "Gmail sign-in" in service_supervisor.QMessageBox.warning.call_args.args[2]
 
 
 def test_health_checks_owned_service_with_authentication():

@@ -61,3 +61,19 @@ def test_service_command_still_dispatches(monkeypatch, tmp_path):
 
     assert exc.value.code == 0
     run_services.assert_called_once_with(["--config", "config.json"])
+
+
+def test_gmail_reauthorization_command_dispatches(monkeypatch, tmp_path):
+    from buzz import gmail
+
+    reauthorize = MagicMock(return_value=1)
+    monkeypatch.setattr(buzz.sys, "argv", ["buzz", "gmail-reauthorize"])
+    monkeypatch.setattr(buzz, "user_log_dir", lambda **kwargs: str(tmp_path))
+    monkeypatch.setattr(buzz.multiprocessing, "set_start_method", lambda method: None)
+    monkeypatch.setattr(gmail, "run_gmail_reauthorization", reauthorize)
+
+    with pytest.raises(SystemExit) as exc:
+        buzz.main()
+
+    assert exc.value.code == 1
+    reauthorize.assert_called_once_with([])
