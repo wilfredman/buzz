@@ -54,7 +54,7 @@ endif
 benchmarks: buzz/whisper_cpp ctc_forced_aligner_ext
 	pytest -s -vv --benchmark-only --benchmark-json benchmarks.json
 
-dist/Buzz dist/Buzz.app: buzz/whisper_cpp
+dist/Buzz dist/Buzz.app: translation_mo
 	pyinstaller --noconfirm Buzz.spec
 
 version:

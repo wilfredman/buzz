@@ -4,11 +4,42 @@ from tempfile import mkdtemp
 from unittest.mock import MagicMock
 
 import pytest
+from PyQt6.QtCore import QCommandLineParser
 from pytestqt.qtbot import QtBot
 
-from buzz.cli import _add_transcription_tasks, parse_command_line
+from buzz import cli
+from buzz.cli import (
+    CommandLineError, CommandLineModelType, _add_command_options,
+    _add_transcription_tasks, parse_command_line, parse_enum_option,
+)
+from buzz.model_loader import WhisperModelSize
+from buzz.transcriber.transcriber import Task
 from buzz.transcriber.transcriber import OutputFormat, TranscriptionOptions
 from tests.audio import test_audio_path, test_multibyte_utf8_audio_path
+
+
+def test_whisper_cpp_is_rejected_by_cli():
+    parser = QCommandLineParser()
+    options = _add_command_options(parser)
+    assert parser.parse(["buzz", "--model-type", "whispercpp"])
+
+    with pytest.raises(CommandLineError, match="Invalid value for --model-type"):
+        parse_enum_option(options["model_type"], parser, CommandLineModelType)
+
+
+def test_gmail_command_resolves_supported_model(monkeypatch):
+    parser = MagicMock()
+    parser.value.return_value = ""
+    monkeypatch.setattr(cli, "parse_enum_option", MagicMock(side_effect=[
+        Task.TRANSCRIBE, CommandLineModelType.WHISPER, WhisperModelSize.TINY,
+    ]))
+    resolve = MagicMock(side_effect=RuntimeError("model lookup reached"))
+    monkeypatch.setattr(cli, "_resolve_model", resolve)
+
+    with pytest.raises(RuntimeError, match="model lookup reached"):
+        cli._handle_gmail_command(MagicMock(), parser)
+
+    resolve.assert_called_once_with(CommandLineModelType.WHISPER, WhisperModelSize.TINY, "")
 
 
 def test_add_gmail_tasks_preserves_separate_metadata():

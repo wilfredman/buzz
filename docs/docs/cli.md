@@ -8,6 +8,7 @@ sidebar_position: 5
 The desktop main window is not available in this build. Transcription commands
 run headlessly by default; `--headless` and `--hide-gui` remain accepted for
 compatibility. The service supervisor still provides a system tray icon.
+The packaged application does not include the Whisper.cpp engine.
 
 ### `add`
 
@@ -19,11 +20,11 @@ Usage: buzz add [options] [file url file...]
 Options:
   -t, --task <task>              The task to perform. Allowed: translate,
                                  transcribe. Default: transcribe.
-  -m, --model-type <model-type>  Model type. Allowed: whisper, whispercpp,
-                                 huggingface, fasterwhisper, openaiapi. Default:
+  -m, --model-type <model-type>  Model type. Allowed: whisper, huggingface,
+                                 fasterwhisper, openaiapi. Default:
                                  whisper.
   -s, --model-size <model-size>  Model size. Use only when --model-type is
-                                 whisper, whispercpp, or fasterwhisper. Allowed:
+                                 whisper or fasterwhisper. Allowed:
                                  tiny, base, small, medium, large. Default:
                                  tiny.
   --hfid <id>                    Hugging Face model ID. Use only when
@@ -108,9 +109,6 @@ buzz add --srt --output-directory ./subtitles recordings/*.mp4
 
 # Translate French audio to English with the OpenAI Whisper API
 buzz add --task translate --language fr --model-type openaiapi meeting-fr.mp3
-
-# Transcribe a video with the Whisper.cpp "small" model, exporting SRT and VTT subtitles
-buzz add --model-type whispercpp --model-size small --srt --vtt presentation.mp4
 
 # Transcribe an interview and label each speaker in the transcript.
 # Speaker identification options available since version 1.4.6
@@ -326,7 +324,7 @@ Other applications and separate Buzz processes are not covered by this
 listener's limiter and can still use the same Gmail quota.
 The listener loads its Whisper model in a separate worker at startup and reuses
 it for subsequent messages. Between queue jobs, the listener releases the
-worker after five minutes without transcription to save memory. The next
+worker after one minute without transcription to save memory. The next
 voicemail reloads the model; a worker failure also causes a reload.
 Processing is at least once: an interruption after a transcript is written but
 before completion is recorded can result in a duplicate transcript.

@@ -6,10 +6,11 @@ import shutil
 
 from PyInstaller.utils.hooks import collect_data_files, copy_metadata
 
+from bundle_filters import filter_bundle_data
 from buzz.__version__ import VERSION
 
 datas = []
-datas += collect_data_files("torch")
+datas += collect_data_files("torch", excludes=["lib/*.lib"])
 datas += collect_data_files("demucs")
 datas += copy_metadata("tqdm")
 datas += copy_metadata("torch")
@@ -99,8 +100,6 @@ else:
         (shutil.which("ffprobe"), "."),
     ]
 
-binaries.append(("buzz/whisper_cpp/*", "buzz/whisper_cpp"))
-
 # Bundle a standalone Python interpreter for runtime pip installs (e.g. CUDA).
 # We copy python.exe, DLLs, and the stdlib from the uv-managed base interpreter.
 # The version is derived from the build interpreter so it tracks requires-python.
@@ -163,6 +162,7 @@ a = Analysis(
     cipher=block_cipher,
     noarchive=False,
 )
+a.datas = filter_bundle_data(a.datas)
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 
 exe = EXE(

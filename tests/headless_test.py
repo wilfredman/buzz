@@ -269,15 +269,15 @@ def test_gmail_runner_releases_idle_model_and_reloads(monkeypatch, engine):
     try:
         runner.prepare()
         process = runner.process
-        clock.now = 299
+        clock.now = 59
         runner.release_if_idle()
         assert runner.process is process
 
         assert runner.transcribe(_gmail_task("first"))[0].text == "first"
-        clock.now = 598
+        clock.now = 118
         runner.release_if_idle()
         assert runner.process is process
-        clock.now = 599
+        clock.now = 119
         runner.release_if_idle()
         assert runner.process is None
         assert not process.is_alive()

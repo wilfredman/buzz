@@ -98,7 +98,7 @@ class _GmailFileTranscriber(FileTranscriber):
 
 
 class GmailTranscriptionRunner(HeadlessTaskRunner):
-    IDLE_TIMEOUT_SECONDS = 5 * 60
+    IDLE_TIMEOUT_SECONDS = 60
 
     def __init__(
         self, model_size: WhisperModelSize, engine: GmailEngine = GmailEngine.WHISPER,
