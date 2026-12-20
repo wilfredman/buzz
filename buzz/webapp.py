@@ -41,6 +41,9 @@ class WebAppError(RuntimeError):
     pass
 
 
+FOLLOWUP_STATUSES = ("new", "in_progress", "completed")
+
+
 def _is_high_priority(value: str | None) -> bool:
     priority = (value or "").strip().casefold()
     return bool(priority) and priority not in {
@@ -71,6 +74,8 @@ class TranscriptRecord:
     caller_name: str = ""
     patient_name: str = ""
     related_name: str = ""
+    followup_status: str = "new"
+    followup_note: str = ""
 
     @property
     def high_priority(self) -> bool:
@@ -180,6 +185,7 @@ class TranscriptIndex:
 
     def __init__(self, directory: str) -> None:
         self.root = Path(directory)
+        self.followup_path = self.root / ".buzz-followup.sqlite3"
         root_id = hashlib.sha256(
             os.path.normcase(str(self.root.absolute())).encode("utf-8")
         ).hexdigest()
@@ -206,10 +212,21 @@ class TranscriptIndex:
                     pass
                 else:
                     os.close(descriptor)
+                try:
+                    descriptor = os.open(
+                        self.followup_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600
+                    )
+                except FileExistsError:
+                    pass
+                else:
+                    os.close(descriptor)
                 with closing(sqlite3.connect(self.path, timeout=30)) as db:
                     db.execute("PRAGMA secure_delete = ON")
+                    db.execute("ATTACH DATABASE ? AS followup", (str(self.followup_path),))
+                    db.execute("PRAGMA followup.secure_delete = ON")
                     db.create_function("high_priority", 1, _is_high_priority)
                     db.create_function("normalize_phone", 1, _normalized_phone_text)
+                    db.create_function("followup_key", 2, self._followup_key)
                     with db:
                         db.execute("BEGIN IMMEDIATE")
                         db.execute(
@@ -230,7 +247,24 @@ class TranscriptIndex:
                         db.execute(
                             "CREATE INDEX IF NOT EXISTS transcript_date ON transcripts(calendar_date)"
                         )
+                        db.execute(
+                            """CREATE TABLE IF NOT EXISTS followup.states (
+                                key TEXT PRIMARY KEY, status TEXT NOT NULL,
+                                note TEXT NOT NULL DEFAULT ''
+                            )"""
+                        )
+                        db.execute(
+                            "CREATE TABLE IF NOT EXISTS followup.settings (key TEXT PRIMARY KEY)"
+                        )
                         self._refresh(db, full_scan)
+                        if not db.execute(
+                            "SELECT 1 FROM followup.settings WHERE key = 'initialized'"
+                        ).fetchone():
+                            db.execute(
+                                "INSERT OR IGNORE INTO followup.states (key, status) "
+                                "SELECT followup_key(path, data), 'completed' FROM transcripts"
+                            )
+                            db.execute("INSERT INTO followup.settings VALUES ('initialized')")
                         yield db
                 if full_scan:
                     self.last_full_scan = time.monotonic()
@@ -243,6 +277,19 @@ class TranscriptIndex:
         return (
             stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size,
             str(stat.st_ino), str(stat.st_dev),
+        )
+
+    def _followup_key(self, path: str, data: str) -> str:
+        record = json.loads(data)
+        message_id = record.get("gmail_message_id", "")
+        if message_id:
+            source_name = record.get("source_file", "").replace("\\", "/").rsplit("/", 1)[-1]
+            return json.dumps(
+                ["gmail", message_id, source_name],
+                ensure_ascii=False,
+            )
+        return json.dumps(
+            ["path", Path(path).relative_to(self.root).as_posix()], ensure_ascii=False
         )
 
     def _refresh(self, db: sqlite3.Connection, full_scan: bool) -> None:
@@ -298,6 +345,7 @@ class TranscriptIndex:
     def _filters(
         query: str, date: str, phone: str, gmail_id: str = "",
         priority_only: bool = False, date_from: str = "", date_to: str = "",
+        followup_status: str = "",
     ) -> tuple[str, list[str]]:
         clauses = []
         parameters = []
@@ -333,6 +381,12 @@ class TranscriptIndex:
         if date_to:
             clauses.append("calendar_date <= ?")
             parameters.append(date_to)
+        if followup_status:
+            clauses.append(
+                "coalesce((SELECT status FROM followup.states "
+                "WHERE key = followup_key(path, data)), 'new') = ?"
+            )
+            parameters.append(followup_status)
         return " AND ".join(clauses) if clauses else "1", parameters
 
     @staticmethod
@@ -340,18 +394,30 @@ class TranscriptIndex:
         db: sqlite3.Connection, where: str, parameters: Sequence[str | None]
     ) -> list[TranscriptRecord]:
         rows = db.execute(
-            f"SELECT path, data FROM transcripts WHERE {where}", parameters
+            "SELECT path, data, "
+            "coalesce((SELECT status FROM followup.states "
+            "WHERE key = followup_key(path, data)), 'new'), "
+            "coalesce((SELECT note FROM followup.states "
+            f"WHERE key = followup_key(path, data)), '') FROM transcripts WHERE {where}",
+            parameters,
         ).fetchall()
         rows.sort(key=lambda row: Path(row[0]))
-        return [TranscriptRecord(**json.loads(row[1])) for row in rows]
+        records = []
+        for _, data, status, note in rows:
+            record = TranscriptRecord(**json.loads(data))
+            record.followup_status = status
+            record.followup_note = note
+            records.append(record)
+        return records
 
     def calendar(
         self, query: str, phone: str, selected_date: datetime.date | None,
         gmail_id: str = "", priority_only: bool = False,
         date_from: str = "", date_to: str = "",
+        followup_status: str = "",
     ) -> tuple[list[TranscriptRecord], dict[datetime.date | None, int], int]:
         where, parameters = self._filters(
-            query, "", phone, gmail_id, priority_only, date_from, date_to
+            query, "", phone, gmail_id, priority_only, date_from, date_to, followup_status
         )
         with self._snapshot() as db:
             total = db.execute("SELECT COUNT(*) FROM transcripts").fetchone()[0]
@@ -374,9 +440,10 @@ class TranscriptIndex:
     def search(
         self, query: str, date: str, phone: str, gmail_id: str = "",
         priority_only: bool = False, date_from: str = "", date_to: str = "",
+        followup_status: str = "",
     ) -> list[TranscriptRecord]:
         where, parameters = self._filters(
-            query, date, phone, gmail_id, priority_only, date_from, date_to
+            query, date, phone, gmail_id, priority_only, date_from, date_to, followup_status
         )
         with self._snapshot() as db:
             return self._records(db, where, parameters)
@@ -390,9 +457,37 @@ class TranscriptIndex:
         with self._snapshot() as db:
             return db.execute("SELECT COUNT(*) FROM transcripts").fetchone()[0]
 
-    def remove(self, path: str) -> None:
+    def remove(self, record: TranscriptRecord) -> None:
         with self._snapshot() as db:
-            db.execute("DELETE FROM transcripts WHERE path = ?", (path,))
+            db.execute("DELETE FROM transcripts WHERE path = ?", (record.path,))
+            key = self._followup_key(record.path, json.dumps(asdict(record)))
+            if not db.execute(
+                "SELECT 1 FROM transcripts WHERE followup_key(path, data) = ? LIMIT 1",
+                (key,),
+            ).fetchone():
+                db.execute("DELETE FROM followup.states WHERE key = ?", (key,))
+
+    def update_followup(self, record_id: str, status: str, note: str | None) -> bool:
+        with self._snapshot() as db:
+            row = db.execute(
+                "SELECT followup_key(path, data) FROM transcripts WHERE record_id = ?",
+                (record_id,),
+            ).fetchone()
+            if row is None:
+                return False
+            if note is None:
+                db.execute(
+                    "INSERT INTO followup.states (key, status) VALUES (?, ?) "
+                    "ON CONFLICT(key) DO UPDATE SET status = excluded.status",
+                    (row[0], status),
+                )
+            else:
+                db.execute(
+                    "INSERT INTO followup.states (key, status, note) VALUES (?, ?, ?) "
+                    "ON CONFLICT(key) DO UPDATE SET status = excluded.status, note = excluded.note",
+                    (row[0], status, note),
+                )
+            return True
 
 
 def create_app(
@@ -425,6 +520,7 @@ def create_app(
     app.config["SOURCE_DIRECTORY"] = source_directory or transcript_directory
     app.config["DELETE_SECRET"] = secrets.token_bytes(32)
     transcript_index = TranscriptIndex(transcript_directory)
+    transcript_index.count()
     auth_lock = threading.Lock()
     failed_attempts: deque[float] = deque()
     active_sessions: dict[str, float] = {}
@@ -536,7 +632,7 @@ def create_app(
         gmail_id = request.args.get("gmail_id", "").strip().lower()
         sort_order = request.args.get("sort", "newest").strip().lower()
         try:
-            priority_only, date_from, date_to = _message_filters()
+            priority_only, date_from, date_to, followup_status = _message_filters()
             selected_date = None if date == "undated" else _parse_calendar_date(date)
             month = request.args.get("month", "").strip()
             if month:
@@ -550,16 +646,20 @@ def create_app(
             return Response(str(exc), status=400)
 
         records, date_counts, total = transcript_index.calendar(
-            query, phone, selected_date, gmail_id, priority_only, date_from, date_to
+            query, phone, selected_date, gmail_id, priority_only, date_from, date_to,
+            followup_status,
         )
         filter_args = {
             key: value for key, value in (
                 ("priority", "high" if priority_only else ""),
                 ("date_from", date_from), ("date_to", date_to),
+                ("followup", followup_status),
             ) if value
         }
         if request.args.get("find_latest") == "1":
-            if (query or phone or gmail_id or priority_only) and not (date_from or date_to):
+            if (query or phone or gmail_id or priority_only or followup_status) and not (
+                date_from or date_to
+            ):
                 matching_dates = [day for day in date_counts if day is not None]
                 if matching_dates:
                     latest = max(matching_dates)
@@ -599,8 +699,13 @@ def create_app(
             priority_only=priority_only,
             date_from=date_from,
             date_to=date_to,
+            followup_status=followup_status,
             filter_args=filter_args,
             total=total,
+            followup_tokens={
+                record.record_id: _action_token(app, record.record_id, "followup")
+                for record in filtered
+            },
             reprocess_token=_action_token(app, "global", "reprocess"),
             logout_token=_action_token(app, "global", "logout"),
         )
@@ -618,8 +723,26 @@ def create_app(
                 app, record.record_id, "reprocess"
             ),
             gmail_message_id=record.gmail_message_id,
+            followup_token=_action_token(app, record.record_id, "followup"),
             calendar_args=_calendar_query_args(),
         )
+
+    @app.post("/transcript/<record_id>/followup")
+    def update_followup(record_id: str):
+        expected = _action_token(app, record_id, "followup")
+        if not hmac.compare_digest(
+            request.form.get("followup_token", "").encode(), expected.encode()
+        ):
+            abort(400)
+        status = request.form.get("status", "")
+        note = request.form.get("note")
+        if status not in FOLLOWUP_STATUSES or (note is not None and len(note) > 2000):
+            abort(400)
+        if not transcript_index.update_followup(record_id, status, note):
+            abort(404)
+        if request.form.get("return_to") == "detail":
+            return redirect(url_for("transcript_detail", record_id=record_id, **_calendar_query_args()))
+        return redirect(url_for("index", **_calendar_query_args()))
 
     @app.get("/transcript/<record_id>/attachment")
     def transcript_attachment(record_id: str):
@@ -679,7 +802,7 @@ def create_app(
             if source_path and source_path != transcript_path:
                 source_path.unlink(missing_ok=True)
             transcript_path.unlink()
-            transcript_index.remove(record.path)
+            transcript_index.remove(record)
         except OSError as exc:
             raise WebAppError(
                 f"Could not delete transcript '{transcript_path}': {exc}"
@@ -739,11 +862,11 @@ def create_app(
         gmail_id = request.args.get("gmail_id", "").strip().lower()
         sort_order = request.args.get("sort", "newest").strip().lower()
         try:
-            priority_only, date_from, date_to = _message_filters()
+            priority_only, date_from, date_to, followup_status = _message_filters()
         except ValueError as exc:
             return Response(str(exc), status=400)
         filtered = transcript_index.search(
-            query, date, phone, gmail_id, priority_only, date_from, date_to
+            query, date, phone, gmail_id, priority_only, date_from, date_to, followup_status
         )
         filtered = _sort_records(filtered, sort_order)
         return jsonify([_record_to_dict(record) for record in filtered])
@@ -768,13 +891,13 @@ def _calendar_query_args() -> dict[str, str]:
         key: request.args[key]
         for key in (
             "date", "month", "q", "phone", "gmail_id", "sort",
-            "priority", "date_from", "date_to",
+            "priority", "date_from", "date_to", "followup",
         )
         if key in request.args
     }
 
 
-def _message_filters() -> tuple[bool, str, str]:
+def _message_filters() -> tuple[bool, str, str, str]:
     priority = request.args.get("priority", "").strip()
     if priority not in ("", "high"):
         raise ValueError("Invalid priority filter.")
@@ -786,7 +909,10 @@ def _message_filters() -> tuple[bool, str, str]:
         _parse_calendar_date(date_to)
     if date_from and date_to and date_from > date_to:
         raise ValueError("Start date must not be after end date.")
-    return priority == "high", date_from, date_to
+    followup_status = request.args.get("followup", "").strip()
+    if followup_status and followup_status not in FOLLOWUP_STATUSES:
+        raise ValueError("Invalid follow-up filter.")
+    return priority == "high", date_from, date_to, followup_status
 
 
 def _parse_calendar_date(value: str) -> datetime.date:
@@ -944,6 +1070,7 @@ def _record_to_dict(record: TranscriptRecord) -> dict[str, Any]:
         "voicemail_date": record.voicemail_date,
         "voicemail_time": record.voicemail_time,
         "voicemail_priority": record.voicemail_priority,
+        "followup_status": record.followup_status,
         "caller_id": record.caller_id,
         "gmail_message_id": record.gmail_message_id,
         "extracted_date": record.extracted_date,

@@ -2,6 +2,7 @@ import datetime
 import hmac
 import json
 import os
+import shutil
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 
@@ -481,6 +482,167 @@ def test_priority_filter_and_date_range_compose_and_preserve_navigation(tmp_path
     assert b"No transcripts match this day and these filters." in day_page
     all_page = client.get("/?date=2026-11-06").data
     assert b"normal message." in all_page
+
+
+def test_followup_initializes_existing_as_completed_and_new_arrivals_as_new(tmp_path):
+    existing = tmp_path / "existing.txt"
+    existing.write_text(
+        "Voicemail date: November 05, 2026\n\nTranscript:\nExisting message.",
+        encoding="utf-8",
+    )
+    app = create_app(str(tmp_path), "admin", "secret")
+    client = _logged_in(app)
+    assert client.get("/api/transcripts").get_json()[0]["followup_status"] == "completed"
+    page = client.get("/?date=2026-11-05").data
+    assert b"Follow-up: Completed" in page
+    assert b"Start follow-up" in page
+
+    (tmp_path / "new.txt").write_text(
+        "Voicemail date: November 06, 2026\n\nTranscript:\nNew message.",
+        encoding="utf-8",
+    )
+    statuses = {
+        row["filename"]: row["followup_status"]
+        for row in client.get("/api/transcripts").get_json()
+    }
+    assert statuses == {"existing.txt": "completed", "new.txt": "new"}
+    restarted = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+    assert {
+        row["filename"]: row["followup_status"]
+        for row in restarted.get("/api/transcripts").get_json()
+    } == statuses
+
+
+def test_followup_status_notes_and_filters(tmp_path):
+    (tmp_path / "existing.txt").write_text(
+        "Priority: High\nVoicemail date: November 05, 2026\n\nTranscript:\nExisting.",
+        encoding="utf-8",
+    )
+    app = create_app(str(tmp_path), "admin", "secret")
+    client = _logged_in(app)
+    new = tmp_path / "new.txt"
+    new.write_text(
+        "Priority: High\nVoicemail date: November 06, 2026\n\nTranscript:\nNew.",
+        encoding="utf-8",
+    )
+    record_id = parse_transcript(new).record_id
+    token = webapp._action_token(app, record_id, "followup")
+    url = f"/transcript/{record_id}/followup?date=2026-11-06&followup=new"
+    assert client.post(url, data={"status": "in_progress"}).status_code == 400
+    assert client.post(url, data={
+        "status": "invalid", "followup_token": token,
+    }).status_code == 400
+    assert client.post(url, data={
+        "status": "new", "note": "x" * 2001, "followup_token": token,
+    }).status_code == 400
+    assert client.get("/?followup=invalid").status_code == 400
+    assert client.get("/api/transcripts?followup=invalid").status_code == 400
+    assert client.post(url, data={
+        "status": "in_progress", "followup_token": token,
+    }).status_code == 302
+    assert client.post(url, data={
+        "status": "in_progress", "note": "Called <back>.",
+        "followup_token": token, "return_to": "detail",
+    }).location.endswith(f"/transcript/{record_id}?date=2026-11-06&followup=new")
+    assert b"Called &lt;back&gt;." in client.get(f"/transcript/{record_id}").data
+    assert client.post(url, data={
+        "status": "completed", "followup_token": token,
+    }).status_code == 302
+    assert b"Called &lt;back&gt;." in client.get(f"/transcript/{record_id}").data
+
+    page = client.get(
+        "/?date=2026-11-06&month=2026-11&priority=high&followup=completed"
+    ).data
+    assert b"Existing." not in page and b"New." in page
+    assert b'aria-label="2026-11-05, 1 transcripts"' in page
+    assert b'aria-label="2026-11-06, 1 transcripts"' in page
+    assert b"followup=completed" in page
+    assert {
+        row["filename"] for row in client.get(
+            "/api/transcripts?priority=high&followup=completed"
+            "&date_from=2026-11-06&date_to=2026-11-06"
+        ).get_json()
+    } == {"new.txt"}
+    assert client.get("/api/transcripts?followup=in_progress").get_json() == []
+    restarted = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+    assert b"Called &lt;back&gt;." in restarted.get(f"/transcript/{record_id}").data
+
+
+def test_followup_survives_gmail_reprocessing_and_distinguishes_attachments(tmp_path):
+    original = tmp_path / "original.txt"
+    metadata = "Gmail message ID: message-1\nSource file: C:\\temp\\message-1-voice.mp3"
+    original.write_text(f"{metadata}\n\nTranscript:\nOriginal.", encoding="utf-8")
+    app = create_app(str(tmp_path), "admin", "secret")
+    client = _logged_in(app)
+    record_id = parse_transcript(original).record_id
+    token = webapp._action_token(app, record_id, "followup")
+    assert client.post(f"/transcript/{record_id}/followup", data={
+        "status": "in_progress", "note": "Awaiting callback.", "followup_token": token,
+    }).status_code == 302
+    original.unlink()
+    replacement = tmp_path / "replacement.txt"
+    replacement.write_text(
+        "Gmail message ID: message-1\nSource file: /tmp/message-1-voice.mp3"
+        "\n\nTranscript:\nReplacement.",
+        encoding="utf-8",
+    )
+    other = tmp_path / "other.txt"
+    other.write_text(
+        "Gmail message ID: message-1\nSource file: message-1-other.mp3"
+        "\n\nTranscript:\nOther attachment.",
+        encoding="utf-8",
+    )
+    records = {row["filename"]: row for row in client.get("/api/transcripts").get_json()}
+    assert records["replacement.txt"]["followup_status"] == "in_progress"
+    assert records["other.txt"]["followup_status"] == "new"
+    assert b"Awaiting callback." in client.get(
+        f"/transcript/{parse_transcript(replacement).record_id}"
+    ).data
+
+
+def test_followup_moves_with_transcript_folder(tmp_path):
+    source = tmp_path / "source"
+    source.mkdir()
+    path = source / "voicemail.txt"
+    path.write_text("Transcript text.", encoding="utf-8")
+    app = create_app(str(source), "admin", "secret")
+    client = _logged_in(app)
+    record_id = parse_transcript(path).record_id
+    assert client.post(f"/transcript/{record_id}/followup", data={
+        "status": "in_progress", "note": "Contact later.",
+        "followup_token": webapp._action_token(app, record_id, "followup"),
+    }).status_code == 302
+    moved = tmp_path / "moved"
+    shutil.copytree(source, moved)
+    other = _logged_in(create_app(str(moved), "admin", "secret"))
+    assert other.get("/api/transcripts").get_json()[0]["followup_status"] == "in_progress"
+    assert b"Contact later." in other.get(
+        f"/transcript/{parse_transcript(moved / 'voicemail.txt').record_id}"
+    ).data
+
+
+def test_deleting_transcript_removes_its_followup_when_no_duplicate_remains(tmp_path):
+    first = tmp_path / "first.txt"
+    second = tmp_path / "second.txt"
+    content = "Gmail message ID: message-1\nSource file: voice.mp3\n\nTranscript:\nMessage."
+    first.write_text(content, encoding="utf-8")
+    second.write_text(content, encoding="utf-8")
+    app = create_app(str(tmp_path), "admin", "secret")
+    client = _logged_in(app)
+    first_id = parse_transcript(first).record_id
+    second_id = parse_transcript(second).record_id
+    assert client.post(f"/transcript/{first_id}/followup", data={
+        "status": "in_progress", "note": "Private note.",
+        "followup_token": webapp._action_token(app, first_id, "followup"),
+    }).status_code == 302
+    for record_id in (first_id, second_id):
+        assert client.post(f"/transcript/{record_id}/delete", data={
+            "confirm": "DELETE", "delete_token": webapp._delete_token(app, record_id),
+        }).status_code == 302
+        if record_id == first_id:
+            assert b"Private note." in client.get(f"/transcript/{second_id}").data
+    with sqlite3.connect(tmp_path / ".buzz-followup.sqlite3") as db:
+        assert db.execute("SELECT COUNT(*) FROM states").fetchone()[0] == 0
 
 
 @pytest.mark.parametrize(

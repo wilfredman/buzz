@@ -30,6 +30,23 @@
   <h2>Transcript</h2>
   <pre>{{ record.transcript }}</pre>
   <hr>
+  <h2>Follow-up</h2>
+  <form method="post" action="{{ url_for('update_followup', record_id=record.record_id, **calendar_args) }}">
+    <input type="hidden" name="followup_token" value="{{ followup_token }}">
+    <input type="hidden" name="return_to" value="detail">
+    <p>
+      <label for="followup-status">Status</label>
+      <select id="followup-status" name="status">
+        <option value="new" {% if record.followup_status == "new" %}selected{% endif %}>New</option>
+        <option value="in_progress" {% if record.followup_status == "in_progress" %}selected{% endif %}>In progress</option>
+        <option value="completed" {% if record.followup_status == "completed" %}selected{% endif %}>Completed</option>
+      </select>
+    </p>
+    <p><label for="followup-note">Note (optional)</label></p>
+    <textarea id="followup-note" name="note" rows="4" maxlength="2000" style="width: 100%">{{ record.followup_note }}</textarea>
+    <p><button type="submit">Save follow-up</button></p>
+  </form>
+  <hr>
   <h2>Delete transcript</h2>
   <p>This deletes the TXT transcript and the source audio/video file when it still exists. It does not delete the Gmail email.</p>
   <form method="post" action="{{ url_for('delete_transcript', record_id=record.record_id, **calendar_args) }}"

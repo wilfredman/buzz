@@ -172,6 +172,17 @@
     .priority-filter { margin-top: .8rem; }
     .priority-filter button { width: 100%; }
     .priority-filter button[aria-pressed="true"] { background: #a64b0b; }
+    .followup-filter { display: grid; gap: .45rem; margin-top: .9rem; }
+    .followup-filter label { font-size: .82rem; font-weight: 700; }
+    .followup-filter select {
+      width: 100%;
+      min-width: 0;
+      padding: .6rem;
+      border: 1px solid #cbdadd;
+      border-radius: .65rem;
+      background: #fff;
+      color: #203348;
+    }
     .messages-column { grid-area: messages; min-width: 0; }
     .search-panel { grid-area: search; margin: 0; padding: 1rem; }
     .search-panel label {
@@ -297,6 +308,19 @@
       font-weight: 700;
     }
     .priority-message .priority-badge { color: #713300; background: #ffe2b8; }
+    .followup-badge {
+      display: inline-block;
+      padding: .2rem .5rem;
+      border-radius: .35rem;
+      color: #164b69;
+      background: #dceffa;
+      font-size: .8rem;
+      font-weight: 700;
+    }
+    .followup-badge.completed { color: #245c39; background: #dbf1e2; }
+    .followup-actions { display: flex; flex-wrap: wrap; gap: .45rem; margin-top: .7rem; }
+    .followup-actions form { margin: 0; }
+    .followup-actions button { min-height: 2rem; padding: .35rem .65rem; font-size: .82rem; }
     .transcript p { margin: .75rem 0 0; color: #40586a; line-height: 1.6; white-space: pre-wrap; }
     .empty-state { padding: 1.7rem 0; color: #71858e; }
     .metadata-table { margin: .75rem 0; }
@@ -398,6 +422,7 @@
     html[data-theme="dark"] summary { color: #c5d7de; }
     html[data-theme="dark"] .search-controls input,
     html[data-theme="dark"] .search-controls select,
+    html[data-theme="dark"] .followup-filter select,
     html[data-theme="dark"] details input {
       border-color: #3a505d;
       color: #e1ebef;
@@ -424,6 +449,8 @@
     html[data-theme="dark"] .transcript.priority-message { border-color: #f2ad50; }
     html[data-theme="dark"] .priority-badge { color: #d7e5ea; background: #314652; }
     html[data-theme="dark"] .priority-message .priority-badge { color: #261500; background: #f2ad50; }
+    html[data-theme="dark"] .followup-badge { color: #d5eefa; background: #214f66; }
+    html[data-theme="dark"] .followup-badge.completed { color: #d6f1dd; background: #28523a; }
     html[data-theme="dark"] .transcript p { color: #c3d2d9; }
     html[data-theme="dark"] .metadata-table td { border-color: #3a4d57; color: #bfced5; }
     html[data-theme="dark"] .details-link { border-color: #4e8584; background: #203d47; }
@@ -540,7 +567,7 @@
               {% for day in week %}
               <td>
                 {% if day %}
-                <a href="{{ url_for('index', date=day.isoformat(), month=month, q=query, phone=phone, gmail_id=gmail_id, sort=sort_order, priority='high' if priority_only else none) }}"
+                <a href="{{ url_for('index', date=day.isoformat(), month=month, q=query, phone=phone, gmail_id=gmail_id, sort=sort_order, priority='high' if priority_only else none, followup=followup_status or none) }}"
                    aria-label="{{ day.isoformat() }}, {{ date_counts.get(day, 0) }} transcripts"
                    {% if day.isoformat() == date %}aria-current="date"{% endif %}>
                   {{ day.day }}{% if date_counts.get(day) %}<span class="count">{{ date_counts[day] }}</span>{% endif %}
@@ -565,9 +592,30 @@
           <input type="hidden" name="sort" value="{{ sort_order }}">
           <input type="hidden" name="date_from" value="{{ date_from }}">
           <input type="hidden" name="date_to" value="{{ date_to }}">
+          <input type="hidden" name="followup" value="{{ followup_status }}">
           {% if not priority_only %}<input type="hidden" name="find_latest" value="1">{% endif %}
           <button type="submit" name="priority" value="{{ '' if priority_only else 'high' }}"
                   aria-pressed="{{ 'true' if priority_only else 'false' }}">Priority messages only</button>
+        </form>
+        <form class="followup-filter" method="get">
+          <input type="hidden" name="date" value="{{ date }}">
+          <input type="hidden" name="month" value="{{ month }}">
+          <input type="hidden" name="q" value="{{ query }}">
+          <input type="hidden" name="phone" value="{{ phone }}">
+          <input type="hidden" name="gmail_id" value="{{ gmail_id }}">
+          <input type="hidden" name="sort" value="{{ sort_order }}">
+          <input type="hidden" name="date_from" value="{{ date_from }}">
+          <input type="hidden" name="date_to" value="{{ date_to }}">
+          <input type="hidden" name="find_latest" value="1">
+          {% if priority_only %}<input type="hidden" name="priority" value="high">{% endif %}
+          <label for="followup-filter">Follow-up</label>
+          <select id="followup-filter" name="followup">
+            <option value="" {% if not followup_status %}selected{% endif %}>All statuses</option>
+            <option value="new" {% if followup_status == "new" %}selected{% endif %}>New</option>
+            <option value="in_progress" {% if followup_status == "in_progress" %}selected{% endif %}>In progress</option>
+            <option value="completed" {% if followup_status == "completed" %}selected{% endif %}>Completed</option>
+          </select>
+          <button type="submit">Apply follow-up filter</button>
         </form>
       </section>
 
@@ -576,6 +624,7 @@
         <input type="hidden" name="month" value="{{ month }}">
         <input type="hidden" name="find_latest" value="1">
         {% if priority_only %}<input type="hidden" name="priority" value="high">{% endif %}
+        {% if followup_status %}<input type="hidden" name="followup" value="{{ followup_status }}">{% endif %}
         <label for="message-search">Find a message</label>
         <div class="search-controls">
           <input id="message-search" name="q" value="{{ query }}" placeholder="Search transcript text">
@@ -618,9 +667,26 @@
             {% for record in records %}
             <section class="transcript{% if record.high_priority %} priority-message{% endif %}" data-record-id="{{ record.record_id }}">
               {% if record.voicemail_priority %}<span class="priority-badge">Priority: {{ record.voicemail_priority }}</span>{% endif %}
+              <span class="followup-badge {{ record.followup_status }}">Follow-up: {{ {"new": "New", "in_progress": "In progress", "completed": "Completed"}[record.followup_status] }}</span>
               {% set show_list_actions = true %}
               {% include "_voicemail_metadata.html" %}
               <p>{{ record.transcript[:500] }}{% if record.transcript|length > 500 %}...{% endif %}</p>
+              <div class="followup-actions">
+                {% if record.followup_status != "in_progress" %}
+                <form method="post" action="{{ url_for('update_followup', record_id=record.record_id, date=date, month=month, q=query, phone=phone, gmail_id=gmail_id, sort=sort_order, **filter_args) }}">
+                  <input type="hidden" name="followup_token" value="{{ followup_tokens[record.record_id] }}">
+                  <input type="hidden" name="status" value="in_progress">
+                  <button type="submit">Start follow-up</button>
+                </form>
+                {% endif %}
+                {% if record.followup_status != "completed" %}
+                <form method="post" action="{{ url_for('update_followup', record_id=record.record_id, date=date, month=month, q=query, phone=phone, gmail_id=gmail_id, sort=sort_order, **filter_args) }}">
+                  <input type="hidden" name="followup_token" value="{{ followup_tokens[record.record_id] }}">
+                  <input type="hidden" name="status" value="completed">
+                  <button type="submit">Mark completed</button>
+                </form>
+                {% endif %}
+              </div>
             </section>
             {% else %}
             <p class="empty-state">No transcripts match this day and these filters.</p>
@@ -683,9 +749,15 @@
         });
         if (received) {
           newMessageCount += received;
+          {% if followup_status %}
+          noticeText.textContent = newMessageCount === 1
+            ? "A message now matches this follow-up filter."
+            : `${newMessageCount} messages now match this follow-up filter.`;
+          {% else %}
           noticeText.textContent = newMessageCount === 1
             ? "A new message has arrived."
             : `${newMessageCount} new messages have arrived.`;
+          {% endif %}
           notice.hidden = false;
         } else if (checkFailed && newMessageCount === 0) {
           notice.hidden = true;
