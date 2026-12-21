@@ -625,7 +625,7 @@
               {% for day in week %}
               <td>
                 {% if day %}
-                <a href="{{ url_for('index', date=day.isoformat(), month=month, q=query, phone=phone, gmail_id=gmail_id, sort=sort_order, priority=priority or none, followup=followup_status or none) }}"
+                <a href="{{ url_for('index', date=day.isoformat(), month=month, q=query, phone=phone, gmail_id=gmail_id, sort=sort_order, **day_filter_args) }}"
                    aria-label="{{ day.isoformat() }}, {{ date_counts.get(day, 0) }} transcripts"
                    {% if day.isoformat() == date %}aria-current="date"{% endif %}>
                   {{ day.day }}{% if date_counts.get(day) %}<span class="count">{{ date_counts[day] }}</span>{% endif %}
@@ -638,7 +638,7 @@
             </tbody>
           </table>
           {% if date_counts.get(none) %}
-          <a class="undated-link" href="{{ url_for('index', date='undated', month=month, q=query, phone=phone, gmail_id=gmail_id, sort=sort_order, **filter_args) }}">Undated messages ({{ date_counts[none] }})</a>
+          <a class="undated-link" href="{{ url_for('index', date='undated', month=month, q=query, phone=phone, gmail_id=gmail_id, sort=sort_order, **day_filter_args) }}">Undated messages ({{ date_counts[none] }})</a>
           {% endif %}
         </div>
         <form class="followup-filter" method="get">
@@ -651,6 +651,7 @@
           <input type="hidden" name="date_from" value="{{ date_from }}">
           <input type="hidden" name="date_to" value="{{ date_to }}">
           {% if caller %}<input type="hidden" name="caller" value="{{ caller }}">{% endif %}
+          {% if phone_day %}<input type="hidden" name="phone_day" value="1">{% endif %}
           <input type="hidden" name="find_latest" value="1">
           <div class="filter-fields">
             <label for="priority-select">Priority type
@@ -674,7 +675,7 @@
           </div>
           <div class="filter-actions">
             <button type="submit">Filter</button>
-            <a class="clear-filters" href="{{ url_for('index', date=date, month=month, q=query, phone=phone, gmail_id=gmail_id, sort=sort_order, date_from=date_from, date_to=date_to, caller=caller or none) }}">Clear Filters</a>
+            <a class="clear-filters" href="{{ url_for('index', date=date, month=month, q=query, phone=phone, gmail_id=gmail_id, sort=sort_order, date_from=date_from, date_to=date_to, caller=caller or none, phone_day='1' if phone_day else none) }}">Clear Filters</a>
           </div>
         </form>
         {% if priority_management_enabled %}
@@ -741,12 +742,12 @@
         <article>
           <header class="messages-heading">
             <div>
-              <h2>{% if caller %}Messages linked to {{ caller }}{% if date_from or date_to %}{% if date_from %} from {{ date_from }}{% endif %}{% if date_to %} to {{ date_to }}{% endif %}{% else %} (all dates){% endif %}{% elif date_from or date_to %}Messages{% if date_from %} from {{ date_from }}{% endif %}{% if date_to %} to {{ date_to }}{% endif %}{% elif date == 'undated' %}Undated messages{% else %}Messages for {{ date }}{% endif %}</h2>
+              <h2>{% if caller %}Messages linked to {{ caller }}{% if date_from or date_to %}{% if date_from %} from {{ date_from }}{% endif %}{% if date_to %} to {{ date_to }}{% endif %}{% else %} (all dates){% endif %}{% elif date_from or date_to %}Messages{% if date_from %} from {{ date_from }}{% endif %}{% if date_to %} to {{ date_to }}{% endif %}{% elif all_phone_dates %}Phone search: {{ phone }} (all dates){% elif date == 'undated' %}Undated messages{% else %}Messages for {{ date }}{% endif %}</h2>
               <p class="result-count">{{ records|length }} of {{ total }} messages shown</p>
-              {% if caller %}<p class="result-count">Linked by Caller ID or Phone; shared numbers may belong to different people.</p>{% endif %}
+              {% if caller or phone %}<p class="result-count">Linked by Caller ID or Phone; shared numbers may belong to different people.</p>{% endif %}
               {% if caller %}<a class="caller-link" href="{{ url_for('index', date=date, month=month) }}">Back to calendar</a>{% endif %}
             </div>
-            {% if not caller and not date_from and not date_to %}<span class="date-label">{% if date == 'undated' %}No date{% else %}{{ month_date.strftime('%b %Y') }}{% endif %}</span>{% endif %}
+            {% if not caller and not all_phone_dates and not date_from and not date_to %}<span class="date-label">{% if date == 'undated' %}No date{% else %}{{ month_date.strftime('%b %Y') }}{% endif %}</span>{% endif %}
           </header>
           <div class="message-list">
             {% for group in groups %}
@@ -817,7 +818,7 @@
             {% endfor %}
             {% if group|length > 1 %}</div>{% endif %}
             {% else %}
-            <p class="empty-state">No transcripts match this day and these filters.</p>
+            <p class="empty-state">{% if caller or all_phone_dates or date_from or date_to %}No transcripts match these filters.{% else %}No transcripts match this day and these filters.{% endif %}</p>
             {% endfor %}
           </div>
         </article>

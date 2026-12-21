@@ -15,7 +15,7 @@ import threading
 import time
 import uuid
 from collections import deque
-from collections.abc import Generator, Sequence
+from collections.abc import Generator, Iterable, Sequence
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -381,6 +381,7 @@ class TranscriptIndex:
         followup_status: str = "",
         priority_value: str = "",
         caller: str = "",
+        expand_phone: bool = False,
     ) -> tuple[str, list[str]]:
         clauses = []
         parameters = []
@@ -399,11 +400,17 @@ class TranscriptIndex:
             if not normalized:
                 clauses.append("0")
             else:
-                clauses.append(
+                phone_clause = (
                     "(instr(filename_phone, ?) > 0 OR instr(source_phone, ?) > 0 "
                     "OR instr(extracted_phone, ?) > 0 OR instr(transcript_phone, ?) > 0 "
-                    "OR instr(normalize_phone(coalesce(json_extract(data, '$.caller_id'), '')), ?) > 0)"
+                    "OR instr(normalize_phone(coalesce(json_extract(data, '$.caller_id'), '')), ?) > 0"
                 )
+                if expand_phone:
+                    phone_clause += (
+                        " OR match_phone(coalesce(json_extract(data, '$.caller_id'), ''), "
+                        "coalesce(json_extract(data, '$.extracted_phone'), '')) = 1"
+                    )
+                clauses.append(phone_clause + ")")
                 parameters.extend((normalized,) * 5)
         if caller:
             clauses.append(
@@ -466,17 +473,34 @@ class TranscriptIndex:
         followup_status: str = "",
         priority_value: str = "",
         caller: str = "",
+        all_phone_dates: bool = False,
     ) -> tuple[list[TranscriptRecord], dict[datetime.date | None, int], int]:
         where, parameters = self._filters(
             query, "", phone, gmail_id, priority_only, date_from, date_to, followup_status,
-            priority_value, caller,
+            priority_value, caller, expand_phone=bool(phone),
         )
         with self._snapshot() as db:
             if caller:
-                connected = _connected_caller_numbers(db, caller)
+                connected = _connected_caller_numbers(db, {caller})
                 db.create_function(
                     "match_caller", 2,
                     lambda caller_id, phone: bool(_matching_numbers(caller_id, phone) & connected),
+                )
+            if phone and _normalized_phone_text(phone):
+                phone_where, phone_parameters = self._filters("", "", phone)
+                seeds: set[str] = set()
+                for caller_id, extracted_phone in db.execute(
+                    "SELECT coalesce(json_extract(data, '$.caller_id'), ''), "
+                    "coalesce(json_extract(data, '$.extracted_phone'), '') "
+                    f"FROM transcripts WHERE {phone_where}", phone_parameters,
+                ):
+                    seeds.update(_matching_numbers(caller_id, extracted_phone))
+                phone_numbers = _connected_caller_numbers(db, seeds)
+                db.create_function(
+                    "match_phone", 2,
+                    lambda caller_id, extracted_phone: bool(
+                        _matching_numbers(caller_id, extracted_phone) & phone_numbers
+                    ),
                 )
             total = db.execute("SELECT COUNT(*) FROM transcripts").fetchone()[0]
             counts = {
@@ -486,7 +510,7 @@ class TranscriptIndex:
                     "GROUP BY calendar_date", parameters
                 )
             }
-            if date_from or date_to or caller:
+            if date_from or date_to or caller or all_phone_dates:
                 records = self._records(db, where, parameters)
             else:
                 records = self._records(
@@ -742,6 +766,8 @@ def create_app(
         query = request.args.get("q", "").strip().lower()
         date = request.args.get("date", "").strip() or datetime.date.today().isoformat()
         phone = request.args.get("phone", "").strip()
+        phone_day = bool(phone and request.args.get("phone_day") == "1")
+        all_phone_dates = bool(phone and not phone_day)
         gmail_id = request.args.get("gmail_id", "").strip().lower()
         sort_order = request.args.get("sort", "newest").strip().lower()
         try:
@@ -765,7 +791,7 @@ def create_app(
 
         records, date_counts, total = transcript_index.calendar(
             query, phone, selected_date, gmail_id, priority == "high", date_from, date_to,
-            followup_status, "" if priority == "high" else priority, caller,
+            followup_status, "" if priority == "high" else priority, caller, all_phone_dates,
         )
         filter_args = {
             key: value for key, value in (
@@ -773,6 +799,13 @@ def create_app(
                 ("date_from", date_from), ("date_to", date_to),
                 ("followup", followup_status),
                 ("caller", caller),
+                ("phone_day", "1" if phone_day else ""),
+            ) if value
+        }
+        day_filter_args = {
+            key: value for key, value in (
+                ("priority", priority), ("followup", followup_status),
+                ("phone_day", "1" if phone else ""),
             ) if value
         }
         if request.args.get("find_latest") == "1":
@@ -796,7 +829,7 @@ def create_app(
                 if records else []
             )
         else:
-            groups = _group_caller_records(records, sort_order)
+            groups = _group_caller_records(records, sort_order, all_dates=all_phone_dates)
         filtered = [record for group in groups for record in group]
         weeks = [
             [
@@ -828,6 +861,9 @@ def create_app(
             records=filtered,
             groups=groups,
             caller=caller,
+            all_phone_dates=all_phone_dates,
+            phone_day=phone_day,
+            day_filter_args=day_filter_args,
             query=query,
             date=date,
             month=month,
@@ -1102,7 +1138,7 @@ def _calendar_query_args() -> dict[str, str]:
         for key in (
             "date", "month", "q", "phone", "gmail_id", "sort",
             "priority", "date_from", "date_to", "followup",
-            "caller",
+            "caller", "phone_day",
         )
         if key in request.args
     }
@@ -1184,7 +1220,10 @@ def _matching_numbers(caller_id: str, phone: str) -> frozenset[str]:
     )
 
 
-def _connected_caller_numbers(db: sqlite3.Connection, caller: str) -> set[str]:
+def _connected_caller_numbers(db: sqlite3.Connection, callers: Iterable[str]) -> set[str]:
+    connected = set(callers)
+    if not connected:
+        return connected
     neighbors: dict[str, set[str]] = {}
     for caller_id, phone in db.execute(
         "SELECT coalesce(json_extract(data, '$.caller_id'), ''), "
@@ -1193,8 +1232,7 @@ def _connected_caller_numbers(db: sqlite3.Connection, caller: str) -> set[str]:
         numbers = _matching_numbers(caller_id, phone)
         for number in numbers:
             neighbors.setdefault(number, set()).update(numbers - {number})
-    connected = {caller}
-    pending = [caller]
+    pending = list(connected)
     while pending:
         number = pending.pop()
         for neighbor in neighbors.get(number, set()) - connected:
@@ -1280,11 +1318,11 @@ def _sort_records(
 
 
 def _group_caller_records(
-    records: list[TranscriptRecord], sort_order: str,
+    records: list[TranscriptRecord], sort_order: str, all_dates: bool = False,
 ) -> list[list[TranscriptRecord]]:
     ordered = _sort_records(records, sort_order)
     parents = list(range(len(ordered)))
-    by_number: dict[tuple[datetime.date, str], int] = {}
+    by_number: dict[tuple[datetime.date | None, str], int] = {}
 
     def root(index: int) -> int:
         while parents[index] != index:
@@ -1293,8 +1331,8 @@ def _group_caller_records(
         return index
 
     for index, record in enumerate(ordered):
-        date = _record_date(record)
-        if date is None:
+        date = None if all_dates else _record_date(record)
+        if date is None and not all_dates:
             continue
         for number in record.matching_numbers:
             key = (date, number)

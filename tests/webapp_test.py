@@ -761,6 +761,73 @@ def test_caller_groups_match_either_number_and_transitive_connections(tmp_path):
     assert 'aria-label="2026-11-07, 1 transcripts"' in narrowed
 
 
+def test_phone_search_expands_linked_messages_across_dates(tmp_path):
+    for name, date, caller, phone, transcript in (
+        ("first", "November 05, 2026", "416-555-1234", "647-555-1234", "first message"),
+        ("second", "November 06, 2026", "6475551234", "9055551234", "second message"),
+        ("third", "November 07, 2026", "9055551234", "", "third message"),
+        ("undated", "", "9055551234", "", "undated message"),
+        ("text-only", "November 05, 2026", "", "", "call 416-555-1234"),
+        ("unrelated", "November 05, 2026", "2125551234", "", "unrelated message"),
+    ):
+        (tmp_path / f"{name}.txt").write_text(
+            f"Voicemail date: {date}\nCaller ID: {caller}\nExtracted phone: {phone}\n"
+            f"\nTranscript:\n{transcript}.",
+            encoding="utf-8",
+        )
+    app = create_app(str(tmp_path), "admin", "secret")
+    client = _logged_in(app)
+
+    page = client.get(
+        "/?date=2026-11-05&month=2026-11&phone=4165551234&find_latest=1",
+        follow_redirects=True,
+    ).get_data(as_text=True)
+    assert "Phone search: 4165551234 (all dates)" in page
+    for message in ("first message.", "second message.", "third message.", "undated message.",
+                    "call 416-555-1234."):
+        assert message in page
+    assert "unrelated message." not in page
+    groups = re.findall(r'<div class="caller-group".*?</section>\s*</div>', page, re.S)
+    assert len(groups) == 1
+    assert all(f"{name} message." in groups[0] for name in ("first", "second", "third", "undated"))
+    assert "call 416-555-1234." not in groups[0]
+    assert 'aria-label="2026-11-07, 1 transcripts"' in page
+
+    narrowed = client.get(
+        "/?phone=4165551234&date_from=2026-11-06&date_to=2026-11-07"
+    ).get_data(as_text=True)
+    assert "second message." in narrowed and "third message." in narrowed
+    assert "first message." not in narrowed and "undated message." not in narrowed
+    filtered = client.get("/?phone=4165551234&q=third").get_data(as_text=True)
+    assert "third message." in filtered and "first message." not in filtered
+
+    day_page = client.get(
+        "/?date=2026-11-06&month=2026-11&phone=4165551234&phone_day=1"
+    ).get_data(as_text=True)
+    assert "second message." in day_page and "third message." not in day_page
+    day_label = page.index('aria-label="2026-11-06, 1 transcripts"')
+    day_link = page[page.rfind("<a href=", 0, day_label):day_label]
+    assert "phone_day=1" in day_link
+    partial = client.get("/?phone=5551234").get_data(as_text=True)
+    assert "unrelated message." in partial
+    partial_group = re.search(
+        r'<div class="caller-group".*?</section>\s*</div>', partial, re.S
+    ).group(0)
+    assert "unrelated message." not in partial_group
+
+    record_id = parse_transcript(tmp_path / "first.txt").record_id
+    response = client.post(
+        f"/transcript/{record_id}/followup?phone=4165551234",
+        data={
+            "status": "in_progress",
+            "followup_token": webapp._action_token(app, record_id, "followup"),
+        },
+        follow_redirects=True,
+    )
+    assert b"Phone search: 4165551234 (all dates)" in response.data
+    assert b"third message." in response.data and b"Follow-up: In progress" in response.data
+
+
 def test_priority_filter_and_date_range_compose_and_preserve_navigation(tmp_path):
     for name, date, priority in (
         ("early", "November 01, 2026", "High"),
@@ -1843,12 +1910,17 @@ def test_search_selects_latest_matching_day_and_preserves_navigation(tmp_path, s
     )
     assert response.status_code == 200
     assert b"January 2027" in response.data
-    assert b"Messages for 2027-01-12" in response.data
     assert b"Latest unique message." in response.data
-    assert b"Older unique message." not in response.data
+    if search.startswith("phone="):
+        assert b"Phone search: 4165551234 (all dates)" in response.data
+        assert b"Older unique message." in response.data
+    else:
+        assert b"Messages for 2027-01-12" in response.data
+        assert b"Older unique message." not in response.data
     assert b'name="find_latest" value="1"' in response.data
 
-    response = client.get(f"/?date=2026-11-30&month=2026-11&{search}")
+    phone_day = "&phone_day=1" if search.startswith("phone=") else ""
+    response = client.get(f"/?date=2026-11-30&month=2026-11&{search}{phone_day}")
     assert b"Messages for 2026-11-30" in response.data
     assert b"Older unique message." in response.data
     assert b"Latest unique message." not in response.data
