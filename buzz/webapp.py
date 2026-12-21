@@ -344,12 +344,15 @@ class TranscriptIndex:
             data = json.dumps(asdict(record), ensure_ascii=False)
             record_date = _record_date(record)
             calendar_date = record_date.isoformat() if record_date else None
+            filename_phone = _filename_phone(record.filename, record.gmail_message_id)
+            source_phone = _filename_phone(record.source_file, record.gmail_message_id)
             if existing.get(path_string) == signature:
                 cached = db.execute(
-                    "SELECT data, calendar_date FROM transcripts WHERE path = ?",
+                    "SELECT data, calendar_date, filename_phone, source_phone "
+                    "FROM transcripts WHERE path = ?",
                     (path_string,),
                 ).fetchone()
-                if cached and cached[0] == data and cached[1] == calendar_date:
+                if cached == (data, calendar_date, filename_phone, source_phone):
                     continue
             db.execute(
                 """INSERT OR REPLACE INTO transcripts
@@ -362,8 +365,7 @@ class TranscriptIndex:
                     calendar_date,
                     record.received_date or record.email_date, record.source_created,
                     record.searchable_text(),
-                    _normalized_phone_text(record.filename),
-                    _normalized_phone_text(record.source_file),
+                    filename_phone, source_phone,
                     _normalized_phone_text(record.extracted_phone),
                     _normalized_phone_text(record.transcript),
                     data,
@@ -1204,6 +1206,15 @@ def _record_date(record: TranscriptRecord) -> datetime.date | None:
 
 def _normalized_phone_text(*values: str) -> str:
     return re.sub(r"\D", "", " ".join(values))
+
+
+def _filename_phone(value: str, gmail_message_id: str) -> str:
+    filename = value.replace("\\", "/").rsplit("/", 1)[-1]
+    if gmail_message_id:
+        prefix = f"{gmail_message_id[:12]}-"
+        if filename.startswith(prefix):
+            filename = filename[len(prefix):]
+    return _normalized_phone_text(filename)
 
 
 def _caller_number(value: str) -> str:

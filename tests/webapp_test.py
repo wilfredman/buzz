@@ -2050,6 +2050,48 @@ def test_phone_search_matches_txt_filename(tmp_path):
     assert len(response.get_json()) == 1
 
 
+def test_phone_search_ignores_gmail_id_and_source_directories(tmp_path):
+    gmail_id = "1a9876a5ff5a0fba"
+    (tmp_path / f"{gmail_id[:12]}-416-555-0123 Voice File.txt").write_text(
+        f"Gmail message ID: {gmail_id}\n"
+        f"Source file: C:\\Temp\\9876\\{gmail_id[:12]}-416-555-0123 Voice File.mp3\n"
+        "Caller ID: 416-555-0123\nExtracted phone: not detected\n\n"
+        "Transcript:\nUnrelated Gmail message.",
+        encoding="utf-8",
+    )
+    (tmp_path / "linked.txt").write_text(
+        "Caller ID: 416-555-0123\n\nTranscript:\nLinked unrelated message.",
+        encoding="utf-8",
+    )
+    (tmp_path / "genuine.txt").write_text(
+        "Source file: C:\\Temp\\647-555-9876 Voice File.mp3\n\n"
+        "Transcript:\nGenuine message.",
+        encoding="utf-8",
+    )
+    index = webapp.TranscriptIndex(str(tmp_path))
+    index.search("", "", "")
+    with sqlite3.connect(index.path) as db:
+        db.execute(
+            "UPDATE transcripts SET filename_phone = ?, source_phone = ? "
+            "WHERE json_extract(data, '$.gmail_message_id') = ?",
+            ("19876554165550123", "987619876554165550123", gmail_id),
+        )
+
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+    page = client.get("/?phone=9876").get_data(as_text=True)
+    assert "Genuine message." in page
+    assert "Unrelated Gmail message." not in page
+    assert "Linked unrelated message." not in page
+    assert [item["filename"] for item in client.get(
+        "/api/transcripts?phone=9876"
+    ).get_json()] == ["genuine.txt"]
+
+    matches = client.get("/api/transcripts?phone=0123").get_json()
+    assert {item["filename"] for item in matches} == {
+        f"{gmail_id[:12]}-416-555-0123 Voice File.txt", "linked.txt"
+    }
+
+
 def test_phone_search_does_not_cross_field_boundaries(tmp_path):
     (tmp_path / "289-264-7564 Voice File.txt").write_text(
         "Source file: C:\\Temp\\289-264-7564 Voice File.mp3\n"

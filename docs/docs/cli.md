@@ -384,7 +384,8 @@ Each message retains its own priority and follow-up. Groups containing elevated
 messages appear first; messages within a group follow the selected date order.
 In the web app, a phone search shows direct matches and linked messages across
 all dates, grouped by matching Caller ID or Phone. Partial-number and
-transcript matches remain available. A date range or calendar day narrows the
+transcript matches remain available. Filename searches ignore source directories
+and Buzz's Gmail message ID prefix. A date range or calendar day narrows the
 results; other search and follow-up filters still apply.
 Use **Priority type** to select a value found in the transcripts or defined by
 an operator, or **Not provided** for messages without a priority. Priority
