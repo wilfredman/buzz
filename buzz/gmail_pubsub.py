@@ -359,20 +359,33 @@ class GmailWatchStatus:
     def __init__(self, path: str | None) -> None:
         self.path = Path(path) if path else None
         self.lock = threading.Lock()
+        self.data: dict[str, Any] = {}
 
     def report(
         self, state: str, error: Exception | None = None, expiration: Any = None,
     ) -> None:
         if self.path is None:
             return
-        data = {
-            "state": state,
-            "error_type": type(error).__name__ if error else "",
-            "expiration": expiration,
-        }
+        with self.lock:
+            self.data.update(
+                state=state,
+                error_type=type(error).__name__ if error else "",
+                expiration=expiration,
+            )
+            self._write()
+
+    def notification_received(self) -> None:
+        if self.path is None:
+            return
+        with self.lock:
+            self.data["last_notification"] = time.time()
+            if "state" in self.data:
+                self._write()
+
+    def _write(self) -> None:
         try:
-            with self.lock:
-                GmailHistoryProcessor._atomic_write_json(self.path, data)
+            if self.path is not None:
+                GmailHistoryProcessor._atomic_write_json(self.path, self.data)
         except OSError:
             logging.exception("Could not report Gmail watch status")
 
@@ -486,6 +499,7 @@ def listen_to_gmail_pubsub(
     processor: GmailHistoryProcessor,
     queue: GmailJobQueue | None = None,
     worker: threading.Thread | None = None,
+    watch_status: GmailWatchStatus | None = None,
 ) -> None:
     def callback(message) -> None:
         try:
@@ -493,6 +507,8 @@ def listen_to_gmail_pubsub(
             history_id = notification.get("historyId")
             if not history_id:
                 raise GmailError("Pub/Sub notification has no historyId")
+            if watch_status is not None:
+                watch_status.notification_received()
             if queue is None:
                 processor.process_history_id(str(history_id))
             else:
@@ -775,7 +791,7 @@ def run_gmail_listener(argv: list[str]) -> int:
 
         try:
             listen_to_gmail_pubsub(
-                subscriber, subscription_path, processor, queue, worker
+                subscriber, subscription_path, processor, queue, worker, watch_status
             )
         finally:
             processor.stop()

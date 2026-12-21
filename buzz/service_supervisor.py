@@ -1,4 +1,5 @@
 import argparse
+import datetime
 import http.client
 import json
 import logging
@@ -333,6 +334,19 @@ def _watch_status(path: Path | None, running: bool, elapsed: float) -> tuple[str
             except (TypeError, ValueError, OverflowError):
                 logging.warning("Invalid Gmail watch expiration")
                 return _("Status unavailable; see service logs"), True
+        last_notification = data.get("last_notification")
+        if last_notification is not None:
+            if isinstance(last_notification, bool) or not isinstance(last_notification, (int, float)):
+                logging.warning("Invalid Gmail notification timestamp")
+                return _("Status unavailable; see service logs"), True
+            try:
+                received = datetime.datetime.fromtimestamp(last_notification).strftime(
+                    "%Y-%m-%d %H:%M:%S"
+                )
+            except (OSError, ValueError, OverflowError):
+                logging.warning("Invalid Gmail notification timestamp")
+                return _("Status unavailable; see service logs"), True
+            return _("Registered; last notification: {time} (local)").format(time=received), False
         return _("Registered; delivery not verified"), False
     failures = {
         "registration_failed": _("Registration failed"),

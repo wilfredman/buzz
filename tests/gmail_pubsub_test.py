@@ -158,9 +158,10 @@ def test_listener_reports_successful_watch_registration(monkeypatch, tmp_path, r
     seen = []
     processor_engines = []
 
-    def listen(subscriber, subscription, processor, queue, worker):
+    def listen(subscriber, subscription, processor, queue, worker, watch_status):
         seen.append(json.loads(status_path.read_text(encoding="utf-8")))
         processor_engines.append(processor.model_engine)
+        assert isinstance(watch_status, GmailWatchStatus)
 
     monkeypatch.setattr(
         "buzz.gmail_pubsub.listen_to_gmail_pubsub",
@@ -840,6 +841,106 @@ def test_pubsub_listener_acknowledges_notification():
 
     assert message.acked
     assert not message.nacked
+
+
+def test_pubsub_receipt_records_notification_and_survives_watch_updates(monkeypatch, tmp_path):
+    from buzz.service_supervisor import _watch_status
+
+    status_path = tmp_path / "watch.json"
+    status = GmailWatchStatus(str(status_path))
+    status.report("registered", expiration="9999999999999")
+    subscriber = FakeSubscriber()
+    message = FakeMessage()
+    clock = [1760000000]
+    monkeypatch.setattr("buzz.gmail_pubsub.time.time", lambda: clock[0])
+
+    listen_to_gmail_pubsub(
+        subscriber, "projects/test/subscriptions/buzz",
+        SimpleNamespace(process_history_id=lambda history_id: None), watch_status=status,
+    )
+    subscriber.callback(message)
+
+    assert message.acked
+    data = json.loads(status_path.read_text(encoding="utf-8"))
+    assert data == {
+        "state": "registered", "error_type": "", "expiration": "9999999999999",
+        "last_notification": 1760000000,
+    }
+    local_time = datetime.datetime.fromtimestamp(1760000000).strftime("%Y-%m-%d %H:%M:%S")
+    assert _watch_status(status_path, True, 5) == (
+        f"Registered; last notification: {local_time} (local)", False
+    )
+
+    status.report("renewal_failed", error=GmailError("private details"))
+    assert json.loads(status_path.read_text(encoding="utf-8")) == {
+        "state": "renewal_failed", "error_type": "GmailError", "expiration": None,
+        "last_notification": 1760000000,
+    }
+    status.report("registered", expiration="9999999999999")
+    assert json.loads(status_path.read_text(encoding="utf-8"))["last_notification"] == 1760000000
+    clock[0] += 60
+    subscriber.callback(FakeMessage())
+    assert json.loads(status_path.read_text(encoding="utf-8"))["last_notification"] == 1760000060
+
+
+def test_pubsub_invalid_notification_does_not_confirm_delivery(tmp_path):
+    status_path = tmp_path / "watch.json"
+    status = GmailWatchStatus(str(status_path))
+    status.report("registered")
+    subscriber = FakeSubscriber()
+    message = FakeMessage()
+    message.data = b"{}"
+    listen_to_gmail_pubsub(
+        subscriber, "projects/test/subscriptions/buzz",
+        SimpleNamespace(process_history_id=lambda history_id: None), watch_status=status,
+    )
+
+    with pytest.raises(GmailError, match="no historyId"):
+        subscriber.callback(message)
+
+    assert message.nacked and not message.acked
+    assert "last_notification" not in json.loads(status_path.read_text(encoding="utf-8"))
+
+
+def test_pubsub_receipt_is_recorded_even_if_enqueue_fails(monkeypatch, tmp_path):
+    status_path = tmp_path / "watch.json"
+    status = GmailWatchStatus(str(status_path))
+    status.report("registered")
+    subscriber = FakeSubscriber()
+    message = FakeMessage()
+    queue = SimpleNamespace(
+        enqueue=lambda *args: (_ for _ in ()).throw(sqlite3.OperationalError("disk"))
+    )
+    monkeypatch.setattr("buzz.gmail_pubsub.time.time", lambda: 1760000000)
+    listen_to_gmail_pubsub(
+        subscriber, "projects/test/subscriptions/buzz", object(), queue, watch_status=status,
+    )
+
+    with pytest.raises(sqlite3.OperationalError, match="disk"):
+        subscriber.callback(message)
+
+    assert message.nacked and not message.acked
+    assert json.loads(status_path.read_text(encoding="utf-8"))["last_notification"] == 1760000000
+
+
+def test_status_write_failure_does_not_block_pubsub_delivery(monkeypatch, tmp_path, caplog):
+    status = GmailWatchStatus(str(tmp_path / "watch.json"))
+    status.report("registered")
+    subscriber = FakeSubscriber()
+    message = FakeMessage()
+    listen_to_gmail_pubsub(
+        subscriber, "projects/test/subscriptions/buzz",
+        SimpleNamespace(process_history_id=lambda history_id: None), watch_status=status,
+    )
+    monkeypatch.setattr(
+        GmailHistoryProcessor, "_atomic_write_json",
+        lambda *args: (_ for _ in ()).throw(OSError("disk unavailable")),
+    )
+
+    subscriber.callback(message)
+
+    assert message.acked and not message.nacked
+    assert "Could not report Gmail watch status" in caplog.text
 
 
 def test_pubsub_listener_nacks_callback_failure(monkeypatch):

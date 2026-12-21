@@ -246,9 +246,11 @@ status and opens the website or service logs. It retries exited processes with
 increasing delays and restarts the web server after repeated failed authenticated
 health checks. Its tray menu also shows queued and retrying Gmail jobs. A running
 listener reports whether Gmail watch registration or renewal succeeded, failed,
-or expired. A registered watch does not prove that Pub/Sub notifications are
-delivered; check the listener log and send a test message. The supervisor runs
-only while the configured Windows user is signed in.
+or expired. After a valid Pub/Sub notification arrives, it shows the last
+notification time in local time for the current listener run. Receipt confirms
+delivery to the listener, not successful email processing or transcription.
+No recent notification does not by itself indicate a failure. The supervisor
+runs only while the configured Windows user is signed in.
 
 Create a JSON configuration in the current user's local Buzz data folder. Do not
 put passwords, OAuth tokens, or service-account JSON in this file:

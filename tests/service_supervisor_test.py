@@ -1,3 +1,4 @@
+import datetime
 import json
 import os
 import shutil
@@ -218,6 +219,47 @@ def test_watch_status_distinguishes_registration_failure_and_expiry(tmp_path, mo
     assert service_supervisor._watch_status(path, True, 5)[1]
 
 
+def test_watch_status_shows_latest_notification_in_local_time(tmp_path, monkeypatch):
+    path = tmp_path / "watch.json"
+    path.write_text(json.dumps({
+        "state": "registered", "expiration": "9999999999999",
+        "last_notification": 1760000000,
+    }), encoding="utf-8")
+    monkeypatch.setattr(service_supervisor.time, "time", lambda: 1760000100)
+    local_time = datetime.datetime.fromtimestamp(1760000000).strftime("%Y-%m-%d %H:%M:%S")
+
+    assert service_supervisor._watch_status(path, True, 5) == (
+        f"Registered; last notification: {local_time} (local)", False
+    )
+    monkeypatch.setattr(service_supervisor.time, "time", lambda: 1769000000)
+    assert service_supervisor._watch_status(path, True, 5) == (
+        f"Registered; last notification: {local_time} (local)", False
+    )
+    assert service_supervisor._watch_status(path, False, 5) == (
+        "Listener stopped; see service logs", True
+    )
+
+    path.write_text(json.dumps({
+        "state": "renewal_failed", "error_type": "GmailError",
+        "last_notification": 1760000000,
+    }), encoding="utf-8")
+    assert service_supervisor._watch_status(path, True, 5) == (
+        "Renewal failed (GmailError); see service logs", True
+    )
+
+
+@pytest.mark.parametrize("timestamp", [True, "invalid", {}, float("nan"), 10**30])
+def test_watch_status_rejects_invalid_notification_timestamps(tmp_path, timestamp):
+    path = tmp_path / "watch.json"
+    path.write_text(json.dumps({
+        "state": "registered", "last_notification": timestamp,
+    }), encoding="utf-8")
+
+    assert service_supervisor._watch_status(path, True, 5) == (
+        "Status unavailable; see service logs", True
+    )
+
+
 def test_restarting_listener_uses_fresh_watch_status(tmp_path):
     tray = object.__new__(service_supervisor.ServiceTray)
     tray.log_dir = tmp_path
@@ -269,6 +311,17 @@ def test_tray_displays_watch_result_and_warns_on_failure(tmp_path):
 
     tray.tick()
     assert tray.watch_action.text == "Gmail watch: Registered; delivery not verified"
+    assert not messages
+
+    tray.watch_status_path.write_text(json.dumps({
+        "state": "registered", "expiration": "9999999999999",
+        "last_notification": 1760000000,
+    }), encoding="utf-8")
+    tray.tick()
+    local_time = datetime.datetime.fromtimestamp(1760000000).strftime("%Y-%m-%d %H:%M:%S")
+    assert tray.watch_action.text == (
+        f"Gmail watch: Registered; last notification: {local_time} (local)"
+    )
     assert not messages
 
     tray.watch_status_path.write_text(
