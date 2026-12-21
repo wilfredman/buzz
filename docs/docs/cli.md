@@ -371,10 +371,8 @@ Individual values are matched case-insensitively; they do not include other
 elevated types. The elevated shortcut includes unrecognized non-empty
 values as well as High and Urgent. Text and phone searches combine with
 these filters.
-Use **Define a priority** in the left pane to add a value. Defined values
-remain available even when no message uses them. Use **Manage custom
-priorities** to remove one; this does not change existing messages. On each
-message, **Change priority** applies the selected value immediately; select
+Previously defined values remain available even when no message uses them.
+On each message, **Change priority** applies the selected value immediately; select
 **Not provided** to clear it or **Restore original priority** to undo an
 override. The change applies to the web app's displays, sorting, and filters
 without changing the transcript file.

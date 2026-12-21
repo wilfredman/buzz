@@ -518,7 +518,7 @@ def test_priority_override_survives_reprocessing_and_is_removed_with_last_duplic
             assert db.execute("SELECT COUNT(*) FROM priorities").fetchone()[0] == 1 - index
 
 
-def test_custom_priority_choices_persist_and_can_be_removed(tmp_path):
+def test_custom_priority_choices_persist_and_can_be_removed(tmp_path, monkeypatch):
     path = tmp_path / "message.txt"
     path.write_text("Voicemail date: November 05, 2026\n\nTranscript:\nMessage.", encoding="utf-8")
     app = create_app(str(tmp_path), "admin", "secret")
@@ -543,7 +543,11 @@ def test_custom_priority_choices_persist_and_can_be_removed(tmp_path):
     page = client.get("/?date=2026-11-05").data
     assert b'value="value:callback"' in page
     assert b'value="value:Callback"' in page
-    assert b"Manage custom priorities" in page
+    assert b"Define a priority" not in page and b"Manage custom priorities" not in page
+    monkeypatch.setattr(webapp, "PRIORITY_MANAGEMENT_ENABLED", True)
+    enabled_page = client.get("/?date=2026-11-05").data
+    assert b"Define a priority" in enabled_page and b"Manage custom priorities" in enabled_page
+    monkeypatch.setattr(webapp, "PRIORITY_MANAGEMENT_ENABLED", False)
     assert client.get("/api/transcripts").get_json()[0]["voicemail_priority"] == ""
     assert client.post(add_url, data={
         "choice": "callback", "priority_choices_token": choice_token,
@@ -592,7 +596,7 @@ def test_followup_dialog_on_message_list_preserves_note_and_context(tmp_path):
     actions = page.split(b'<div class="followup-actions">', 1)[1].split(b"</div>", 1)[0]
     assert b'name="priority_choice"' in actions and b"Edit follow-up" in actions
     assert b"Save priority" not in actions and b"Define new priority" not in actions
-    assert b'id="new-priority"' in page
+    assert b'id="new-priority"' not in page
     assert f'<dialog class="followup-dialog" id="followup-{record_id}"'.encode() in page
     assert b"Call &lt;back&gt;." in page
     assert b'value="in_progress" selected' in page

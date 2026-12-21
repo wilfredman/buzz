@@ -43,6 +43,7 @@ class WebAppError(RuntimeError):
 
 FOLLOWUP_STATUSES = ("new", "in_progress", "completed")
 DEFAULT_PRIORITIES = ("Low", "Normal", "High", "Urgent")
+PRIORITY_MANAGEMENT_ENABLED = False
 EFFECTIVE_PRIORITY = (
     "coalesce((SELECT priority FROM followup.priorities "
     "WHERE key = followup_key(path, data)), json_extract(data, '$.voicemail_priority'), '')"
@@ -803,6 +804,7 @@ def create_app(
             priority_values=priority_values,
             edit_priorities=list(edit_priorities.items()),
             saved_priority_choices=saved_priority_choices,
+            priority_management_enabled=PRIORITY_MANAGEMENT_ENABLED,
             date_from=date_from,
             date_to=date_to,
             followup_status=followup_status,

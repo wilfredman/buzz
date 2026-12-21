@@ -173,17 +173,19 @@
     .priority-filter button { width: 100%; }
     .priority-filter button[aria-pressed="true"] { background: #a64b0b; }
     .followup-filter {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) auto;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
       gap: .2rem .4rem;
       margin-top: .4rem;
     }
-    .followup-filter label { grid-column: 1 / -1; font-size: .82rem; font-weight: 700; }
-    .followup-filter small { grid-column: 1 / -1; }
+    .followup-filter label { flex-basis: 100%; font-size: .82rem; font-weight: 700; }
+    .followup-filter small { flex-basis: 100%; }
     .followup-filter select {
-      width: 100%;
+      flex: 0 1 11rem;
+      width: 11rem;
       min-width: 0;
-      padding: .35rem .5rem;
+      padding: .25rem .4rem;
       border: 1px solid #cbdadd;
       border-radius: .65rem;
       background: #fff;
@@ -341,7 +343,7 @@
     .priority-choices form { margin: .35rem 0; }
     .priority-choice-add { display: flex; flex-wrap: wrap; gap: .35rem; margin: .5rem 0; }
     .priority-choice-add label { width: 100%; font-size: .82rem; font-weight: 700; }
-    .priority-choice-add input { min-width: 0; flex: 1; padding: .35rem; }
+    .priority-choice-add input { min-width: 0; flex: 0 1 11rem; padding: .25rem .4rem; }
     .transcript p { margin: .75rem 0 0; color: #40586a; line-height: 1.6; white-space: pre-wrap; }
     .empty-state { padding: 1.7rem 0; color: #71858e; }
     .metadata-table { margin: .75rem 0; }
@@ -644,6 +646,7 @@
           <button type="submit" aria-label="Apply priority filter">Apply</button>
           <small>Unrecognized priority values count as elevated.</small>
         </form>
+        {% if priority_management_enabled %}
         <form class="priority-choice-add" method="post" action="{{ url_for('add_priority_choice', date=date, month=month, q=query, phone=phone, gmail_id=gmail_id, sort=sort_order, **filter_args) }}">
           <input type="hidden" name="priority_choices_token" value="{{ priority_choices_token }}">
           <label for="new-priority">Define a priority</label>
@@ -663,6 +666,7 @@
           {% endfor %}
           <small>Removing a choice does not change messages using it.</small>
         </details>
+        {% endif %}
         {% endif %}
         <form class="followup-filter" method="get">
           <input type="hidden" name="date" value="{{ date }}">
