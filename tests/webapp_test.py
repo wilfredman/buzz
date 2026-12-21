@@ -446,7 +446,7 @@ def test_operator_priority_override_updates_views_filters_and_survives_restart(t
     record_id = parse_transcript(path).record_id
     url = f"/transcript/{record_id}/priority?date=2026-11-05&priority=high"
     token = webapp._action_token(app, record_id, "priority")
-    assert b"Change priority" in client.get(f"/transcript/{record_id}").data
+    assert b"Change priority" in client.get("/?date=2026-11-05").data
     assert client.post(url, data={"action": "save", "priority": "Urgent"}).status_code == 400
     for data in (
         {"action": "save"},
@@ -516,6 +516,88 @@ def test_priority_override_survives_reprocessing_and_is_removed_with_last_duplic
         }).status_code == 302
         with sqlite3.connect(tmp_path / ".buzz-followup.sqlite3") as db:
             assert db.execute("SELECT COUNT(*) FROM priorities").fetchone()[0] == 1 - index
+
+
+def test_custom_priority_choices_persist_and_can_be_removed(tmp_path):
+    path = tmp_path / "message.txt"
+    path.write_text("Voicemail date: November 05, 2026\n\nTranscript:\nMessage.", encoding="utf-8")
+    app = create_app(str(tmp_path), "admin", "secret")
+    client = _logged_in(app)
+    record_id = parse_transcript(path).record_id
+    url = f"/transcript/{record_id}/priority?date=2026-11-05"
+    token = webapp._action_token(app, record_id, "priority")
+    choice_token = webapp._action_token(app, "global", "priority-choices")
+    add_url = "/priority-choices/add?date=2026-11-05"
+    assert client.post(add_url, data={"choice": "Callback"}).status_code == 400
+    for choice in ("  ", "x" * 101, "High\nLow"):
+        assert client.post(add_url, data={
+            "choice": choice, "priority_choices_token": choice_token,
+        }).status_code == 400
+    assert client.post(add_url, data={
+        "choice": "normal", "priority_choices_token": choice_token,
+    }).status_code == 409
+    response = client.post(add_url, data={
+        "choice": " Callback ", "priority_choices_token": choice_token,
+    })
+    assert response.location.endswith("/?date=2026-11-05")
+    page = client.get("/?date=2026-11-05").data
+    assert b'value="value:callback"' in page
+    assert b'value="value:Callback"' in page
+    assert b"Manage custom priorities" in page
+    assert client.get("/api/transcripts").get_json()[0]["voicemail_priority"] == ""
+    assert client.post(add_url, data={
+        "choice": "callback", "priority_choices_token": choice_token,
+    }).status_code == 409
+    assert client.post(url, data={
+        "action": "save", "priority_choice": "custom", "priority_token": token,
+    }).status_code == 400
+    assert client.post(url, data={
+        "action": "save", "priority_choice": "value:Normal", "priority_token": token,
+    }).status_code == 302
+    restarted = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+    page = restarted.get("/?date=2026-11-05").data
+    assert b'value="value:Callback"' in page
+    assert client.post(url, data={
+        "action": "save", "priority_choice": "value:Callback", "priority_token": token,
+    }).status_code == 302
+    assert client.post("/priority-choices/remove", data={"choice": "callback"}).status_code == 400
+    assert client.post("/priority-choices/remove?date=2026-11-05", data={
+        "choice": "callback", "priority_choices_token": choice_token,
+    }).location.endswith("/?date=2026-11-05")
+    assert client.get("/api/transcripts").get_json()[0]["voicemail_priority"] == "Callback"
+    assert b'value="value:Callback" selected' in client.get("/?date=2026-11-05").data
+    assert client.post(url, data={
+        "action": "save", "priority_choice": "value:", "priority_token": token,
+    }).status_code == 302
+    assert b'value="value:Callback"' not in client.get("/?date=2026-11-05").data
+    assert client.post(url, data={
+        "action": "save", "priority_choice": "reset", "priority_token": token,
+    }).status_code == 302
+    assert client.get("/api/transcripts").get_json()[0]["voicemail_priority"] == ""
+
+
+def test_followup_dialog_on_message_list_preserves_note_and_context(tmp_path):
+    path = tmp_path / "message.txt"
+    path.write_text("Voicemail date: November 05, 2026\n\nTranscript:\nMessage.", encoding="utf-8")
+    app = create_app(str(tmp_path), "admin", "secret")
+    client = _logged_in(app)
+    record_id = parse_transcript(path).record_id
+    url = f"/transcript/{record_id}/followup?date=2026-11-05&followup=completed"
+    assert client.post(url, data={
+        "status": "in_progress", "note": "Call <back>.",
+        "followup_token": webapp._action_token(app, record_id, "followup"),
+    }).location.endswith("/?date=2026-11-05&followup=completed")
+    page = client.get("/?date=2026-11-05").data
+    assert f'data-open-dialog="followup-{record_id}"'.encode() in page
+    actions = page.split(b'<div class="followup-actions">', 1)[1].split(b"</div>", 1)[0]
+    assert b'name="priority_choice"' in actions and b"Edit follow-up" in actions
+    assert b"Save priority" not in actions and b"Define new priority" not in actions
+    assert b'id="new-priority"' in page
+    assert f'<dialog class="followup-dialog" id="followup-{record_id}"'.encode() in page
+    assert b"Call &lt;back&gt;." in page
+    assert b'value="in_progress" selected' in page
+    detail = client.get(f"/transcript/{record_id}").data
+    assert b"Call &lt;back&gt;." in detail and b"Save follow-up" not in detail
 
 
 def test_priority_filter_and_date_range_compose_and_preserve_navigation(tmp_path):

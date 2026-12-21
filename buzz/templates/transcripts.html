@@ -328,9 +328,20 @@
       font-weight: 700;
     }
     .followup-badge.completed { color: #245c39; background: #dbf1e2; }
-    .followup-actions { display: flex; flex-wrap: wrap; gap: .45rem; margin-top: .7rem; }
+    .followup-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; margin-top: .7rem; }
     .followup-actions form { margin: 0; }
     .followup-actions button { min-height: 2rem; padding: .35rem .65rem; font-size: .82rem; }
+    .priority-editor { display: flex; align-items: center; gap: .45rem; }
+    .priority-editor select { max-width: 100%; padding: .35rem; }
+    .followup-dialog { width: min(32rem, 90vw); border: 1px solid #b9cdcf; border-radius: .65rem; padding: 1.25rem; }
+    .followup-dialog::backdrop { background: #0009; }
+    .followup-dialog textarea { width: 100%; }
+    .followup-dialog label { display: block; margin: .75rem 0 .25rem; font-weight: 700; }
+    .followup-dialog button { margin-top: .75rem; }
+    .priority-choices form { margin: .35rem 0; }
+    .priority-choice-add { display: flex; flex-wrap: wrap; gap: .35rem; margin: .5rem 0; }
+    .priority-choice-add label { width: 100%; font-size: .82rem; font-weight: 700; }
+    .priority-choice-add input { min-width: 0; flex: 1; padding: .35rem; }
     .transcript p { margin: .75rem 0 0; color: #40586a; line-height: 1.6; white-space: pre-wrap; }
     .empty-state { padding: 1.7rem 0; color: #71858e; }
     .metadata-table { margin: .75rem 0; }
@@ -432,6 +443,10 @@
     html[data-theme="dark"] .search-controls input,
     html[data-theme="dark"] .search-controls select,
     html[data-theme="dark"] .followup-filter select,
+    html[data-theme="dark"] .priority-editor select,
+    html[data-theme="dark"] .priority-choice-add input,
+    html[data-theme="dark"] .followup-dialog select,
+    html[data-theme="dark"] .followup-dialog textarea,
     html[data-theme="dark"] details input {
       border-color: #3a505d;
       color: #e1ebef;
@@ -460,6 +475,7 @@
     html[data-theme="dark"] .priority-message .priority-badge { color: #261500; background: #f2ad50; }
     html[data-theme="dark"] .followup-badge { color: #d5eefa; background: #214f66; }
     html[data-theme="dark"] .followup-badge.completed { color: #d6f1dd; background: #28523a; }
+    html[data-theme="dark"] .followup-dialog { color: #e1ebef; background: #172833; border-color: #536f7b; }
     html[data-theme="dark"] .transcript p { color: #c3d2d9; }
     html[data-theme="dark"] .metadata-table td { border-color: #3a4d57; color: #bfced5; }
     html[data-theme="dark"] .details-link { border-color: #4e8584; background: #203d47; }
@@ -628,6 +644,26 @@
           <button type="submit" aria-label="Apply priority filter">Apply</button>
           <small>Unrecognized priority values count as elevated.</small>
         </form>
+        <form class="priority-choice-add" method="post" action="{{ url_for('add_priority_choice', date=date, month=month, q=query, phone=phone, gmail_id=gmail_id, sort=sort_order, **filter_args) }}">
+          <input type="hidden" name="priority_choices_token" value="{{ priority_choices_token }}">
+          <label for="new-priority">Define a priority</label>
+          <input id="new-priority" name="choice" maxlength="100" required>
+          <button type="submit">Add</button>
+        </form>
+        {% if saved_priority_choices %}
+        <details class="priority-choices">
+          <summary>Manage custom priorities</summary>
+          {% for value, label in saved_priority_choices %}
+          <form method="post" action="{{ url_for('remove_priority_choice', date=date, month=month, q=query, phone=phone, gmail_id=gmail_id, sort=sort_order, **filter_args) }}">
+            <input type="hidden" name="priority_choices_token" value="{{ priority_choices_token }}">
+            <input type="hidden" name="choice" value="{{ value }}">
+            <span>{{ label }}</span>
+            <button type="submit" aria-label="Remove custom priority {{ label }}">Remove</button>
+          </form>
+          {% endfor %}
+          <small>Removing a choice does not change messages using it.</small>
+        </details>
+        {% endif %}
         <form class="followup-filter" method="get">
           <input type="hidden" name="date" value="{{ date }}">
           <input type="hidden" name="month" value="{{ month }}">
@@ -703,6 +739,21 @@
               {% include "_voicemail_metadata.html" %}
               <p>{{ record.transcript[:500] }}{% if record.transcript|length > 500 %}...{% endif %}</p>
               <div class="followup-actions">
+                <form class="priority-editor" method="post" action="{{ url_for('update_priority', record_id=record.record_id, date=date, month=month, q=query, phone=phone, gmail_id=gmail_id, sort=sort_order, **filter_args) }}">
+                  <input type="hidden" name="priority_token" value="{{ priority_tokens[record.record_id] }}">
+                  <input type="hidden" name="return_to" value="index">
+                  <input type="hidden" name="action" value="save">
+                  <label for="priority-{{ record.record_id }}">Change priority</label>
+                  <select id="priority-{{ record.record_id }}" name="priority_choice">
+                    <option value="value:" {% if not record.voicemail_priority %}selected{% endif %}>Not provided</option>
+                    {% for value, label in edit_priorities %}
+                    <option value="value:{{ label }}" {% if record.voicemail_priority.strip().casefold() == value %}selected{% endif %}>{{ label }}</option>
+                    {% endfor %}
+                    <option value="reset">Restore original priority</option>
+                  </select>
+                  <noscript><button type="submit">Apply priority</button></noscript>
+                </form>
+                <button type="button" data-open-dialog="followup-{{ record.record_id }}">Edit follow-up</button>
                 {% if record.followup_status != "in_progress" %}
                 <form method="post" action="{{ url_for('update_followup', record_id=record.record_id, date=date, month=month, q=query, phone=phone, gmail_id=gmail_id, sort=sort_order, **filter_args) }}">
                   <input type="hidden" name="followup_token" value="{{ followup_tokens[record.record_id] }}">
@@ -718,6 +769,24 @@
                 </form>
                 {% endif %}
               </div>
+              <dialog class="followup-dialog" id="followup-{{ record.record_id }}" aria-labelledby="followup-title-{{ record.record_id }}">
+                <h2 id="followup-title-{{ record.record_id }}">Edit follow-up</h2>
+                <form method="post" action="{{ url_for('update_followup', record_id=record.record_id, date=date, month=month, q=query, phone=phone, gmail_id=gmail_id, sort=sort_order, **filter_args) }}">
+                  <input type="hidden" name="followup_token" value="{{ followup_tokens[record.record_id] }}">
+                  <label for="followup-status-{{ record.record_id }}">Status</label>
+                  <select id="followup-status-{{ record.record_id }}" name="status">
+                    <option value="new" {% if record.followup_status == "new" %}selected{% endif %}>New</option>
+                    <option value="in_progress" {% if record.followup_status == "in_progress" %}selected{% endif %}>In progress</option>
+                    <option value="completed" {% if record.followup_status == "completed" %}selected{% endif %}>Completed</option>
+                  </select>
+                  <label for="followup-note-{{ record.record_id }}">Note (optional)</label>
+                  <textarea id="followup-note-{{ record.record_id }}" name="note" rows="4" maxlength="2000">{{ record.followup_note }}</textarea>
+                  <div>
+                    <button type="submit">Save follow-up</button>
+                    <button type="button" data-close-dialog>Cancel</button>
+                  </div>
+                </form>
+              </dialog>
             </section>
             {% else %}
             <p class="empty-state">No transcripts match this day and these filters.</p>
@@ -743,6 +812,21 @@
     let newMessageCount = 0;
     let checking = false;
     let checkFailed = false;
+
+    document.querySelectorAll("[data-open-dialog]").forEach(button => {
+      button.addEventListener("click", () => document.getElementById(button.dataset.openDialog).showModal());
+    });
+    document.querySelectorAll("[data-close-dialog]").forEach(button => {
+      button.addEventListener("click", () => button.closest("dialog").close());
+    });
+    document.querySelectorAll(".priority-editor").forEach(form => {
+      form.elements.priority_choice.addEventListener("change", () => form.requestSubmit());
+    });
+    messageList.querySelectorAll("form").forEach(form => {
+      form.addEventListener("submit", () => {
+        sessionStorage.setItem("buzz-message-scroll", String(messageList.scrollTop));
+      });
+    });
 
     const savedScroll = sessionStorage.getItem("buzz-message-scroll");
     if (savedScroll !== null) {

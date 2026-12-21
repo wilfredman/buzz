@@ -365,21 +365,27 @@ the received date, email date, or source creation date. Use **From date** and
 bound may be left blank. Selecting a calendar day returns to single-day view.
 Use **Priority messages only** to show elevated-priority messages, including
 in a date range. **Priority type** can also select an individual value found
-in the transcripts, or **Not provided** for messages without a priority.
+in the transcripts or defined by an operator, or **Not provided** for messages
+without a priority.
 Individual values are matched case-insensitively; they do not include other
 elevated types. The elevated shortcut includes unrecognized non-empty
 values as well as High and Urgent. Text and phone searches combine with
 these filters.
-On a transcript's details page, use **Change priority** to set any value,
-clear it, or restore the original priority. The change applies to the web
-app's displays, sorting, and filters without changing the transcript file.
+Use **Define a priority** in the left pane to add a value. Defined values
+remain available even when no message uses them. Use **Manage custom
+priorities** to remove one; this does not change existing messages. On each
+message, **Change priority** applies the selected value immediately; select
+**Not provided** to clear it or **Restore original priority** to undo an
+override. The change applies to the web app's displays, sorting, and filters
+without changing the transcript file.
 Use **Follow-up** to filter messages by New, In progress, or Completed.
-Start or complete follow-up from the message list; the details page also
-allows changing the status and saving an optional note. Follow-up status is
+Start or complete follow-up from the message list, or use **Edit follow-up**
+to change the status and save an optional note in a dialog. Follow-up status is
 independent of email priority. On first startup with this feature, existing
 transcripts are marked Completed; later messages start as New.
 
-Follow-up statuses, notes, and priority overrides are stored in `.buzz-followup.sqlite3` in the
+Follow-up statuses, notes, priority overrides, and custom priority choices are stored
+in `.buzz-followup.sqlite3` in the
 transcript folder, not in the disposable search index. Back up or move this
 database with the transcripts, stopping the web app first for a consistent
 copy. It contains private notes, so protect it like the transcripts; if the

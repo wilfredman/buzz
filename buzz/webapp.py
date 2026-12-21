@@ -42,6 +42,7 @@ class WebAppError(RuntimeError):
 
 
 FOLLOWUP_STATUSES = ("new", "in_progress", "completed")
+DEFAULT_PRIORITIES = ("Low", "Normal", "High", "Urgent")
 EFFECTIVE_PRIORITY = (
     "coalesce((SELECT priority FROM followup.priorities "
     "WHERE key = followup_key(path, data)), json_extract(data, '$.voicemail_priority'), '')"
@@ -265,6 +266,11 @@ class TranscriptIndex:
                         db.execute(
                             """CREATE TABLE IF NOT EXISTS followup.priorities (
                                 key TEXT PRIMARY KEY, priority TEXT NOT NULL
+                            )"""
+                        )
+                        db.execute(
+                            """CREATE TABLE IF NOT EXISTS followup.priority_choices (
+                                normalized TEXT PRIMARY KEY, label TEXT NOT NULL
                             )"""
                         )
                         db.execute(
@@ -498,6 +504,26 @@ class TranscriptIndex:
         for value in sorted(values, key=lambda value: (_normalize_priority(value), value)):
             choices.setdefault(_normalize_priority(value), value)
         return list(choices.items())
+
+    def saved_priority_choices(self) -> list[tuple[str, str]]:
+        with self._snapshot() as db:
+            return db.execute(
+                "SELECT normalized, label FROM followup.priority_choices ORDER BY normalized"
+            ).fetchall()
+
+    def add_priority_choice(self, label: str) -> bool:
+        with self._snapshot() as db:
+            return db.execute(
+                "INSERT INTO followup.priority_choices (normalized, label) VALUES (?, ?) "
+                "ON CONFLICT(normalized) DO NOTHING",
+                (_normalize_priority(label), label),
+            ).rowcount > 0
+
+    def remove_priority_choice(self, normalized: str) -> bool:
+        with self._snapshot() as db:
+            return db.execute(
+                "DELETE FROM followup.priority_choices WHERE normalized = ?", (normalized,)
+            ).rowcount > 0
 
     def remove(self, record: TranscriptRecord) -> None:
         with self._snapshot() as db:
@@ -743,6 +769,16 @@ def create_app(
             )
         ]
         priority_values = transcript_index.priority_values()
+        saved_priority_choices = transcript_index.saved_priority_choices()
+        edit_priorities = {
+            _normalize_priority(value): value for value in DEFAULT_PRIORITIES
+        }
+        for value, label in [*priority_values, *saved_priority_choices]:
+            edit_priorities.setdefault(value, label)
+        filter_priorities = dict(priority_values)
+        for value, label in saved_priority_choices:
+            filter_priorities.setdefault(value, label)
+        priority_values = sorted(filter_priorities.items())
         if priority.startswith("value:") and not any(
             value == priority[6:] for value, _ in priority_values
         ):
@@ -765,6 +801,8 @@ def create_app(
             priority_only=priority == "high",
             priority=priority,
             priority_values=priority_values,
+            edit_priorities=list(edit_priorities.items()),
+            saved_priority_choices=saved_priority_choices,
             date_from=date_from,
             date_to=date_to,
             followup_status=followup_status,
@@ -774,6 +812,11 @@ def create_app(
                 record.record_id: _action_token(app, record.record_id, "followup")
                 for record in filtered
             },
+            priority_tokens={
+                record.record_id: _action_token(app, record.record_id, "priority")
+                for record in filtered
+            },
+            priority_choices_token=_action_token(app, "global", "priority-choices"),
             reprocess_token=_action_token(app, "global", "reprocess"),
             logout_token=_action_token(app, "global", "logout"),
         )
@@ -791,8 +834,6 @@ def create_app(
                 app, record.record_id, "reprocess"
             ),
             gmail_message_id=record.gmail_message_id,
-            followup_token=_action_token(app, record.record_id, "followup"),
-            priority_token=_action_token(app, record.record_id, "priority"),
             calendar_args=_calendar_query_args(),
         )
 
@@ -805,9 +846,16 @@ def create_app(
             abort(400)
         action = request.form.get("action", "")
         priority = request.form.get("priority")
-        if action == "reset":
+        choice = request.form.get("priority_choice")
+        if action == "reset" or (action == "save" and choice == "reset"):
             priority = None
-        elif action == "save" and priority is not None:
+        elif action == "save":
+            if choice is not None:
+                if not choice.startswith("value:"):
+                    abort(400)
+                priority = choice.removeprefix("value:")
+            if priority is None:
+                abort(400)
             priority = priority.strip()
             if len(priority) > 100 or any(ord(char) < 32 or ord(char) == 127 for char in priority):
                 abort(400)
@@ -815,7 +863,37 @@ def create_app(
             abort(400)
         if not transcript_index.update_priority(record_id, priority):
             abort(404)
+        if request.form.get("return_to") == "index":
+            return redirect(url_for("index", **_calendar_query_args()))
         return redirect(url_for("transcript_detail", record_id=record_id, **_calendar_query_args()))
+
+    @app.post("/priority-choices/add")
+    def add_priority_choice():
+        expected = _action_token(app, "global", "priority-choices")
+        if not hmac.compare_digest(
+            request.form.get("priority_choices_token", "").encode(), expected.encode()
+        ):
+            abort(400)
+        label = request.form.get("choice", "").strip()
+        if not label or len(label) > 100 or any(ord(char) < 32 or ord(char) == 127 for char in label):
+            abort(400, description="Priority must be 1 to 100 characters without control characters.")
+        if _normalize_priority(label) in map(_normalize_priority, DEFAULT_PRIORITIES):
+            abort(409, description="This priority already exists.")
+        if not transcript_index.add_priority_choice(label):
+            abort(409, description="This priority already exists.")
+        return redirect(url_for("index", **_calendar_query_args()))
+
+    @app.post("/priority-choices/remove")
+    def remove_priority_choice():
+        expected = _action_token(app, "global", "priority-choices")
+        if not hmac.compare_digest(
+            request.form.get("priority_choices_token", "").encode(), expected.encode()
+        ):
+            abort(400)
+        normalized = _normalize_priority(request.form.get("choice", ""))
+        if not normalized or not transcript_index.remove_priority_choice(normalized):
+            abort(404)
+        return redirect(url_for("index", **_calendar_query_args()))
 
     @app.post("/transcript/<record_id>/followup")
     def update_followup(record_id: str):

@@ -23,14 +23,6 @@
     {% if record.source_modified %}<dt>Source modified</dt><dd>{{ record.source_modified }}</dd>{% endif %}
     {% if record.voicemail_priority %}<dt>Priority</dt><dd>{{ record.voicemail_priority }}</dd>{% endif %}
   </dl>
-  <form method="post" action="{{ url_for('update_priority', record_id=record.record_id, **calendar_args) }}">
-    <input type="hidden" name="priority_token" value="{{ priority_token }}">
-    <label for="priority">Change priority</label>
-    <input id="priority" name="priority" value="{{ record.voicemail_priority }}" maxlength="100">
-    <button type="submit" name="action" value="save">Save priority</button>
-    <button type="submit" name="action" value="reset">Restore original priority</button>
-    <small>Leave blank to mark priority as not provided.</small>
-  </form>
   {% include "_voicemail_metadata.html" %}
   {% if record.gmail_attachment_filename %}
   {% include "_attachment_player.html" %}
@@ -39,21 +31,9 @@
   <pre>{{ record.transcript }}</pre>
   <hr>
   <h2>Follow-up</h2>
-  <form method="post" action="{{ url_for('update_followup', record_id=record.record_id, **calendar_args) }}">
-    <input type="hidden" name="followup_token" value="{{ followup_token }}">
-    <input type="hidden" name="return_to" value="detail">
-    <p>
-      <label for="followup-status">Status</label>
-      <select id="followup-status" name="status">
-        <option value="new" {% if record.followup_status == "new" %}selected{% endif %}>New</option>
-        <option value="in_progress" {% if record.followup_status == "in_progress" %}selected{% endif %}>In progress</option>
-        <option value="completed" {% if record.followup_status == "completed" %}selected{% endif %}>Completed</option>
-      </select>
-    </p>
-    <p><label for="followup-note">Note (optional)</label></p>
-    <textarea id="followup-note" name="note" rows="4" maxlength="2000" style="width: 100%">{{ record.followup_note }}</textarea>
-    <p><button type="submit">Save follow-up</button></p>
-  </form>
+  <p>Status: {{ {"new": "New", "in_progress": "In progress", "completed": "Completed"}[record.followup_status] }}</p>
+  {% if record.followup_note %}<pre>{{ record.followup_note }}</pre>{% endif %}
+  <p>Edit follow-up from the message list.</p>
   <hr>
   <h2>Delete transcript</h2>
   <p>This deletes the TXT transcript and the source audio/video file when it still exists. It does not delete the Gmail email.</p>
