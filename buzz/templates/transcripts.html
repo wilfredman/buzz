@@ -334,6 +334,22 @@
     .followup-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; margin-top: .7rem; }
     .followup-actions form { margin: 0; }
     .followup-actions button { min-height: 2rem; padding: .35rem .65rem; font-size: .82rem; }
+    .caller-link {
+      display: inline-flex;
+      align-items: center;
+      min-height: 2rem;
+      padding: .35rem .65rem;
+      border: 1px solid #8eb6b7;
+      border-radius: .65rem;
+      color: #167b7e;
+      font-size: .82rem;
+      font-weight: 700;
+      text-decoration: none;
+    }
+    .caller-link:hover { text-decoration: underline; }
+    .message-list > * + * { margin-top: .65rem; }
+    .caller-group { padding: .65rem; border: 1px solid #8eb6b7; border-radius: .75rem; }
+    .caller-group-heading { margin: 0 0 .4rem; font-size: .9rem; }
     .priority-editor { display: flex; align-items: center; gap: .45rem; }
     .priority-editor select { max-width: 100%; padding: .25rem; font-size: .875rem; }
     .followup-dialog { width: min(32rem, 90vw); border: 1px solid #b9cdcf; border-radius: .65rem; padding: 1.25rem; }
@@ -435,7 +451,9 @@
     html[data-theme="dark"] .settings-button:hover { background: #253c49; }
     html[data-theme="dark"] .calendar nav a,
     html[data-theme="dark"] .undated-link,
-    html[data-theme="dark"] .metadata-table a { color: #73d0ca; }
+    html[data-theme="dark"] .metadata-table a,
+    html[data-theme="dark"] .caller-link { color: #73d0ca; }
+    html[data-theme="dark"] .caller-group { border-color: #4e8584; }
     html[data-theme="dark"] .calendar th,
     html[data-theme="dark"] .result-count,
     html[data-theme="dark"] .empty-state { color: #a2b7c1; }
@@ -632,6 +650,7 @@
           <input type="hidden" name="sort" value="{{ sort_order }}">
           <input type="hidden" name="date_from" value="{{ date_from }}">
           <input type="hidden" name="date_to" value="{{ date_to }}">
+          {% if caller %}<input type="hidden" name="caller" value="{{ caller }}">{% endif %}
           <input type="hidden" name="find_latest" value="1">
           <div class="filter-fields">
             <label for="priority-select">Priority type
@@ -655,7 +674,7 @@
           </div>
           <div class="filter-actions">
             <button type="submit">Filter</button>
-            <a class="clear-filters" href="{{ url_for('index', date=date, month=month, q=query, phone=phone, gmail_id=gmail_id, sort=sort_order, date_from=date_from, date_to=date_to) }}">Clear Filters</a>
+            <a class="clear-filters" href="{{ url_for('index', date=date, month=month, q=query, phone=phone, gmail_id=gmail_id, sort=sort_order, date_from=date_from, date_to=date_to, caller=caller or none) }}">Clear Filters</a>
           </div>
         </form>
         {% if priority_management_enabled %}
@@ -688,6 +707,7 @@
         <input type="hidden" name="find_latest" value="1">
         {% if priority %}<input type="hidden" name="priority" value="{{ priority }}">{% endif %}
         {% if followup_status %}<input type="hidden" name="followup" value="{{ followup_status }}">{% endif %}
+        {% if caller %}<input type="hidden" name="caller" value="{{ caller }}">{% endif %}
         <label for="message-search">Find a message</label>
         <div class="search-controls">
           <input id="message-search" name="q" value="{{ query }}" placeholder="Search transcript text">
@@ -721,13 +741,19 @@
         <article>
           <header class="messages-heading">
             <div>
-              <h2>{% if date_from or date_to %}Messages{% if date_from %} from {{ date_from }}{% endif %}{% if date_to %} to {{ date_to }}{% endif %}{% elif date == 'undated' %}Undated messages{% else %}Messages for {{ date }}{% endif %}</h2>
+              <h2>{% if caller %}Messages from caller {{ caller }}{% if date_from or date_to %}{% if date_from %} from {{ date_from }}{% endif %}{% if date_to %} to {{ date_to }}{% endif %}{% else %} (all dates){% endif %}{% elif date_from or date_to %}Messages{% if date_from %} from {{ date_from }}{% endif %}{% if date_to %} to {{ date_to }}{% endif %}{% elif date == 'undated' %}Undated messages{% else %}Messages for {{ date }}{% endif %}</h2>
               <p class="result-count">{{ records|length }} of {{ total }} messages shown</p>
+              {% if caller %}<a class="caller-link" href="{{ url_for('index', date=date, month=month) }}">Back to calendar</a>{% endif %}
             </div>
-            {% if not date_from and not date_to %}<span class="date-label">{% if date == 'undated' %}No date{% else %}{{ month_date.strftime('%b %Y') }}{% endif %}</span>{% endif %}
+            {% if not caller and not date_from and not date_to %}<span class="date-label">{% if date == 'undated' %}No date{% else %}{{ month_date.strftime('%b %Y') }}{% endif %}</span>{% endif %}
           </header>
           <div class="message-list">
-            {% for record in records %}
+            {% for group in groups %}
+            {% if group|length > 1 %}
+            <div class="caller-group" role="group" aria-label="{{ group|length }} messages from {{ group[0].caller_id }}">
+              <h3 class="caller-group-heading">{{ group|length }} messages from {{ group[0].caller_id }}</h3>
+            {% endif %}
+            {% for record in group %}
             <section class="transcript{% if record.high_priority %} priority-message{% endif %}" data-record-id="{{ record.record_id }}">
               <span class="priority-badge">Priority: {{ record.voicemail_priority or "Not provided" }}</span>
               <span class="followup-badge {{ record.followup_status }}">Follow-up: {{ {"new": "New", "in_progress": "In progress", "completed": "Completed"}[record.followup_status] }}</span>
@@ -735,6 +761,9 @@
               {% include "_voicemail_metadata.html" %}
               <p class="transcript-text" role="region" aria-label="Message transcript" tabindex="0">{{ record.transcript }}</p>
               <div class="followup-actions">
+                {% if record.caller_number %}
+                <a class="caller-link" href="{{ url_for('index', date=date, month=month, caller=record.caller_number) }}">View caller's messages</a>
+                {% endif %}
                 <form class="priority-editor" method="post" action="{{ url_for('update_priority', record_id=record.record_id, date=date, month=month, q=query, phone=phone, gmail_id=gmail_id, sort=sort_order, **filter_args) }}">
                   <input type="hidden" name="priority_token" value="{{ priority_tokens[record.record_id] }}">
                   <input type="hidden" name="return_to" value="index">
@@ -784,6 +813,8 @@
                 </form>
               </dialog>
             </section>
+            {% endfor %}
+            {% if group|length > 1 %}</div>{% endif %}
             {% else %}
             <p class="empty-state">No transcripts match this day and these filters.</p>
             {% endfor %}

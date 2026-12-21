@@ -620,6 +620,102 @@ def test_message_list_displays_full_transcript_in_scrollable_region(tmp_path):
     assert html.escape(transcript) in page
 
 
+def test_same_day_caller_groups_and_all_dates_view(tmp_path):
+    for name, date, time, caller, priority in (
+        ("first", "November 05, 2026", "11:00 AM", "416-555-1234", "Urgent"),
+        ("second", "November 05, 2026", "09:00 AM", "(416) 555-1234", "Normal"),
+        ("other", "November 05, 2026", "10:00 AM", "647-555-1234", "Urgent"),
+        ("later", "November 06, 2026", "12:00 PM", "416 555 1234", "Normal"),
+        ("later2", "November 06, 2026", "09:00 AM", "416-555-1234", "Normal"),
+        ("unknown", "", "", "4165551234", "Normal"),
+        ("partial", "November 05, 2026", "08:00 AM", "14165551234", "Normal"),
+        ("missing", "November 05, 2026", "07:00 AM", "", "Normal"),
+    ):
+        (tmp_path / f"{name}.txt").write_text(
+            f"Voicemail date: {date}\nVoicemail time: {time}\n"
+            f"Caller ID: {caller}\nPriority: {priority}\n\nTranscript:\n{name} message.",
+            encoding="utf-8",
+        )
+    app = create_app(str(tmp_path), "admin", "secret")
+    client = _logged_in(app)
+    page = client.get("/?date=2026-11-05").get_data(as_text=True)
+    assert "2 messages from 416-555-1234" in page
+    assert page.index("first message.") < page.index("second message.") < page.index("other message.")
+    assert "later message." not in page and "unknown message." not in page
+    first_id = parse_transcript(tmp_path / "first.txt").record_id
+    first_card = page.split(f'data-record-id="{first_id}"', 1)[1].split("</section>", 1)[0]
+    caller_url = html.unescape(re.search(r'href="([^"]+)"[^>]*>View caller', first_card).group(1))
+    caller_page = client.get(caller_url).get_data(as_text=True)
+    assert "Messages from caller 4165551234 (all dates)" in caller_page
+    assert all(
+        f"{name} message." in caller_page
+        for name in ("first", "second", "later", "later2", "unknown")
+    )
+    assert all(f"{name} message." not in caller_page for name in ("other", "partial", "missing"))
+    assert caller_page.index("later message.") < caller_page.index("first message.")
+
+    range_page = client.get(
+        "/?date_from=2026-11-05&date_to=2026-11-06"
+    ).get_data(as_text=True)
+    assert range_page.count('class="caller-group"') == 2
+    filtered_page = client.get(
+        "/?date=2026-11-05&priority=value:urgent"
+    ).get_data(as_text=True)
+    card = filtered_page.split(f'data-record-id="{first_id}"', 1)[1].split("</section>", 1)[0]
+    filtered_url = html.unescape(re.search(r'href="([^"]+)"[^>]*>View caller', card).group(1))
+    assert "priority=" not in filtered_url
+    assert "second message." in client.get(filtered_url).get_data(as_text=True)
+    narrowed = client.get(
+        "/?caller=4165551234&date_from=2026-11-06"
+    ).get_data(as_text=True)
+    assert "Messages from caller 4165551234 from 2026-11-06" in narrowed
+    assert "first message." not in narrowed and "later message." in narrowed
+
+    token = webapp._action_token(app, first_id, "followup")
+    response = client.post(
+        f"/transcript/{first_id}/followup?caller=4165551234",
+        data={"status": "in_progress", "followup_token": token},
+        follow_redirects=True,
+    )
+    assert b"Messages from caller 4165551234 (all dates)" in response.data
+    assert b"Follow-up: In progress" in response.data
+    assert b"later message." in response.data
+    response = client.post(
+        f"/transcript/{first_id}/priority?caller=4165551234",
+        data={
+            "action": "save", "priority_choice": "value:Low", "return_to": "index",
+            "priority_token": webapp._action_token(app, first_id, "priority"),
+        },
+        follow_redirects=True,
+    )
+    assert b"Messages from caller 4165551234 (all dates)" in response.data
+    assert b"Priority: Low" in response.data and b"later message." in response.data
+    assert client.get("/?caller=private").status_code == 400
+
+
+def test_caller_groups_require_valid_caller_id_and_a_known_same_date(tmp_path):
+    for name, date, caller in (
+        ("a", "November 05, 2026", ""),
+        ("b", "November 05, 2026", ""),
+        ("c", "November 05, 2026", "Private 1234567"),
+        ("d", "November 05, 2026", "Private 1234567"),
+        ("e", "", "4165551234"),
+        ("f", "", "4165551234"),
+    ):
+        (tmp_path / f"{name}.txt").write_text(
+            f"Voicemail date: {date}\nCaller ID: {caller}\n"
+            f"Extracted phone: 4165551234\n\nTranscript:\n{name} message.",
+            encoding="utf-8",
+        )
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+    day_page = client.get("/?date=2026-11-05").get_data(as_text=True)
+    assert "messages from" not in day_page
+    assert "View caller" not in day_page
+    undated = client.get("/?date=undated").get_data(as_text=True)
+    assert "messages from" not in undated
+    assert undated.count(">View caller") == 2
+
+
 def test_priority_filter_and_date_range_compose_and_preserve_navigation(tmp_path):
     for name, date, priority in (
         ("early", "November 01, 2026", "High"),

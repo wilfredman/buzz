@@ -92,6 +92,10 @@ class TranscriptRecord:
         return _is_high_priority(self.voicemail_priority)
 
     @property
+    def caller_number(self) -> str:
+        return _caller_number(self.caller_id)
+
+    @property
     def gmail_attachment_filename(self) -> str | None:
         if (
             not self.source_file
@@ -237,6 +241,7 @@ class TranscriptIndex:
                     db.create_function("high_priority", 1, _is_high_priority)
                     db.create_function("normalize_priority", 1, _normalize_priority)
                     db.create_function("normalize_phone", 1, _normalized_phone_text)
+                    db.create_function("caller_number", 1, _caller_number)
                     db.create_function("followup_key", 2, self._followup_key)
                     with db:
                         db.execute("BEGIN IMMEDIATE")
@@ -368,6 +373,7 @@ class TranscriptIndex:
         priority_only: bool = False, date_from: str = "", date_to: str = "",
         followup_status: str = "",
         priority_value: str = "",
+        caller: str = "",
     ) -> tuple[str, list[str]]:
         clauses = []
         parameters = []
@@ -392,6 +398,9 @@ class TranscriptIndex:
                     "OR instr(normalize_phone(coalesce(json_extract(data, '$.caller_id'), '')), ?) > 0)"
                 )
                 parameters.extend((normalized,) * 5)
+        if caller:
+            clauses.append("caller_number(coalesce(json_extract(data, '$.caller_id'), '')) = ?")
+            parameters.append(caller)
         if gmail_id:
             clauses.append(
                 "instr(lower(json_extract(data, '$.gmail_message_id')), ?) = 1"
@@ -447,10 +456,11 @@ class TranscriptIndex:
         date_from: str = "", date_to: str = "",
         followup_status: str = "",
         priority_value: str = "",
+        caller: str = "",
     ) -> tuple[list[TranscriptRecord], dict[datetime.date | None, int], int]:
         where, parameters = self._filters(
             query, "", phone, gmail_id, priority_only, date_from, date_to, followup_status,
-            priority_value,
+            priority_value, caller,
         )
         with self._snapshot() as db:
             total = db.execute("SELECT COUNT(*) FROM transcripts").fetchone()[0]
@@ -461,7 +471,7 @@ class TranscriptIndex:
                     "GROUP BY calendar_date", parameters
                 )
             }
-            if date_from or date_to:
+            if date_from or date_to or caller:
                 records = self._records(db, where, parameters)
             else:
                 records = self._records(
@@ -720,6 +730,11 @@ def create_app(
         gmail_id = request.args.get("gmail_id", "").strip().lower()
         sort_order = request.args.get("sort", "newest").strip().lower()
         try:
+            caller = request.args.get("caller", "").strip()
+            if caller:
+                caller = _caller_number(caller)
+                if not caller:
+                    raise ValueError("Invalid caller ID.")
             priority, date_from, date_to, followup_status = _message_filters()
             selected_date = None if date == "undated" else _parse_calendar_date(date)
             month = request.args.get("month", "").strip()
@@ -735,13 +750,14 @@ def create_app(
 
         records, date_counts, total = transcript_index.calendar(
             query, phone, selected_date, gmail_id, priority == "high", date_from, date_to,
-            followup_status, "" if priority == "high" else priority,
+            followup_status, "" if priority == "high" else priority, caller,
         )
         filter_args = {
             key: value for key, value in (
                 ("priority", priority),
                 ("date_from", date_from), ("date_to", date_to),
                 ("followup", followup_status),
+                ("caller", caller),
             ) if value
         }
         if request.args.get("find_latest") == "1":
@@ -759,7 +775,8 @@ def create_app(
                 "index", date=date, month=month, q=query, phone=phone,
                 gmail_id=gmail_id, sort=sort_order, **filter_args,
             ))
-        filtered = _sort_records(records, sort_order)
+        groups = _group_caller_records(records, sort_order, all_dates=bool(caller))
+        filtered = [record for group in groups for record in group]
         weeks = [
             [
                 datetime.date(month_date.year, month_date.month, day) if day else None
@@ -788,6 +805,8 @@ def create_app(
             "transcripts.html",
             title=main_title,
             records=filtered,
+            groups=groups,
+            caller=caller,
             query=query,
             date=date,
             month=month,
@@ -1062,6 +1081,7 @@ def _calendar_query_args() -> dict[str, str]:
         for key in (
             "date", "month", "q", "phone", "gmail_id", "sort",
             "priority", "date_from", "date_to", "followup",
+            "caller",
         )
         if key in request.args
     }
@@ -1127,6 +1147,14 @@ def _record_date(record: TranscriptRecord) -> datetime.date | None:
 
 def _normalized_phone_text(*values: str) -> str:
     return re.sub(r"\D", "", " ".join(values))
+
+
+def _caller_number(value: str) -> str:
+    value = value.strip()
+    if not re.fullmatch(r"\+?[0-9\s().-]+", value):
+        return ""
+    number = _normalized_phone_text(value)
+    return number if 7 <= len(number) <= 15 else ""
 
 
 def _delete_token(app: Flask, record_id: str) -> str:
@@ -1203,6 +1231,28 @@ def _sort_records(
         reverse=sort_order == "newest",
     )
     return sorted(dated_records, key=lambda record: record.high_priority, reverse=True)
+
+
+def _group_caller_records(
+    records: list[TranscriptRecord], sort_order: str, all_dates: bool = False,
+) -> list[list[TranscriptRecord]]:
+    groups: list[list[TranscriptRecord]] = []
+    by_caller: dict[tuple[str, datetime.date | None], list[TranscriptRecord]] = {}
+    for record in _sort_records(records, sort_order):
+        caller = record.caller_number
+        date = _record_date(record)
+        if caller and (date is not None or all_dates):
+            key = (caller, None if all_dates else date)
+            if key not in by_caller:
+                by_caller[key] = []
+                groups.append(by_caller[key])
+            by_caller[key].append(record)
+        else:
+            groups.append([record])
+    for group in groups:
+        if len(group) > 1:
+            group.sort(key=_record_timestamp, reverse=sort_order != "oldest")
+    return groups
 
 
 def _record_timestamp(record: TranscriptRecord) -> datetime.datetime:
