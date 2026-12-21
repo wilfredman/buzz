@@ -169,9 +169,6 @@
     .calendar .count { color: #65828a; font-size: .68rem; line-height: 1; }
     .calendar a[aria-current="date"] .count { color: #d7f3f0; }
     .undated-link { display: inline-block; margin-top: .35rem; font-size: .84rem; }
-    .priority-filter { margin-top: .4rem; }
-    .priority-filter button { width: 100%; }
-    .priority-filter button[aria-pressed="true"] { background: #a64b0b; }
     .followup-filter {
       display: flex;
       flex-wrap: wrap;
@@ -180,7 +177,6 @@
       margin-top: .4rem;
     }
     .followup-filter label { flex-basis: 100%; font-size: .82rem; font-weight: 700; }
-    .followup-filter small { flex-basis: 100%; }
     .followup-filter select {
       flex: 0 1 11rem;
       width: 11rem;
@@ -191,7 +187,7 @@
       background: #fff;
       color: #203348;
     }
-    .priority-filter button, .followup-filter button {
+    .followup-filter button {
       min-height: 2.25rem;
       padding: .4rem .65rem;
     }
@@ -229,7 +225,7 @@
     }
     .search-controls input::placeholder { color: #8a9ba2; }
     .search-controls button { min-height: 2.25rem; padding: .4rem .5rem; white-space: nowrap; }
-    .clear-search {
+    .clear-search, .clear-filters {
       display: inline-flex;
       width: 100%;
       min-height: 2.25rem;
@@ -244,7 +240,8 @@
       text-decoration: none;
       white-space: nowrap;
     }
-    .clear-search:hover { background: #f8fbfb; }
+    .clear-filters { width: auto; }
+    .clear-search:hover, .clear-filters:hover { background: #f8fbfb; }
     article { overflow: hidden; }
     .messages-column article {
       display: flex;
@@ -455,12 +452,14 @@
       background: #101d27;
     }
     html[data-theme="dark"] .search-controls input::placeholder { color: #8da3ad; }
-    html[data-theme="dark"] .clear-search {
+    html[data-theme="dark"] .clear-search,
+    html[data-theme="dark"] .clear-filters {
       border-color: #3a505d;
       color: #d7e5ea;
       background: #1b2e3a;
     }
-    html[data-theme="dark"] .clear-search:hover { background: #253c49; }
+    html[data-theme="dark"] .clear-search:hover,
+    html[data-theme="dark"] .clear-filters:hover { background: #253c49; }
     html[data-theme="dark"] .messages-heading {
       border-color: #314652;
       background: linear-gradient(110deg, #1a2c37, #1b303a);
@@ -609,20 +608,6 @@
           <a class="undated-link" href="{{ url_for('index', date='undated', month=month, q=query, phone=phone, gmail_id=gmail_id, sort=sort_order, **filter_args) }}">Undated messages ({{ date_counts[none] }})</a>
           {% endif %}
         </div>
-        <form class="priority-filter" method="get">
-          <input type="hidden" name="date" value="{{ date }}">
-          <input type="hidden" name="month" value="{{ month }}">
-          <input type="hidden" name="q" value="{{ query }}">
-          <input type="hidden" name="phone" value="{{ phone }}">
-          <input type="hidden" name="gmail_id" value="{{ gmail_id }}">
-          <input type="hidden" name="sort" value="{{ sort_order }}">
-          <input type="hidden" name="date_from" value="{{ date_from }}">
-          <input type="hidden" name="date_to" value="{{ date_to }}">
-          <input type="hidden" name="followup" value="{{ followup_status }}">
-          {% if not priority_only %}<input type="hidden" name="find_latest" value="1">{% endif %}
-          <button type="submit" name="priority" value="{{ '' if priority_only else 'high' }}"
-                  aria-pressed="{{ 'true' if priority_only else 'false' }}">Priority messages only</button>
-        </form>
         <form class="followup-filter" method="get">
           <input type="hidden" name="date" value="{{ date }}">
           <input type="hidden" name="month" value="{{ month }}">
@@ -632,19 +617,25 @@
           <input type="hidden" name="sort" value="{{ sort_order }}">
           <input type="hidden" name="date_from" value="{{ date_from }}">
           <input type="hidden" name="date_to" value="{{ date_to }}">
-          <input type="hidden" name="followup" value="{{ followup_status }}">
           <input type="hidden" name="find_latest" value="1">
           <label for="priority-select">Priority type</label>
           <select id="priority-select" name="priority">
             <option value="" {% if not priority %}selected{% endif %}>All priorities</option>
-            <option value="high" {% if priority == "high" %}selected{% endif %}>Elevated priorities</option>
+            {% if priority == "high" %}<option value="high" selected>Priority messages only (previously applied)</option>{% endif %}
             <option value="missing" {% if priority == "missing" %}selected{% endif %}>Not provided (blank)</option>
             {% for value, label in priority_values %}
             <option value="value:{{ value }}" {% if priority == "value:" ~ value %}selected{% endif %}>{{ label }}</option>
             {% endfor %}
           </select>
-          <button type="submit" aria-label="Apply priority filter">Apply</button>
-          <small>Unrecognized priority values count as elevated.</small>
+          <label for="followup-filter">Follow-up</label>
+          <select id="followup-filter" name="followup">
+            <option value="" {% if not followup_status %}selected{% endif %}>All statuses</option>
+            <option value="new" {% if followup_status == "new" %}selected{% endif %}>New</option>
+            <option value="in_progress" {% if followup_status == "in_progress" %}selected{% endif %}>In progress</option>
+            <option value="completed" {% if followup_status == "completed" %}selected{% endif %}>Completed</option>
+          </select>
+          <button type="submit">Filter</button>
+          <a class="clear-filters" href="{{ url_for('index', date=date, month=month, q=query, phone=phone, gmail_id=gmail_id, sort=sort_order, date_from=date_from, date_to=date_to) }}">Clear Filters</a>
         </form>
         {% if priority_management_enabled %}
         <form class="priority-choice-add" method="post" action="{{ url_for('add_priority_choice', date=date, month=month, q=query, phone=phone, gmail_id=gmail_id, sort=sort_order, **filter_args) }}">
@@ -668,26 +659,6 @@
         </details>
         {% endif %}
         {% endif %}
-        <form class="followup-filter" method="get">
-          <input type="hidden" name="date" value="{{ date }}">
-          <input type="hidden" name="month" value="{{ month }}">
-          <input type="hidden" name="q" value="{{ query }}">
-          <input type="hidden" name="phone" value="{{ phone }}">
-          <input type="hidden" name="gmail_id" value="{{ gmail_id }}">
-          <input type="hidden" name="sort" value="{{ sort_order }}">
-          <input type="hidden" name="date_from" value="{{ date_from }}">
-          <input type="hidden" name="date_to" value="{{ date_to }}">
-          <input type="hidden" name="find_latest" value="1">
-          {% if priority %}<input type="hidden" name="priority" value="{{ priority }}">{% endif %}
-          <label for="followup-filter">Follow-up</label>
-          <select id="followup-filter" name="followup">
-            <option value="" {% if not followup_status %}selected{% endif %}>All statuses</option>
-            <option value="new" {% if followup_status == "new" %}selected{% endif %}>New</option>
-            <option value="in_progress" {% if followup_status == "in_progress" %}selected{% endif %}>In progress</option>
-            <option value="completed" {% if followup_status == "completed" %}selected{% endif %}>Completed</option>
-          </select>
-          <button type="submit" aria-label="Apply follow-up filter">Apply</button>
-        </form>
       </section>
 
       <form class="search-panel panel" method="get">

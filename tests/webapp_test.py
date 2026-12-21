@@ -1,10 +1,13 @@
 import datetime
+import html
 import hmac
 import json
 import os
+import re
 import shutil
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -628,7 +631,7 @@ def test_priority_filter_and_date_range_compose_and_preserve_navigation(tmp_path
     assert b"first message." in page and b"last message." in page
     for name in (b"early", b"normal", b"late", b"undated"):
         assert name + b" message." not in page
-    assert b'aria-pressed="true">Priority messages only</button>' in page
+    assert b"Priority messages only (previously applied)" in page
     assert b'aria-label="2026-11-05, 1 transcripts"' in page
     assert b'aria-label="2026-11-06, 0 transcripts"' in page
     assert b'name="date_from" value="2026-11-05"' in page
@@ -732,6 +735,58 @@ def test_individual_priority_composes_with_filters_and_navigation(tmp_path):
             "&date_from=2026-11-05&date_to=2026-11-05&phone=4165551234"
         ).get_json()
     } == {"match.txt"}
+
+
+def test_combined_filters_and_clear_preserve_search_and_dates(tmp_path):
+    for name, priority in (("urgent", "Urgent"), ("normal", "Normal"), ("other", "Urgent")):
+        (tmp_path / f"{name}.txt").write_text(
+            f"Priority: {priority}\nVoicemail date: November 05, 2026\n"
+            f"Extracted phone: 416-555-1234\nGmail message ID: msg-{name}\n"
+            f"\nTranscript:\nShared {name}.",
+            encoding="utf-8",
+        )
+    app = create_app(str(tmp_path), "admin", "secret")
+    client = _logged_in(app)
+    record_id = parse_transcript(tmp_path / "urgent.txt").record_id
+    assert client.post(f"/transcript/{record_id}/followup", data={
+        "status": "in_progress",
+        "followup_token": webapp._action_token(app, record_id, "followup"),
+    }).status_code == 302
+    params = {
+        "date": "2026-11-05", "month": "2026-11", "q": "shared",
+        "phone": "4165551234", "gmail_id": "msg-", "sort": "oldest",
+        "date_from": "2026-11-05", "date_to": "2026-11-05",
+    }
+    initial = client.get("/", query_string=params).get_data(as_text=True)
+    initial_form = initial.split(
+        '<form class="followup-filter" method="get">', 1
+    )[1].split("</form>", 1)[0]
+    fields = {
+        name: html.unescape(value)
+        for name, value in re.findall(
+            r'<input type="hidden" name="([^"]+)" value="([^"]*)">', initial_form
+        )
+    }
+    fields.update(priority="value:urgent", followup="in_progress")
+    page = client.get("/", query_string=fields, follow_redirects=True).get_data(as_text=True)
+    form = page.split('<form class="followup-filter" method="get">', 1)[1].split("</form>", 1)[0]
+    assert '<select id="priority-select" name="priority">' in form
+    assert '<select id="followup-filter" name="followup">' in form
+    assert '<option value="value:urgent" selected>' in form
+    assert '<option value="in_progress" selected>' in form
+    assert form.count('type="submit"') == 1 and ">Filter</button>" in form
+    assert "Elevated priorities" not in form and "Unrecognized priority" not in form
+    assert "Priority messages only</button>" not in page
+    assert "Shared urgent." in page
+    assert "Shared normal." not in page and "Shared other." not in page
+
+    href = html.unescape(re.search(r'class="clear-filters" href="([^"]+)"', form).group(1))
+    clear_params = parse_qs(urlsplit(href).query)
+    for key in ("date", "month", "q", "phone", "gmail_id", "sort", "date_from", "date_to"):
+        assert clear_params[key] == [params[key]]
+    assert "priority" not in clear_params and "followup" not in clear_params
+    cleared = client.get(href).get_data(as_text=True)
+    assert all(f"Shared {name}." in cleared for name in ("urgent", "normal", "other"))
 
 
 def test_priority_choices_update_when_a_message_arrives(tmp_path):

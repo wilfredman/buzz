@@ -799,7 +799,6 @@ def create_app(
             next_month=_adjacent_month(month_date, 1),
             phone=phone,
             sort_order=sort_order,
-            priority_only=priority == "high",
             priority=priority,
             priority_values=priority_values,
             edit_priorities=list(edit_priorities.items()),

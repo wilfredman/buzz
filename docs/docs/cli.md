@@ -363,14 +363,12 @@ transcripts. The calendar uses the voicemail date when available, otherwise
 the received date, email date, or source creation date. Use **From date** and
 **To date** to show matching messages across an inclusive date range; either
 bound may be left blank. Selecting a calendar day returns to single-day view.
-Use **Priority messages only** to show elevated-priority messages, including
-in a date range. **Priority type** can also select an individual value found
-in the transcripts or defined by an operator, or **Not provided** for messages
-without a priority.
-Individual values are matched case-insensitively; they do not include other
-elevated types. The elevated shortcut includes unrecognized non-empty
-values as well as High and Urgent. Text and phone searches combine with
-these filters.
+Use **Priority type** to select a value found in the transcripts or defined by
+an operator, or **Not provided** for messages without a priority. Priority
+values are matched case-insensitively. Select a priority and follow-up status
+and click **Filter** to apply them together. **Clear Filters** resets both while
+preserving the search, date range, and selected calendar day.
+Text and phone searches combine with these filters.
 Previously defined values remain available even when no message uses them.
 On each message, **Change priority** applies the selected value immediately; select
 **Not provided** to clear it or **Restore original priority** to undo an
