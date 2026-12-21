@@ -1,17 +1,28 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{ record.filename }}</title>
+  <script>
+    if (localStorage.getItem("buzz-web-theme") === "light") {
+      document.documentElement.dataset.theme = "light";
+    }
+  </script>
   <style>
-    body { font-family: system-ui, sans-serif; margin: 2rem auto; max-width: 900px; padding: 0 1rem; color: #222; }
+    :root { color-scheme: light; background: #f1f7f8; }
+    body { font-family: system-ui, sans-serif; margin: 2rem auto; max-width: 900px; padding: 0 1rem; color: #203348; }
+    a { color: #167b7e; }
     dl { display: grid; grid-template-columns: max-content 1fr; gap: .35rem 1rem; }
     dt { font-weight: bold; }
     pre { white-space: pre-wrap; line-height: 1.55; }
     .metadata-table { overflow-x: auto; margin: 1rem 0; }
     .metadata-table table { width: 100%; min-width: 700px; table-layout: fixed; border-collapse: collapse; }
     .metadata-table td { width: 16.666%; border: 1px solid #ddd; padding: .55rem; vertical-align: top; overflow-wrap: anywhere; }
+    html[data-theme="dark"] { color-scheme: dark; background: #101b26; }
+    html[data-theme="dark"] body { color: #dce8ed; }
+    html[data-theme="dark"] a { color: #75d1c9; }
+    html[data-theme="dark"] .metadata-table td { border-color: #3a4d57; }
   </style>
 </head>
 <body>

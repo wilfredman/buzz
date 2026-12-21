@@ -357,10 +357,12 @@ directly to a network.
 
 The app provides text search,
 date filtering, phone filtering, transcript detail pages, and exact Gmail
-message reprocessing. The calendar initially shows today's transcripts in the
-server's local time zone; select another day or navigate months to view its
-transcripts. The calendar uses the voicemail date when available, otherwise
-the received date, email date, or source creation date. Use **From date** and
+message reprocessing. **Settings** selects a light or dark appearance for the
+message list and detail pages in the current browser. The calendar initially
+shows today's transcripts in the server's local time zone; select another day
+or navigate months to view its transcripts. The calendar uses the voicemail
+date when available, otherwise the received date, email date, or source
+creation date. Use **From date** and
 **To date** to show matching messages across an inclusive date range; either
 bound may be left blank. Selecting a calendar day returns to single-day view.
 Use **Priority type** to select a value found in the transcripts or defined by
