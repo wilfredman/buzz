@@ -433,6 +433,91 @@ def test_high_priority_messages_are_highlighted_and_sorted_first(tmp_path, sort)
     assert data[0]["voicemail_priority"] in ("HIGH", "Urgent")
 
 
+def test_operator_priority_override_updates_views_filters_and_survives_restart(tmp_path):
+    path = tmp_path / "message.txt"
+    content = "Priority: Normal\nVoicemail date: November 05, 2026\n\nTranscript:\nMessage."
+    path.write_text(content, encoding="utf-8")
+    (tmp_path / "other.txt").write_text(
+        "Priority: Normal\nVoicemail date: November 06, 2026\n\nTranscript:\nOther.",
+        encoding="utf-8",
+    )
+    app = create_app(str(tmp_path), "admin", "secret")
+    client = _logged_in(app)
+    record_id = parse_transcript(path).record_id
+    url = f"/transcript/{record_id}/priority?date=2026-11-05&priority=high"
+    token = webapp._action_token(app, record_id, "priority")
+    assert b"Change priority" in client.get(f"/transcript/{record_id}").data
+    assert client.post(url, data={"action": "save", "priority": "Urgent"}).status_code == 400
+    for data in (
+        {"action": "save"},
+        {"action": "save", "priority": "x" * 101},
+        {"action": "save", "priority": "High\nLow"},
+        {"action": "invalid", "priority": "High"},
+    ):
+        assert client.post(url, data={**data, "priority_token": token}).status_code == 400
+    response = client.post(url, data={
+        "action": "save", "priority": " Urgent ", "priority_token": token,
+    })
+    assert response.location.endswith(
+        f"/transcript/{record_id}?date=2026-11-05&priority=high"
+    )
+    assert path.read_text(encoding="utf-8") == content
+    page = client.get("/?date=2026-11-05&priority=high").data
+    assert b"priority-message" in page and b"Priority: Urgent" in page
+    assert b'value="value:urgent"' in page
+    data = client.get("/api/transcripts?priority=value:urgent").get_json()
+    assert [row["filename"] for row in data] == ["message.txt"]
+    assert client.get("/api/transcripts?priority=missing").get_json() == []
+    assert client.get("/api/transcripts?q=urgent").get_json()[0]["filename"] == "message.txt"
+    assert client.get("/api/transcripts").get_json()[0]["filename"] == "message.txt"
+    restarted = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+    assert b"<dt>Priority</dt><dd>Urgent</dd>" in restarted.get(
+        f"/transcript/{record_id}"
+    ).data
+    assert client.post(url, data={
+        "action": "save", "priority": "", "priority_token": token,
+    }).status_code == 302
+    assert [row["filename"] for row in client.get(
+        "/api/transcripts?priority=missing"
+    ).get_json()] == ["message.txt"]
+    assert client.post(url, data={"action": "reset", "priority_token": token}).status_code == 302
+    assert client.get("/api/transcripts?priority=value:normal").get_json()[0][
+        "voicemail_priority"
+    ] == "Normal"
+    assert client.post("/transcript/nonexistent/priority", data={
+        "action": "save", "priority": "High",
+        "priority_token": webapp._action_token(app, "nonexistent", "priority"),
+    }).status_code == 404
+
+
+def test_priority_override_survives_reprocessing_and_is_removed_with_last_duplicate(tmp_path):
+    original = tmp_path / "original.txt"
+    metadata = "Gmail message ID: message-1\nSource file: message-1-voice.mp3"
+    original.write_text(f"{metadata}\nPriority: Normal\n\nTranscript:\nOriginal.", encoding="utf-8")
+    app = create_app(str(tmp_path), "admin", "secret")
+    client = _logged_in(app)
+    record_id = parse_transcript(original).record_id
+    assert client.post(f"/transcript/{record_id}/priority", data={
+        "action": "save", "priority": "High",
+        "priority_token": webapp._action_token(app, record_id, "priority"),
+    }).status_code == 302
+    original.unlink()
+    replacement = tmp_path / "replacement.txt"
+    duplicate = tmp_path / "duplicate.txt"
+    for path in (replacement, duplicate):
+        path.write_text(f"{metadata}\nPriority: Low\n\nTranscript:\nNew.", encoding="utf-8")
+    assert {row["voicemail_priority"] for row in client.get(
+        "/api/transcripts"
+    ).get_json()} == {"High"}
+    for index, path in enumerate((replacement, duplicate)):
+        current_id = parse_transcript(path).record_id
+        assert client.post(f"/transcript/{current_id}/delete", data={
+            "confirm": "DELETE", "delete_token": webapp._delete_token(app, current_id),
+        }).status_code == 302
+        with sqlite3.connect(tmp_path / ".buzz-followup.sqlite3") as db:
+            assert db.execute("SELECT COUNT(*) FROM priorities").fetchone()[0] == 1 - index
+
+
 def test_priority_filter_and_date_range_compose_and_preserve_navigation(tmp_path):
     for name, date, priority in (
         ("early", "November 01, 2026", "High"),

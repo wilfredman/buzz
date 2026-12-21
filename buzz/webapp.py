@@ -42,6 +42,10 @@ class WebAppError(RuntimeError):
 
 
 FOLLOWUP_STATUSES = ("new", "in_progress", "completed")
+EFFECTIVE_PRIORITY = (
+    "coalesce((SELECT priority FROM followup.priorities "
+    "WHERE key = followup_key(path, data)), json_extract(data, '$.voicemail_priority'), '')"
+)
 
 
 def _normalize_priority(value: str | None) -> str:
@@ -259,6 +263,11 @@ class TranscriptIndex:
                             )"""
                         )
                         db.execute(
+                            """CREATE TABLE IF NOT EXISTS followup.priorities (
+                                key TEXT PRIMARY KEY, priority TEXT NOT NULL
+                            )"""
+                        )
+                        db.execute(
                             "CREATE TABLE IF NOT EXISTS followup.settings (key TEXT PRIMARY KEY)"
                         )
                         self._refresh(db, full_scan)
@@ -356,8 +365,10 @@ class TranscriptIndex:
         clauses = []
         parameters = []
         if query:
-            clauses.append("instr(searchable, ?) > 0")
-            parameters.append(query)
+            clauses.append(
+                f"(instr(searchable, ?) > 0 OR instr(normalize_priority({EFFECTIVE_PRIORITY}), ?) > 0)"
+            )
+            parameters.extend((query, query.casefold()))
         if date:
             clauses.append(
                 "(instr(email_date, ?) > 0 OR instr(source_created, ?) > 0)"
@@ -380,9 +391,9 @@ class TranscriptIndex:
             )
             parameters.append(gmail_id)
         if priority_only:
-            clauses.append("high_priority(json_extract(data, '$.voicemail_priority')) = 1")
+            clauses.append(f"high_priority({EFFECTIVE_PRIORITY}) = 1")
         if priority_value:
-            clauses.append("normalize_priority(json_extract(data, '$.voicemail_priority')) = ?")
+            clauses.append(f"normalize_priority({EFFECTIVE_PRIORITY}) = ?")
             parameters.append(
                 "" if priority_value == "missing" else priority_value.removeprefix("value:")
             )
@@ -409,15 +420,17 @@ class TranscriptIndex:
             "coalesce((SELECT status FROM followup.states "
             "WHERE key = followup_key(path, data)), 'new'), "
             "coalesce((SELECT note FROM followup.states "
-            f"WHERE key = followup_key(path, data)), '') FROM transcripts WHERE {where}",
+            f"WHERE key = followup_key(path, data)), ''), {EFFECTIVE_PRIORITY} "
+            f"FROM transcripts WHERE {where}",
             parameters,
         ).fetchall()
         rows.sort(key=lambda row: Path(row[0]))
         records = []
-        for _, data, status, note in rows:
+        for _, data, status, note, priority in rows:
             record = TranscriptRecord(**json.loads(data))
             record.followup_status = status
             record.followup_note = note
+            record.voicemail_priority = priority
             records.append(record)
         return records
 
@@ -477,7 +490,7 @@ class TranscriptIndex:
             values = [
                 row[0].strip()
                 for row in db.execute(
-                    "SELECT DISTINCT json_extract(data, '$.voicemail_priority') FROM transcripts"
+                    f"SELECT DISTINCT {EFFECTIVE_PRIORITY} FROM transcripts"
                 )
                 if row[0] and row[0].strip()
             ]
@@ -495,6 +508,25 @@ class TranscriptIndex:
                 (key,),
             ).fetchone():
                 db.execute("DELETE FROM followup.states WHERE key = ?", (key,))
+                db.execute("DELETE FROM followup.priorities WHERE key = ?", (key,))
+
+    def update_priority(self, record_id: str, priority: str | None) -> bool:
+        with self._snapshot() as db:
+            row = db.execute(
+                "SELECT followup_key(path, data) FROM transcripts WHERE record_id = ?",
+                (record_id,),
+            ).fetchone()
+            if row is None:
+                return False
+            if priority is None:
+                db.execute("DELETE FROM followup.priorities WHERE key = ?", (row[0],))
+            else:
+                db.execute(
+                    "INSERT INTO followup.priorities (key, priority) VALUES (?, ?) "
+                    "ON CONFLICT(key) DO UPDATE SET priority = excluded.priority",
+                    (row[0], priority),
+                )
+            return True
 
     def update_followup(self, record_id: str, status: str, note: str | None) -> bool:
         with self._snapshot() as db:
@@ -760,8 +792,30 @@ def create_app(
             ),
             gmail_message_id=record.gmail_message_id,
             followup_token=_action_token(app, record.record_id, "followup"),
+            priority_token=_action_token(app, record.record_id, "priority"),
             calendar_args=_calendar_query_args(),
         )
+
+    @app.post("/transcript/<record_id>/priority")
+    def update_priority(record_id: str):
+        expected = _action_token(app, record_id, "priority")
+        if not hmac.compare_digest(
+            request.form.get("priority_token", "").encode(), expected.encode()
+        ):
+            abort(400)
+        action = request.form.get("action", "")
+        priority = request.form.get("priority")
+        if action == "reset":
+            priority = None
+        elif action == "save" and priority is not None:
+            priority = priority.strip()
+            if len(priority) > 100 or any(ord(char) < 32 or ord(char) == 127 for char in priority):
+                abort(400)
+        else:
+            abort(400)
+        if not transcript_index.update_priority(record_id, priority):
+            abort(404)
+        return redirect(url_for("transcript_detail", record_id=record_id, **_calendar_query_args()))
 
     @app.post("/transcript/<record_id>/followup")
     def update_followup(record_id: str):

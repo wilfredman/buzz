@@ -23,6 +23,14 @@
     {% if record.source_modified %}<dt>Source modified</dt><dd>{{ record.source_modified }}</dd>{% endif %}
     {% if record.voicemail_priority %}<dt>Priority</dt><dd>{{ record.voicemail_priority }}</dd>{% endif %}
   </dl>
+  <form method="post" action="{{ url_for('update_priority', record_id=record.record_id, **calendar_args) }}">
+    <input type="hidden" name="priority_token" value="{{ priority_token }}">
+    <label for="priority">Change priority</label>
+    <input id="priority" name="priority" value="{{ record.voicemail_priority }}" maxlength="100">
+    <button type="submit" name="action" value="save">Save priority</button>
+    <button type="submit" name="action" value="reset">Restore original priority</button>
+    <small>Leave blank to mark priority as not provided.</small>
+  </form>
   {% include "_voicemail_metadata.html" %}
   {% if record.gmail_attachment_filename %}
   {% include "_attachment_player.html" %}

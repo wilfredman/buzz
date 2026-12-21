@@ -370,13 +370,16 @@ Individual values are matched case-insensitively; they do not include other
 elevated types. The elevated shortcut includes unrecognized non-empty
 values as well as High and Urgent. Text and phone searches combine with
 these filters.
+On a transcript's details page, use **Change priority** to set any value,
+clear it, or restore the original priority. The change applies to the web
+app's displays, sorting, and filters without changing the transcript file.
 Use **Follow-up** to filter messages by New, In progress, or Completed.
 Start or complete follow-up from the message list; the details page also
 allows changing the status and saving an optional note. Follow-up status is
 independent of email priority. On first startup with this feature, existing
 transcripts are marked Completed; later messages start as New.
 
-Follow-up statuses and notes are stored in `.buzz-followup.sqlite3` in the
+Follow-up statuses, notes, and priority overrides are stored in `.buzz-followup.sqlite3` in the
 transcript folder, not in the disposable search index. Back up or move this
 database with the transcripts, stopping the web app first for a consistent
 copy. It contains private notes, so protect it like the transcripts; if the
@@ -384,10 +387,10 @@ folder is cloud-synced, the database may be synced too. Gmail follow-up is
 associated with its message and source filename so
 reprocessing can retain it. Other transcripts are identified by their path
 relative to the transcript folder; renaming them loses that association.
-Deleting a transcript through the app also deletes its follow-up when no
-other transcript shares that association.
+Deleting a transcript through the app also deletes its follow-up and priority
+override when no other transcript shares that association.
 
-Messages with an elevated email priority appear
+Messages with an elevated effective priority appear
 first and are highlighted; normal, low, and missing priorities follow.
 Within each group, listings sort newest first by voicemail date and
 time by default, using the displayed wall-clock values without assuming a
