@@ -607,6 +607,19 @@ def test_followup_dialog_on_message_list_preserves_note_and_context(tmp_path):
     assert b"Call &lt;back&gt;." in detail and b"Save follow-up" not in detail
 
 
+def test_message_list_displays_full_transcript_in_scrollable_region(tmp_path):
+    transcript = "Opening " + "word " * 120 + "ending <safely>."
+    (tmp_path / "message.txt").write_text(
+        f"Voicemail date: November 05, 2026\n\nTranscript:\n{transcript}",
+        encoding="utf-8",
+    )
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+
+    page = client.get("/?date=2026-11-05").get_data(as_text=True)
+    assert 'role="region" aria-label="Message transcript" tabindex="0"' in page
+    assert html.escape(transcript) in page
+
+
 def test_priority_filter_and_date_range_compose_and_preserve_navigation(tmp_path):
     for name, date, priority in (
         ("early", "November 01, 2026", "High"),

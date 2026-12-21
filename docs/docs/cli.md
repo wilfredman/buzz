@@ -373,6 +373,7 @@ date when available, otherwise the received date, email date, or source
 creation date. Use **From date** and
 **To date** to show matching messages across an inclusive date range; either
 bound may be left blank. Selecting a calendar day returns to single-day view.
+Each message shows its full transcript in a scrollable window.
 Use **Priority type** to select a value found in the transcripts or defined by
 an operator, or **Not provided** for messages without a priority. Priority
 values are matched case-insensitively. Select a priority and follow-up status

@@ -117,7 +117,8 @@
       box-shadow: 0 .25rem .75rem #234b5510;
     }
     .logout-form button:hover { background: #f8fbfb; }
-    button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible, summary:focus-visible {
+    button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible, summary:focus-visible,
+    .transcript-text:focus-visible {
       outline: 3px solid #69c5c0;
       outline-offset: 3px;
     }
@@ -346,6 +347,15 @@
     .priority-choice-add label { width: 100%; font-size: .82rem; font-weight: 700; }
     .priority-choice-add input { min-width: 0; flex: 0 1 11rem; padding: .25rem .4rem; }
     .transcript p { margin: .75rem 0 0; color: #40586a; line-height: 1.6; white-space: pre-wrap; }
+    .transcript-text {
+      max-height: 8rem;
+      overflow-y: auto;
+      overflow-wrap: anywhere;
+      padding: .5rem;
+      border: 1px solid #cbdadd;
+      border-radius: .4rem;
+      background: #f8fbfb;
+    }
     .empty-state { padding: 1.7rem 0; color: #71858e; }
     .metadata-table { margin: .75rem 0; }
     .metadata-table table { width: 100%; table-layout: fixed; border-collapse: collapse; }
@@ -482,6 +492,7 @@
     html[data-theme="dark"] .followup-badge.completed { color: #d6f1dd; background: #28523a; }
     html[data-theme="dark"] .followup-dialog { color: #e1ebef; background: #172833; border-color: #536f7b; }
     html[data-theme="dark"] .transcript p { color: #c3d2d9; }
+    html[data-theme="dark"] .transcript-text { border-color: #3a505d; background: #101d27; }
     html[data-theme="dark"] .metadata-table td { border-color: #3a4d57; color: #bfced5; }
     html[data-theme="dark"] .details-link { border-color: #4e8584; background: #203d47; }
     html[data-theme="dark"] .details-link:hover { background: #2b5660; }
@@ -722,7 +733,7 @@
               <span class="followup-badge {{ record.followup_status }}">Follow-up: {{ {"new": "New", "in_progress": "In progress", "completed": "Completed"}[record.followup_status] }}</span>
               {% set show_list_actions = true %}
               {% include "_voicemail_metadata.html" %}
-              <p>{{ record.transcript[:500] }}{% if record.transcript|length > 500 %}...{% endif %}</p>
+              <p class="transcript-text" role="region" aria-label="Message transcript" tabindex="0">{{ record.transcript }}</p>
               <div class="followup-actions">
                 <form class="priority-editor" method="post" action="{{ url_for('update_priority', record_id=record.record_id, date=date, month=month, q=query, phone=phone, gmail_id=gmail_id, sort=sort_order, **filter_args) }}">
                   <input type="hidden" name="priority_token" value="{{ priority_tokens[record.record_id] }}">
