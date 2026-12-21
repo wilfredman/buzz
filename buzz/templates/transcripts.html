@@ -741,8 +741,9 @@
         <article>
           <header class="messages-heading">
             <div>
-              <h2>{% if caller %}Messages from caller {{ caller }}{% if date_from or date_to %}{% if date_from %} from {{ date_from }}{% endif %}{% if date_to %} to {{ date_to }}{% endif %}{% else %} (all dates){% endif %}{% elif date_from or date_to %}Messages{% if date_from %} from {{ date_from }}{% endif %}{% if date_to %} to {{ date_to }}{% endif %}{% elif date == 'undated' %}Undated messages{% else %}Messages for {{ date }}{% endif %}</h2>
+              <h2>{% if caller %}Messages linked to {{ caller }}{% if date_from or date_to %}{% if date_from %} from {{ date_from }}{% endif %}{% if date_to %} to {{ date_to }}{% endif %}{% else %} (all dates){% endif %}{% elif date_from or date_to %}Messages{% if date_from %} from {{ date_from }}{% endif %}{% if date_to %} to {{ date_to }}{% endif %}{% elif date == 'undated' %}Undated messages{% else %}Messages for {{ date }}{% endif %}</h2>
               <p class="result-count">{{ records|length }} of {{ total }} messages shown</p>
+              {% if caller %}<p class="result-count">Linked by Caller ID or Phone; shared numbers may belong to different people.</p>{% endif %}
               {% if caller %}<a class="caller-link" href="{{ url_for('index', date=date, month=month) }}">Back to calendar</a>{% endif %}
             </div>
             {% if not caller and not date_from and not date_to %}<span class="date-label">{% if date == 'undated' %}No date{% else %}{{ month_date.strftime('%b %Y') }}{% endif %}</span>{% endif %}
@@ -750,8 +751,8 @@
           <div class="message-list">
             {% for group in groups %}
             {% if group|length > 1 %}
-            <div class="caller-group" role="group" aria-label="{{ group|length }} messages from {{ group[0].caller_id }}">
-              <h3 class="caller-group-heading">{{ group|length }} messages from {{ group[0].caller_id }}</h3>
+            <div class="caller-group" role="group" aria-label="{{ group|length }} linked messages">
+              <h3 class="caller-group-heading">{{ group|length }} linked messages</h3>
             {% endif %}
             {% for record in group %}
             <section class="transcript{% if record.high_priority %} priority-message{% endif %}" data-record-id="{{ record.record_id }}">
@@ -761,8 +762,8 @@
               {% include "_voicemail_metadata.html" %}
               <p class="transcript-text" role="region" aria-label="Message transcript" tabindex="0">{{ record.transcript }}</p>
               <div class="followup-actions">
-                {% if record.caller_number %}
-                <a class="caller-link" href="{{ url_for('index', date=date, month=month, caller=record.caller_number) }}">View caller's messages</a>
+                {% if record.matching_number %}
+                <a class="caller-link" href="{{ url_for('index', date=date, month=month, caller=record.matching_number) }}">View caller's messages</a>
                 {% endif %}
                 <form class="priority-editor" method="post" action="{{ url_for('update_priority', record_id=record.record_id, date=date, month=month, q=query, phone=phone, gmail_id=gmail_id, sort=sort_order, **filter_args) }}">
                   <input type="hidden" name="priority_token" value="{{ priority_tokens[record.record_id] }}">

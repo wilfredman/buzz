@@ -639,14 +639,14 @@ def test_same_day_caller_groups_and_all_dates_view(tmp_path):
     app = create_app(str(tmp_path), "admin", "secret")
     client = _logged_in(app)
     page = client.get("/?date=2026-11-05").get_data(as_text=True)
-    assert "2 messages from 416-555-1234" in page
+    assert "2 linked messages" in page
     assert page.index("first message.") < page.index("second message.") < page.index("other message.")
     assert "later message." not in page and "unknown message." not in page
     first_id = parse_transcript(tmp_path / "first.txt").record_id
     first_card = page.split(f'data-record-id="{first_id}"', 1)[1].split("</section>", 1)[0]
     caller_url = html.unescape(re.search(r'href="([^"]+)"[^>]*>View caller', first_card).group(1))
     caller_page = client.get(caller_url).get_data(as_text=True)
-    assert "Messages from caller 4165551234 (all dates)" in caller_page
+    assert "Messages linked to 4165551234 (all dates)" in caller_page
     assert all(
         f"{name} message." in caller_page
         for name in ("first", "second", "later", "later2", "unknown")
@@ -668,7 +668,7 @@ def test_same_day_caller_groups_and_all_dates_view(tmp_path):
     narrowed = client.get(
         "/?caller=4165551234&date_from=2026-11-06"
     ).get_data(as_text=True)
-    assert "Messages from caller 4165551234 from 2026-11-06" in narrowed
+    assert "Messages linked to 4165551234 from 2026-11-06" in narrowed
     assert "first message." not in narrowed and "later message." in narrowed
 
     token = webapp._action_token(app, first_id, "followup")
@@ -677,7 +677,7 @@ def test_same_day_caller_groups_and_all_dates_view(tmp_path):
         data={"status": "in_progress", "followup_token": token},
         follow_redirects=True,
     )
-    assert b"Messages from caller 4165551234 (all dates)" in response.data
+    assert b"Messages linked to 4165551234 (all dates)" in response.data
     assert b"Follow-up: In progress" in response.data
     assert b"later message." in response.data
     response = client.post(
@@ -688,12 +688,12 @@ def test_same_day_caller_groups_and_all_dates_view(tmp_path):
         },
         follow_redirects=True,
     )
-    assert b"Messages from caller 4165551234 (all dates)" in response.data
+    assert b"Messages linked to 4165551234 (all dates)" in response.data
     assert b"Priority: Low" in response.data and b"later message." in response.data
     assert client.get("/?caller=private").status_code == 400
 
 
-def test_caller_groups_require_valid_caller_id_and_a_known_same_date(tmp_path):
+def test_caller_groups_require_valid_number_and_a_known_same_date(tmp_path):
     for name, date, caller in (
         ("a", "November 05, 2026", ""),
         ("b", "November 05, 2026", ""),
@@ -704,16 +704,61 @@ def test_caller_groups_require_valid_caller_id_and_a_known_same_date(tmp_path):
     ):
         (tmp_path / f"{name}.txt").write_text(
             f"Voicemail date: {date}\nCaller ID: {caller}\n"
-            f"Extracted phone: 4165551234\n\nTranscript:\n{name} message.",
+            f"\nTranscript:\n{name} message.",
             encoding="utf-8",
         )
     client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
     day_page = client.get("/?date=2026-11-05").get_data(as_text=True)
-    assert "messages from" not in day_page
+    assert "linked messages" not in day_page
     assert "View caller" not in day_page
     undated = client.get("/?date=undated").get_data(as_text=True)
-    assert "messages from" not in undated
+    assert "linked messages" not in undated
     assert undated.count(">View caller") == 2
+
+
+def test_caller_groups_match_either_number_and_transitive_connections(tmp_path):
+    for name, date, time, caller, phone in (
+        ("first", "November 05, 2026", "11:00 AM", "416-555-1234", "647-555-1234"),
+        ("second", "November 05, 2026", "10:00 AM", "647 555 1234", "905-555-1234"),
+        ("bridge", "November 05, 2026", "09:00 AM", "9055551234", "2895551234"),
+        ("phone-only", "November 05, 2026", "08:00 AM", "", "289-555-1234"),
+        ("later", "November 06, 2026", "12:00 PM", "2895551234", "6135551234"),
+        ("remote", "November 07, 2026", "12:00 PM", "6135551234", ""),
+        ("different", "November 05, 2026", "07:00 AM", "16475551234", ""),
+        ("invalid", "November 05, 2026", "06:00 AM", "", "Private 2895551234"),
+        ("separate-a", "November 05, 2026", "05:00 AM", "2125551234", ""),
+        ("separate-b", "November 05, 2026", "04:00 AM", "3475551234", ""),
+        ("joiner", "November 05, 2026", "03:00 AM", "2125551234", "3475551234"),
+    ):
+        (tmp_path / f"{name}.txt").write_text(
+            f"Voicemail date: {date}\nVoicemail time: {time}\n"
+            f"Caller ID: {caller}\nExtracted phone: {phone}\n"
+            f"\nTranscript:\n{name} message.",
+            encoding="utf-8",
+        )
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+    page = client.get("/?date=2026-11-05").get_data(as_text=True)
+    group = re.search(r'<div class="caller-group".*?</section>\s*</div>', page, re.S).group(0)
+    assert all(f"{name} message." in group for name in ("first", "second", "bridge", "phone-only"))
+    assert "different message." not in group and "invalid message." not in group
+    groups = re.findall(r'<div class="caller-group".*?</section>\s*</div>', page, re.S)
+    assert len(groups) == 2
+    assert all(f"{name} message." in groups[1] for name in ("separate-a", "separate-b", "joiner"))
+    assert "later message." not in page and "remote message." not in page
+    phone_id = parse_transcript(tmp_path / "phone-only.txt").record_id
+    card = page.split(f'data-record-id="{phone_id}"', 1)[1].split("</section>", 1)[0]
+    caller_url = html.unescape(re.search(r'href="([^"]+)"[^>]*>View caller', card).group(1))
+    caller_page = client.get(caller_url).get_data(as_text=True)
+    for name in ("first", "second", "bridge", "phone-only", "later", "remote"):
+        assert f"{name} message." in caller_page
+    assert "different message." not in caller_page and "invalid message." not in caller_page
+    assert caller_page.count('class="caller-group"') == 1
+
+    narrowed = client.get(
+        "/?caller=4165551234&date_from=2026-11-07&month=2026-11"
+    ).get_data(as_text=True)
+    assert "remote message." in narrowed and "first message." not in narrowed
+    assert 'aria-label="2026-11-07, 1 transcripts"' in narrowed
 
 
 def test_priority_filter_and_date_range_compose_and_preserve_navigation(tmp_path):

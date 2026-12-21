@@ -374,11 +374,12 @@ creation date. Use **From date** and
 **To date** to show matching messages across an inclusive date range; either
 bound may be left blank. Selecting a calendar day returns to single-day view.
 Each message shows its full transcript in a scrollable window.
-Messages with the same numeric caller ID and calendar date are grouped
-automatically. Formatting such as spaces and punctuation is ignored; messages
-without a usable caller ID or date remain separate. Use **View caller's
-messages** to show that caller's messages across all dates, clearing other
-filters. A shared phone number does not necessarily mean the same person.
+Messages on the same calendar date are grouped when any Caller ID or Phone
+number matches, including through other messages linked by those numbers.
+Formatting such as spaces and punctuation is ignored; messages without a usable
+number or date remain separate. Use **View caller's messages** to show linked
+messages across all dates, clearing other filters. A shared or transcribed phone
+number does not necessarily mean the same person.
 Each message retains its own priority and follow-up. Groups containing elevated
 messages appear first; messages within a group follow the selected date order.
 Use **Priority type** to select a value found in the transcripts or defined by

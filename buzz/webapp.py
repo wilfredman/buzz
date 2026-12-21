@@ -96,6 +96,14 @@ class TranscriptRecord:
         return _caller_number(self.caller_id)
 
     @property
+    def matching_numbers(self) -> frozenset[str]:
+        return _matching_numbers(self.caller_id, self.extracted_phone)
+
+    @property
+    def matching_number(self) -> str:
+        return self.caller_number or _caller_number(self.extracted_phone)
+
+    @property
     def gmail_attachment_filename(self) -> str | None:
         if (
             not self.source_file
@@ -241,7 +249,6 @@ class TranscriptIndex:
                     db.create_function("high_priority", 1, _is_high_priority)
                     db.create_function("normalize_priority", 1, _normalize_priority)
                     db.create_function("normalize_phone", 1, _normalized_phone_text)
-                    db.create_function("caller_number", 1, _caller_number)
                     db.create_function("followup_key", 2, self._followup_key)
                     with db:
                         db.execute("BEGIN IMMEDIATE")
@@ -399,8 +406,10 @@ class TranscriptIndex:
                 )
                 parameters.extend((normalized,) * 5)
         if caller:
-            clauses.append("caller_number(coalesce(json_extract(data, '$.caller_id'), '')) = ?")
-            parameters.append(caller)
+            clauses.append(
+                "match_caller(coalesce(json_extract(data, '$.caller_id'), ''), "
+                "coalesce(json_extract(data, '$.extracted_phone'), '')) = 1"
+            )
         if gmail_id:
             clauses.append(
                 "instr(lower(json_extract(data, '$.gmail_message_id')), ?) = 1"
@@ -463,6 +472,12 @@ class TranscriptIndex:
             priority_value, caller,
         )
         with self._snapshot() as db:
+            if caller:
+                connected = _connected_caller_numbers(db, caller)
+                db.create_function(
+                    "match_caller", 2,
+                    lambda caller_id, phone: bool(_matching_numbers(caller_id, phone) & connected),
+                )
             total = db.execute("SELECT COUNT(*) FROM transcripts").fetchone()[0]
             counts = {
                 datetime.date.fromisoformat(day) if day else None: count
@@ -775,7 +790,13 @@ def create_app(
                 "index", date=date, month=month, q=query, phone=phone,
                 gmail_id=gmail_id, sort=sort_order, **filter_args,
             ))
-        groups = _group_caller_records(records, sort_order, all_dates=bool(caller))
+        if caller:
+            groups = (
+                [sorted(records, key=_record_timestamp, reverse=sort_order != "oldest")]
+                if records else []
+            )
+        else:
+            groups = _group_caller_records(records, sort_order)
         filtered = [record for group in groups for record in group]
         weeks = [
             [
@@ -1157,6 +1178,31 @@ def _caller_number(value: str) -> str:
     return number if 7 <= len(number) <= 15 else ""
 
 
+def _matching_numbers(caller_id: str, phone: str) -> frozenset[str]:
+    return frozenset(
+        number for number in (_caller_number(caller_id), _caller_number(phone)) if number
+    )
+
+
+def _connected_caller_numbers(db: sqlite3.Connection, caller: str) -> set[str]:
+    neighbors: dict[str, set[str]] = {}
+    for caller_id, phone in db.execute(
+        "SELECT coalesce(json_extract(data, '$.caller_id'), ''), "
+        "coalesce(json_extract(data, '$.extracted_phone'), '') FROM transcripts"
+    ):
+        numbers = _matching_numbers(caller_id, phone)
+        for number in numbers:
+            neighbors.setdefault(number, set()).update(numbers - {number})
+    connected = {caller}
+    pending = [caller]
+    while pending:
+        number = pending.pop()
+        for neighbor in neighbors.get(number, set()) - connected:
+            connected.add(neighbor)
+            pending.append(neighbor)
+    return connected
+
+
 def _delete_token(app: Flask, record_id: str) -> str:
     return _action_token(app, record_id, "delete")
 
@@ -1234,21 +1280,35 @@ def _sort_records(
 
 
 def _group_caller_records(
-    records: list[TranscriptRecord], sort_order: str, all_dates: bool = False,
+    records: list[TranscriptRecord], sort_order: str,
 ) -> list[list[TranscriptRecord]]:
-    groups: list[list[TranscriptRecord]] = []
-    by_caller: dict[tuple[str, datetime.date | None], list[TranscriptRecord]] = {}
-    for record in _sort_records(records, sort_order):
-        caller = record.caller_number
+    ordered = _sort_records(records, sort_order)
+    parents = list(range(len(ordered)))
+    by_number: dict[tuple[datetime.date, str], int] = {}
+
+    def root(index: int) -> int:
+        while parents[index] != index:
+            parents[index] = parents[parents[index]]
+            index = parents[index]
+        return index
+
+    for index, record in enumerate(ordered):
         date = _record_date(record)
-        if caller and (date is not None or all_dates):
-            key = (caller, None if all_dates else date)
-            if key not in by_caller:
-                by_caller[key] = []
-                groups.append(by_caller[key])
-            by_caller[key].append(record)
-        else:
-            groups.append([record])
+        if date is None:
+            continue
+        for number in record.matching_numbers:
+            key = (date, number)
+            if key in by_number:
+                first, second = root(index), root(by_number[key])
+                # The earliest sorted record determines the group's priority and position.
+                parents[max(first, second)] = min(first, second)
+            else:
+                by_number[key] = index
+
+    grouped: dict[int, list[TranscriptRecord]] = {}
+    for index, record in enumerate(ordered):
+        grouped.setdefault(root(index), []).append(record)
+    groups = list(grouped.values())
     for group in groups:
         if len(group) > 1:
             group.sort(key=_record_timestamp, reverse=sort_order != "oldest")
