@@ -295,7 +295,15 @@ From a source checkout, enable startup for the current Windows user with:
 ```
 
 This registers a per-user Windows startup entry. For a source checkout, the
-checkout and `uv` must remain at their configured paths. To start immediately:
+checkout and `uv` must remain at their configured paths. It also creates a
+**Start Buzz Transcript services** shortcut in the current user's Start menu.
+For an existing startup entry, create the shortcut with:
+
+```powershell
+& .\scripts\create-buzz-services-shortcut.ps1
+```
+
+To start immediately from a terminal:
 
 ```powershell
 uv run --no-sync python -m buzz services --config "C:\path\to\services.json"

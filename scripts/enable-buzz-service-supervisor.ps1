@@ -39,4 +39,5 @@ if ($existing -and $existing -ne $startupCommand) {
 if ($PSCmdlet.ShouldProcess("current user's startup entry", "Enable Buzz service supervisor")) {
     New-ItemProperty -LiteralPath $key -Name $name -Value $startupCommand -PropertyType String -Force | Out-Null
     Write-Host "Enabled Buzz service supervisor at Windows sign-in."
+    & (Join-Path $PSScriptRoot 'create-buzz-services-shortcut.ps1')
 }
