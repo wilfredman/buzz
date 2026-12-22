@@ -1,6 +1,8 @@
+import csv
 import datetime
 import html
 import hmac
+import io
 import json
 import os
 import re
@@ -12,6 +14,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 
 from buzz import webapp
+from buzz.call_history import FIELDS, CallHistory
 from buzz.gmail import GmailError
 from buzz.transcript_text import extract_voicemail_names
 from buzz.webapp import create_app, load_transcripts, parse_transcript
@@ -33,6 +36,135 @@ def _logged_in(app):
     )
     assert response.status_code == 302
     return client
+
+
+def _call_csv(*calls):
+    output = io.StringIO(newline="")
+    writer = csv.DictWriter(output, fieldnames=FIELDS)
+    writer.writeheader()
+    for index, call in enumerate(calls, 1):
+        row = dict.fromkeys(FIELDS, "")
+        row.update({
+            "Row": str(index), "Caller": "4165550100",
+            "Receiving number": "9055550100", "Calling/Receiving": "Receiving",
+            "Start time": "2026-Dec-21 09:00:00 EST",
+            "End time": "2026-Dec-21 09:01:00 EST", "Call duration": "00:01:00",
+            "Internal/External": "External", "Missed call": "No", "Redirected Call": "No",
+        })
+        row.update(call)
+        writer.writerow(row)
+    return output.getvalue().encode()
+
+
+def test_call_import_preserves_duplicates_merges_overlaps_and_is_atomic(tmp_path):
+    store = CallHistory(str(tmp_path))
+    one = {"Caller": "4165550101"}
+    two = {"Caller": "4165550102"}
+    assert store.import_csv(_call_csv(one, one, two)) == (3, 3)
+    assert store.import_csv(_call_csv(two, one, one)) == (0, 3)
+    assert store.import_csv(_call_csv(one, one, one)) == (1, 3)
+    assert len(store.search("+1 (416) 555-0101")) == 3
+    with pytest.raises(ValueError, match="CSV row"):
+        store.import_csv(_call_csv({"Caller": "4165550103"}, {"Start time": "bad"}))
+    assert store.search("4165550103") == []
+    with pytest.raises(ValueError, match="Bell Detailed"):
+        store.import_csv(b"invalid,header\none,two\n")
+    assert store.summary()[0] == 4
+
+
+def test_call_history_search_and_voicemail_links(tmp_path):
+    (tmp_path / "message.txt").write_text(
+        "Caller ID: +1 (416) 555-0101\n"
+        "Extracted phone: 4165550103\n"
+        "Voicemail date: December 21, 2026\nVoicemail time: 09:30 AM\n\n"
+        "Transcript:\nA voicemail.",
+        encoding="utf-8",
+    )
+    (tmp_path / "other.txt").write_text(
+        "Caller ID: 4165550102\nExtracted phone: 9055550100\n\nTranscript:\nOther.",
+        encoding="utf-8",
+    )
+    app = create_app(str(tmp_path), "admin", "secret")
+    anonymous = app.test_client()
+    assert anonymous.get("/calls").status_code == 302
+    assert anonymous.post("/calls/import").status_code == 302
+    client = _logged_in(app)
+    token = webapp._action_token(app, "global", "import-calls")
+    contents = _call_csv(
+        {"Caller": "4165550101"},
+        {"Caller": "4165550102", "Start time": "2026-Dec-21 10:00:00 EST"},
+        {"Caller": "4165550103"},
+    )
+    assert client.post("/calls/import", data={
+        "csrf_token": "wrong", "csv": (io.BytesIO(contents), "calls.csv"),
+    }).status_code == 400
+    response = client.post("/calls/import", data={
+        "csrf_token": token, "csv": (io.BytesIO(contents), "calls.csv"),
+    }, follow_redirects=True)
+    assert b"Imported 3 new call records" in response.data
+    response = client.get("/calls?phone=%2B1+416-555-0101")
+    assert b"4165550101" in response.data
+    assert b"4165550102" not in response.data
+    assert b"Voicemail" in response.data
+    assert b"Matched by Caller ID (possible match)" in response.data
+    assert b"Matched by transcript phone (possible match)" in client.get(
+        "/calls?phone=4165550103"
+    ).data
+    assert client.get("/calls?phone=4165550102").data.count(b"Voicemail") == 1
+    assert client.get("/calls?phone=4165550104").data.count(b"No matching calls") == 1
+    assert client.get("/calls?phone=not-a-number").status_code == 400
+
+    record = parse_transcript(tmp_path / "message.txt")
+    detail = client.get(f"/transcript/{record.record_id}")
+    assert b"Configure business lines" in detail.data
+    token = webapp._action_token(app, "global", "business-lines")
+    assert client.post("/calls/business-lines", data={
+        "csrf_token": token, "Autoattendant": "9055550100",
+        "Receptionist": "9055550101", "Fax": "9055550102",
+    }).status_code == 302
+    detail = client.get(f"/transcript/{record.record_id}")
+    assert b"View full call history" in detail.data
+    assert b"4165550101" in detail.data
+    assert b"Transcript phone: 4165550103" in detail.data
+    assert b"4165550102" not in detail.data
+    other = parse_transcript(tmp_path / "other.txt")
+    assert webapp._call_history_number(other, {"Autoattendant": "9055550100"}) == "4165550102"
+    assert b"Call history" in client.get("/").data
+    restarted_client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+    assert b"4165550101" in restarted_client.get("/calls?phone=4165550101").data
+    assert b"View full call history" in restarted_client.get(
+        f"/transcript/{record.record_id}"
+    ).data
+
+
+def test_call_history_rejects_business_number_as_voicemail_caller(tmp_path):
+    (tmp_path / "message.txt").write_text(
+        "Caller ID: 9055550100\nExtracted phone: 9055550101\n\nTranscript:\nMessage.",
+        encoding="utf-8",
+    )
+    app = create_app(str(tmp_path), "admin", "secret")
+    client = _logged_in(app)
+    token = webapp._action_token(app, "global", "business-lines")
+    client.post("/calls/business-lines", data={
+        "csrf_token": token, "Autoattendant": "9055550100", "Fax": "9055550101",
+    })
+    record = parse_transcript(tmp_path / "message.txt")
+    assert b"No usable external caller number" in client.get(
+        f"/transcript/{record.record_id}"
+    ).data
+
+
+def test_call_history_upload_accepts_report_larger_than_other_forms(tmp_path):
+    app = create_app(str(tmp_path), "admin", "secret")
+    client = _logged_in(app)
+    contents = _call_csv(*({} for _ in range(250)))
+    assert len(contents) > 16 * 1024
+    response = client.post("/calls/import", data={
+        "csrf_token": webapp._action_token(app, "global", "import-calls"),
+        "csv": (io.BytesIO(contents), "calls.csv"),
+    }, follow_redirects=True)
+    assert response.status_code == 200
+    assert b"Imported 250 new call records" in response.data
 
 
 def test_configured_title_on_login_and_transcripts(tmp_path):

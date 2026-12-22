@@ -380,6 +380,32 @@ Formatting such as spaces and punctuation is ignored; messages without a usable
 number or date remain separate. Use **View caller's messages** to show linked
 messages across all dates, clearing other filters. A shared or transcribed phone
 number does not necessarily mean the same person.
+Use **Call history** to search an exact phone number across imported Bell Total
+Connect call records and voicemail caller IDs or transcript-detected numbers,
+including calls without a voicemail. A leading North American country code is
+normalized. Results are possible matches, not proof of identity or of a
+specific voicemail call. They do not automatically follow other numbers or
+infer transfer legs. Configure the autoattendant, receptionist, and fax
+numbers under **Business lines** before using voicemail-to-call links; business
+numbers are not used as the caller for those links. Each voicemail's detail
+page shows calls matching its caller ID and any distinct transcript-detected
+number separately, with links to their full timelines.
+
+To add calls, export a CSV from Bell Total Connect's **Call reporting** page
+and upload it under **Call history → Import Bell call records**. Files must be
+UTF-8 Bell Detailed Call Reporting CSVs and no larger than 64 MiB. Imports are
+manual; repeat them to add later calls. The page shows the range of imported
+call timestamps and the last import time, not guaranteed coverage. Bell reports
+may have gaps or delayed records. Results are ordered by displayed wall-clock
+time because voicemail time zones may be unknown.
+
+The export does not contain a stable call ID. Repeated identical rows within an
+export are preserved; overlapping exports merge identical rows by occurrence
+count. Identical independent calls across exports may be merged, and changed
+records may appear twice. Imported calls and business lines are stored in
+`.buzz-call-history.sqlite3` in the transcript folder. Back up or move this
+database with the transcripts, stopping the web app first for a consistent
+copy, and protect it like the transcripts.
 Each message retains its own priority and follow-up. Groups containing elevated
 messages appear first; messages within a group follow the selected date order.
 In the web app, a phone search shows direct matches and linked messages across

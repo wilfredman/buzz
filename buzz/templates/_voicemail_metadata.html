@@ -26,6 +26,9 @@
         <td>
           <strong>CallerID:</strong> {{ record.caller_id or "Not provided" }}<br>
           <strong>Phone:</strong> {{ record.extracted_phone or "Not detected" }}
+          {% if show_list_actions and call_history_numbers.get(record.record_id) %}
+          <br><a href="{{ url_for('calls', phone=call_history_numbers[record.record_id]) }}">Call history</a>
+          {% endif %}
         </td>
         <td>
           <strong>Transcribed date</strong><br>{{ record.transcribed_date or "Not provided" }}

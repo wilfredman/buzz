@@ -41,6 +41,24 @@
   <h2>Transcript</h2>
   <pre>{{ record.transcript }}</pre>
   <hr>
+  <h2>Related calls</h2>
+  {% if related_call_groups %}
+  <p>Possible matches by phone number. Shared numbers may belong to different people.</p>
+  {% for label, number, related_calls in related_call_groups %}
+    <h3>{{ label }}: {{ number }}</h3>
+    <p><a href="{{ url_for('calls', phone=number) }}">View full call history</a></p>
+    {% for call in related_calls %}
+      {% include "_call_entry.html" %}
+    {% else %}
+      <p>No matching calls in the imported records. Imports may have gaps.</p>
+    {% endfor %}
+  {% endfor %}
+  {% elif not business_lines_configured %}
+  <p><a href="{{ url_for('calls') }}">Configure business lines</a> to see related calls.</p>
+  {% else %}
+  <p>No usable external caller number is available.</p>
+  {% endif %}
+  <hr>
   <h2>Follow-up</h2>
   <p>Status: {{ {"new": "New", "in_progress": "In progress", "completed": "Completed"}[record.followup_status] }}</p>
   {% if record.followup_note %}<pre>{{ record.followup_note }}</pre>{% endif %}

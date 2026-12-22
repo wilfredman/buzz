@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Call history</title>
+  <script>
+    if (localStorage.getItem("buzz-web-theme") === "light") {
+      document.documentElement.dataset.theme = "light";
+    }
+  </script>
+  <style>
+    :root { color-scheme: light; background: #f1f7f8; color: #203348; font-family: system-ui, sans-serif; }
+    body { margin: 2rem auto; max-width: 900px; padding: 0 1rem; }
+    a { color: #167b7e; }
+    section, details, article { border: 1px solid #dce8e9; border-radius: .6rem; padding: 1rem; margin: 1rem 0; background: #fff; }
+    article p { margin: .4rem 0; overflow-wrap: anywhere; }
+    form { display: flex; flex-wrap: wrap; align-items: end; gap: .75rem; }
+    label { display: grid; gap: .3rem; }
+    input, button { font: inherit; padding: .5rem; }
+    button { cursor: pointer; }
+    summary { cursor: pointer; font-weight: bold; }
+    .notice { color: #385467; }
+    html[data-theme="dark"] { color-scheme: dark; background: #101b26; color: #dce8ed; }
+    html[data-theme="dark"] a { color: #75d1c9; }
+    html[data-theme="dark"] section, html[data-theme="dark"] details, html[data-theme="dark"] article { background: #172833; border-color: #314652; }
+    html[data-theme="dark"] .notice { color: #b7cbd2; }
+  </style>
+</head>
+<body>
+  <p><a href="{{ url_for('index') }}">← Back to transcripts</a></p>
+  <h1>Call history</h1>
+  {% for message in get_flashed_messages() %}<p role="status">{{ message }}</p>{% endfor %}
+  <section>
+    <form method="get" action="{{ url_for('calls') }}">
+      <label>Phone number <input type="tel" name="phone" value="{{ phone }}" required></label>
+      <button type="submit">Search</button>
+    </form>
+    <p class="notice">Only the entered number is matched. Shared numbers may belong to different people;
+      transcript-detected numbers are best effort.</p>
+    {% if summary[0] %}
+    <p class="notice">{{ summary[0] }} imported calls; call timestamps range from {{ summary[1] }} to {{ summary[2] }}.
+      Last import: {{ summary[3] }}. These dates do not guarantee complete coverage.</p>
+    {% else %}<p class="notice">No calls have been imported.</p>{% endif %}
+  </section>
+  <details {% if not business_lines %}open{% endif %}>
+    <summary>Business lines</summary>
+    <p>Configure your business numbers to prevent them being used as callers on voicemail links.</p>
+    <form method="post" action="{{ url_for('update_business_lines') }}">
+      <input type="hidden" name="csrf_token" value="{{ business_token }}">
+      {% for label in business_line_labels %}
+      <label>{{ label }} <input type="tel" name="{{ label }}" value="{{ business_lines.get(label, '') }}"></label>
+      {% endfor %}
+      <button type="submit">Save business lines</button>
+    </form>
+  </details>
+  <details>
+    <summary>Import Bell call records</summary>
+    <p>Import a Detailed Call Reporting CSV. Repeated identical rows are retained; overlapping
+      exports are merged by their contents and occurrence count. Identical calls in different
+      exports cannot be distinguished and may be merged; changed call records may appear twice.</p>
+    <form method="post" action="{{ url_for('import_calls') }}" enctype="multipart/form-data">
+      <input type="hidden" name="csrf_token" value="{{ import_token }}">
+      <label>Bell CSV <input type="file" name="csv" accept=".csv,text/csv" required></label>
+      <button type="submit">Import</button>
+    </form>
+  </details>
+  {% if phone %}
+  <h2>Results for {{ phone }}</h2>
+  <p class="notice">Possible links by phone number, not confirmed call-to-voicemail matches.
+    Events are ordered by their displayed wall-clock time; voicemail time zones may be unknown.</p>
+  {% for timestamp, kind, event in events %}
+    {% if kind == "call" %}
+      {% set call = event %}
+      {% include "_call_entry.html" %}
+    {% else %}
+    <article>
+      <p><strong>Voicemail</strong> · {{ event.voicemail_date or event.received_date or event.email_date or event.source_created or "Date unavailable" }} {{ event.voicemail_time }}</p>
+      <p>Matched by {{ voicemail_matches[event.record_id] }} (possible match).</p>
+      <p>Caller ID: {{ event.caller_id or "Not provided" }} · Transcript phone: {{ event.extracted_phone or "Not detected" }}</p>
+      <a href="{{ url_for('transcript_detail', record_id=event.record_id) }}">View transcript</a>
+    </article>
+    {% endif %}
+  {% else %}
+    <p>No matching calls or voicemails. Imported records may be incomplete.</p>
+  {% endfor %}
+  {% endif %}
+</body>
+</html>

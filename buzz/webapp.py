@@ -22,12 +22,13 @@ from pathlib import Path
 from typing import Any
 
 from flask import (
-    Flask, Response, abort, jsonify, redirect, render_template, request, send_file,
+    Flask, Response, abort, flash, jsonify, redirect, render_template, request, send_file,
     session, url_for,
 )
 from platformdirs import user_cache_dir
 from waitress import serve
 
+from buzz.call_history import BUSINESS_LINE_LABELS, CallHistory, call_timestamp, phone_number
 from buzz.gmail import GmailError, create_gmail_service, get_message_attachment
 from buzz.headless import current_memory_usage
 from buzz.store.keyring_store import get_secret
@@ -539,6 +540,16 @@ class TranscriptIndex:
             records = self._records(db, "record_id = ?", [record_id])
             return records[0] if records else None
 
+    def direct_phone_records(self, number: str) -> list[TranscriptRecord]:
+        with self._snapshot() as db:
+            db.create_function("call_history_phone", 1, phone_number)
+            return self._records(
+                db,
+                "call_history_phone(coalesce(json_extract(data, '$.caller_id'), '')) = ? "
+                "OR call_history_phone(coalesce(json_extract(data, '$.extracted_phone'), '')) = ?",
+                [number, number],
+            )
+
     def count(self) -> int:
         with self._snapshot() as db:
             return db.execute("SELECT COUNT(*) FROM transcripts").fetchone()[0]
@@ -660,6 +671,7 @@ def create_app(
     app.config["DELETE_SECRET"] = secrets.token_bytes(32)
     transcript_index = TranscriptIndex(transcript_directory)
     transcript_index.count()
+    call_history = CallHistory(transcript_directory)
     auth_lock = threading.Lock()
     failed_attempts: deque[float] = deque()
     active_sessions: dict[str, float] = {}
@@ -679,6 +691,8 @@ def create_app(
 
     @app.before_request
     def require_login() -> Response | None:
+        if request.endpoint == "import_calls":
+            request.max_content_length = 64 * 1024 * 1024
         if request.endpoint in {"login", "static"}:
             return None
         if request.endpoint == "health" and health_token:
@@ -857,6 +871,7 @@ def create_app(
             value == priority[6:] for value, _ in priority_values
         ):
             priority_values.append((priority[6:], f"{priority[6:]} (not currently present)"))
+        business_lines = call_history.business_lines()
         return render_template(
             "transcripts.html",
             title=main_title,
@@ -887,6 +902,10 @@ def create_app(
             followup_status=followup_status,
             filter_args=filter_args,
             total=total,
+            call_history_numbers={
+                record.record_id: _call_history_number(record, business_lines)
+                for record in filtered
+            },
             followup_tokens={
                 record.record_id: _action_token(app, record.record_id, "followup")
                 for record in filtered
@@ -905,9 +924,16 @@ def create_app(
         record = transcript_index.get(record_id)
         if record is None:
             return abort(404)
+        business_lines = call_history.business_lines()
+        related_call_groups = [
+            (label, number, call_history.search(number))
+            for label, number in _call_history_numbers(record, business_lines)
+        ]
         return render_template(
             "transcript_detail.html",
             record=record,
+            business_lines_configured=bool(business_lines),
+            related_call_groups=related_call_groups,
             delete_token=_delete_token(app, record.record_id),
             reprocess_token=_action_token(
                 app, record.record_id, "reprocess"
@@ -915,6 +941,72 @@ def create_app(
             gmail_message_id=record.gmail_message_id,
             calendar_args=_calendar_query_args(),
         )
+
+    @app.get("/calls")
+    def calls():
+        raw_number = request.args.get("phone", "").strip()
+        number = phone_number(raw_number)
+        if raw_number and not number:
+            return Response("Enter a valid phone number.", status=400)
+        business_lines = call_history.business_lines()
+        events: list[tuple[datetime.datetime, str, Any]] = []
+        voicemail_matches = {}
+        if number:
+            events.extend(
+                (call_timestamp(call["Start time"]), "call", call)
+                for call in call_history.search(number)
+            )
+            matching_records = transcript_index.direct_phone_records(number)
+            for record in matching_records:
+                sources = []
+                if phone_number(record.caller_id) == number:
+                    sources.append("Caller ID")
+                if phone_number(record.extracted_phone) == number:
+                    sources.append("transcript phone")
+                voicemail_matches[record.record_id] = " and ".join(sources)
+            events.extend(
+                (_record_timestamp(record), "voicemail", record)
+                for record in matching_records
+            )
+            events.sort(key=lambda event: event[0], reverse=True)
+        return render_template(
+            "call_history.html",
+            phone=raw_number, events=events, voicemail_matches=voicemail_matches,
+            business_lines=business_lines,
+            business_line_labels=BUSINESS_LINE_LABELS,
+            summary=call_history.summary(),
+            import_token=_action_token(app, "global", "import-calls"),
+            business_token=_action_token(app, "global", "business-lines"),
+        )
+
+    @app.post("/calls/import")
+    def import_calls():
+        expected = _action_token(app, "global", "import-calls")
+        if not hmac.compare_digest(request.form.get("csrf_token", "").encode(), expected.encode()):
+            abort(400)
+        uploaded = request.files.get("csv")
+        if uploaded is None or not uploaded.filename:
+            return Response("Choose a Bell CSV file.", status=400)
+        try:
+            added, total = call_history.import_csv(uploaded.read())
+        except ValueError as exc:
+            return Response(str(exc), status=400)
+        flash(f"Imported {added} new call records from {total} rows.")
+        return redirect(url_for("calls"))
+
+    @app.post("/calls/business-lines")
+    def update_business_lines():
+        expected = _action_token(app, "global", "business-lines")
+        if not hmac.compare_digest(request.form.get("csrf_token", "").encode(), expected.encode()):
+            abort(400)
+        try:
+            call_history.save_business_lines({
+                label: request.form.get(label, "") for label in BUSINESS_LINE_LABELS
+            })
+        except ValueError as exc:
+            return Response(str(exc), status=400)
+        flash("Business lines saved.")
+        return redirect(url_for("calls"))
 
     @app.post("/transcript/<record_id>/priority")
     def update_priority(record_id: str):
@@ -1223,6 +1315,26 @@ def _caller_number(value: str) -> str:
         return ""
     number = _normalized_phone_text(value)
     return number if 7 <= len(number) <= 15 else ""
+
+
+def _call_history_numbers(
+    record: TranscriptRecord, business_lines: dict[str, str],
+) -> list[tuple[str, str]]:
+    if not business_lines:
+        return []
+    numbers: list[tuple[str, str]] = []
+    for label, value in (("Caller ID", record.caller_id), ("Transcript phone", record.extracted_phone)):
+        number = phone_number(value)
+        if number and number not in business_lines.values() and all(
+            number != existing for _, existing in numbers
+        ):
+            numbers.append((label, number))
+    return numbers
+
+
+def _call_history_number(record: TranscriptRecord, business_lines: dict[str, str]) -> str:
+    numbers = _call_history_numbers(record, business_lines)
+    return numbers[0][1] if numbers else ""
 
 
 def _matching_numbers(caller_id: str, phone: str) -> frozenset[str]:
