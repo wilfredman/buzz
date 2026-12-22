@@ -72,6 +72,48 @@ def test_call_import_preserves_duplicates_merges_overlaps_and_is_atomic(tmp_path
     assert store.summary()[0] == 4
 
 
+def test_storage_metrics_counts_records_and_preserves_navigation(tmp_path):
+    app = create_app(str(tmp_path), "admin", "secret")
+    assert app.test_client().get("/metrics").status_code == 302
+    client = _logged_in(app)
+    page = client.get("/?date=2026-11-05&sort=oldest").get_data(as_text=True)
+    assert page.index(">Metrics</a>") < page.index(">Settings</a>")
+    link = re.search(r'href="([^"]+)">Metrics</a>', page)
+    assert link is not None
+    metrics_url = html.unescape(link.group(1))
+
+    def metric(page, label):
+        match = re.search(rf"<dt>{label}</dt>\s*<dd>([^<]+)</dd>", page)
+        assert match is not None
+        return match.group(1)
+
+    empty = client.get(metrics_url).get_data(as_text=True)
+    for label in ("Voicemails", "Incoming calls", "Outgoing calls", "Total CDR records"):
+        assert metric(empty, label) == "0"
+    back = re.search(r'href="([^"]+)">← Back to messages</a>', empty)
+    assert back is not None
+    back_args = parse_qs(urlsplit(html.unescape(back.group(1))).query)
+    assert back_args["date"] == ["2026-11-05"]
+    assert back_args["month"] == ["2026-11"]
+    assert back_args["sort"] == ["oldest"]
+    (tmp_path / "first.txt").write_text("Transcript:\nFirst.", encoding="utf-8")
+    (tmp_path / "second.txt").write_text("Transcript:\nSecond.", encoding="utf-8")
+    store = CallHistory(str(tmp_path))
+    store.save_business_lines({"Autoattendant": "9055550100"})
+    incoming = {"Calling/Receiving": "Receiving"}
+    outgoing = {"Calling/Receiving": "Calling"}
+    contents = _call_csv(incoming, incoming, outgoing)
+    store.import_csv(contents)
+    store.import_csv(contents)
+    result = client.get(metrics_url).get_data(as_text=True)
+    assert metric(result, "Voicemails") == "2"
+    assert metric(result, "Incoming calls") == "2"
+    assert metric(result, "Outgoing calls") == "1"
+    assert metric(result, "Total CDR records") == "3"
+    assert f"{store.path.stat().st_size:,} bytes" in result
+    assert "including calls hidden by the autoattendant filter" in result
+
+
 def test_call_history_search_and_voicemail_links(tmp_path):
     (tmp_path / "message.txt").write_text(
         "Caller ID: +1 (416) 555-0101\n"

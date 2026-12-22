@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Metrics - {{ title }}</title>
+  <script>
+    if (localStorage.getItem("buzz-web-theme") === "light") {
+      document.documentElement.dataset.theme = "light";
+    }
+  </script>
+  <style>
+    :root { color-scheme: light; background: #f1f7f8; color: #203348; font-family: system-ui, sans-serif; }
+    body { margin: 2rem auto; max-width: 48rem; padding: 0 1rem; }
+    a { color: #167b7e; }
+    section { border: 1px solid #dce8e9; border-radius: .6rem; padding: 1rem; margin: 1rem 0; background: #fff; }
+    dl { display: grid; grid-template-columns: max-content 1fr; gap: .75rem 1.5rem; }
+    dt { font-weight: bold; }
+    dd { margin: 0; }
+    .notice { color: #385467; }
+    html[data-theme="dark"] { color-scheme: dark; background: #101b26; color: #dce8ed; }
+    html[data-theme="dark"] a { color: #75d1c9; }
+    html[data-theme="dark"] section { background: #172833; border-color: #314652; }
+    html[data-theme="dark"] .notice { color: #b7cbd2; }
+  </style>
+</head>
+<body>
+  <p><a href="{{ back_url }}">← Back to messages</a></p>
+  <section>
+    <h1>Metrics</h1>
+    <dl>
+      <dt>Voicemails</dt><dd>{{ "{:,}".format(voicemails) }}</dd>
+      <dt>Incoming calls</dt><dd>{{ "{:,}".format(incoming) }}</dd>
+      <dt>Outgoing calls</dt><dd>{{ "{:,}".format(outgoing) }}</dd>
+      <dt>Total CDR records</dt><dd>{{ "{:,}".format(total) }}</dd>
+      <dt>CDR database size</dt><dd>{{ database_size }}</dd>
+    </dl>
+    <p class="notice">Voicemails count all indexed transcript files. Call counts include all imported
+      CDR records, including calls hidden by the autoattendant filter. Database size is the SQLite
+      CDR database file, not transcript or audio storage.</p>
+  </section>
+</body>
+</html>

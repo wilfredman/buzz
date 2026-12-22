@@ -413,6 +413,10 @@ records may appear twice. Imported calls and business lines are stored in
 `.buzz-call-history.sqlite3` in the transcript folder. Back up or move this
 database with the transcripts, stopping the web app first for a consistent
 copy, and protect it like the transcripts.
+Use **Metrics** beside Settings to see the number of indexed transcript files,
+incoming and outgoing CDRs, total CDR records, and the SQLite CDR database file
+size. Call counts include records hidden by the autoattendant filter; the
+database size does not include transcript or audio files.
 Each message retains its own priority and follow-up. Groups containing elevated
 messages appear first; messages within a group follow the selected date order.
 In the web app, a phone search shows direct matches and linked messages across

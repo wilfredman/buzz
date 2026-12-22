@@ -777,6 +777,20 @@ def create_app(
             back_url=url_for("index", **_calendar_query_args()),
         )
 
+    @app.get("/metrics")
+    def metrics():
+        total, incoming, outgoing, size = call_history.metrics()
+        return render_template(
+            "metrics.html",
+            title=main_title,
+            back_url=url_for("index", **_calendar_query_args()),
+            voicemails=transcript_index.count(),
+            incoming=incoming,
+            outgoing=outgoing,
+            total=total,
+            database_size=f"{size / (1024 * 1024):,.2f} MiB ({size:,} bytes)",
+        )
+
     @app.get("/")
     def index():
         query = request.args.get("q", "").strip().lower()

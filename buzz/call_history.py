@@ -147,6 +147,18 @@ class CallHistory:
             row = db.execute("SELECT value FROM settings WHERE key = 'last_import'").fetchone()
             return count, first, last, row[0] if row else ""
 
+    def metrics(self) -> tuple[int, int, int, int]:
+        with closing(self._connect()) as db:
+            total, incoming, outgoing = db.execute(
+                """SELECT count(*),
+                   count(CASE WHEN json_extract(data, '$."Calling/Receiving"') = 'Receiving'
+                              THEN 1 END),
+                   count(CASE WHEN json_extract(data, '$."Calling/Receiving"') = 'Calling'
+                              THEN 1 END)
+                   FROM calls"""
+            ).fetchone()
+        return total, incoming, outgoing, self.path.stat().st_size
+
     def business_lines(self) -> dict[str, str]:
         with closing(self._connect()) as db:
             row = db.execute("SELECT value FROM settings WHERE key = 'business_lines'").fetchone()
