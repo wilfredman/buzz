@@ -389,7 +389,10 @@ infer transfer legs. Configure the autoattendant, receptionist, and fax
 numbers under **Business lines** before using voicemail-to-call links; business
 numbers are not used as the caller for those links. Each voicemail's detail
 page shows calls matching its caller ID and any distinct transcript-detected
-number separately, with links to their full timelines.
+number separately, with links to their full timelines. Calls received by the
+configured autoattendant are hidden from both views, including transferred
+calls. Imported records are retained, and the import totals include hidden
+calls.
 
 To add calls, export a CSV from Bell Total Connect's **Call reporting** page
 and upload it under **Call history → Import Bell call records**. Files must be
@@ -397,8 +400,9 @@ UTF-8 Bell Detailed Call Reporting CSVs and no larger than 64 MiB. Imports are
 manual; repeat them to add later calls. The page shows the range of imported
 call timestamps and the last import time, not guaranteed coverage. Bell reports
 may have gaps or delayed records. Call history and related calls appear in
-scrollable tables, oldest first by displayed wall-clock time because voicemail
-time zones may be unknown. Undated events appear last.
+scrollable tables, newest first by default; use **Sort calls** to choose oldest
+first. Events are ordered by displayed wall-clock time because voicemail time
+zones may be unknown. Undated events appear last.
 
 The export does not contain a stable call ID. Repeated identical rows within an
 export are preserved; overlapping exports merge identical rows by occurrence

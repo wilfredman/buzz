@@ -11,12 +11,12 @@
   </script>
   <style>
     :root { color-scheme: light; background: #f1f7f8; color: #203348; font-family: system-ui, sans-serif; }
-    body { margin: 2rem auto; max-width: 900px; padding: 0 1rem; }
+    body { margin: 2rem auto; max-width: 1400px; padding: 0 1rem; }
     a { color: #167b7e; }
     section, details { border: 1px solid #dce8e9; border-radius: .6rem; padding: 1rem; margin: 1rem 0; background: #fff; }
     form { display: flex; flex-wrap: wrap; align-items: end; gap: .75rem; }
     label { display: grid; gap: .3rem; }
-    input, button { font: inherit; padding: .5rem; }
+    input, select, button { font: inherit; padding: .5rem; }
     button { cursor: pointer; }
     summary { cursor: pointer; font-weight: bold; }
     .notice { color: #385467; }
@@ -34,13 +34,14 @@
   <section>
     <form method="get" action="{{ url_for('calls') }}">
       <label>Phone number <input type="tel" name="phone" value="{{ phone }}" required></label>
+      <input type="hidden" name="call_sort" value="{{ call_sort_order }}">
       <button type="submit">Search</button>
     </form>
     <p class="notice">Only the entered number is matched. Shared numbers may belong to different people;
-      transcript-detected numbers are best effort.</p>
+      transcript-detected numbers are best effort. Calls received by the configured autoattendant are hidden.</p>
     {% if summary[0] %}
     <p class="notice">{{ summary[0] }} imported calls; call timestamps range from {{ summary[1] }} to {{ summary[2] }}.
-      Last import: {{ summary[3] }}. These dates do not guarantee complete coverage.</p>
+      Last import: {{ summary[3] }}. Totals include hidden calls, and these dates do not guarantee complete coverage.</p>
     {% else %}<p class="notice">No calls have been imported.</p>{% endif %}
   </section>
   <details {% if not business_lines %}open{% endif %}>
@@ -67,8 +68,18 @@
   </details>
   {% if phone %}
   <h2>Results for {{ phone }}</h2>
+  <form method="get" action="{{ url_for('calls') }}">
+    <input type="hidden" name="phone" value="{{ phone }}">
+    <label>Sort calls
+      <select name="call_sort" onchange="this.form.requestSubmit()">
+        <option value="newest" {% if call_sort_order == 'newest' %}selected{% endif %}>Newest first</option>
+        <option value="oldest" {% if call_sort_order == 'oldest' %}selected{% endif %}>Oldest first</option>
+      </select>
+    </label>
+    <button type="submit">Apply</button>
+  </form>
   <p class="notice">Possible links by phone number, not confirmed call-to-voicemail matches.
-    Events are ordered oldest first by displayed wall-clock time; voicemail time zones may be unknown.
+    Events are ordered by displayed wall-clock time; voicemail time zones may be unknown.
     Undated events appear last.</p>
   {% if events %}
   <div class="call-table-pane" role="region" aria-label="Call history results" tabindex="0">
@@ -89,7 +100,7 @@
       <td>—</td>
       <td>Matched by {{ voicemail_matches[event.record_id] }} (possible match).
         Transcript phone: {{ event.extracted_phone or "Not detected" }}.
-        <a href="{{ url_for('transcript_detail', record_id=event.record_id) }}">View transcript</a></td>
+        <a href="{{ url_for('transcript_detail', record_id=event.record_id, call_sort=call_sort_order) }}">View transcript</a></td>
     </tr>
     {% endif %}
   {% endfor %}

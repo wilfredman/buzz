@@ -924,14 +924,23 @@ def create_app(
         record = transcript_index.get(record_id)
         if record is None:
             return abort(404)
+        call_sort_order = _call_history_sort_order()
         business_lines = call_history.business_lines()
         related_call_groups = [
-            (label, number, call_history.search(number))
+            (
+                label, number,
+                sorted(
+                    call_history.search(number),
+                    key=lambda call: call_timestamp(call["Start time"]),
+                    reverse=call_sort_order == "newest",
+                ),
+            )
             for label, number in _call_history_numbers(record, business_lines)
         ]
         return render_template(
             "transcript_detail.html",
             record=record,
+            call_sort_order=call_sort_order,
             business_lines_configured=bool(business_lines),
             related_call_groups=related_call_groups,
             delete_token=_delete_token(app, record.record_id),
@@ -945,6 +954,7 @@ def create_app(
     @app.get("/calls")
     def calls():
         raw_number = request.args.get("phone", "").strip()
+        call_sort_order = _call_history_sort_order()
         number = phone_number(raw_number)
         if raw_number and not number:
             return Response("Enter a valid phone number.", status=400)
@@ -968,10 +978,12 @@ def create_app(
                 (_record_timestamp(record), "voicemail", record)
                 for record in matching_records
             )
-            events.sort(key=lambda event: (event[0] == datetime.datetime.min, event[0]))
+            events.sort(key=lambda event: event[0], reverse=call_sort_order == "newest")
+            events.sort(key=lambda event: event[0] == datetime.datetime.min)
         return render_template(
             "call_history.html",
             phone=raw_number, events=events, voicemail_matches=voicemail_matches,
+            call_sort_order=call_sort_order,
             business_lines=business_lines,
             business_line_labels=BUSINESS_LINE_LABELS,
             summary=call_history.summary(),
@@ -1224,6 +1236,13 @@ def create_app(
         )
 
     return app
+
+
+def _call_history_sort_order() -> str:
+    value = request.args.get("call_sort", "newest")
+    if value not in ("newest", "oldest"):
+        abort(400, description="Invalid call history sort order.")
+    return value
 
 
 def _calendar_query_args() -> dict[str, str]:

@@ -126,10 +126,15 @@ class CallHistory:
         if not number:
             raise ValueError("Enter a valid phone number.")
         with closing(self._connect()) as db:
+            row = db.execute(
+                "SELECT value FROM settings WHERE key = 'business_lines'"
+            ).fetchone()
+            autoattendant = json.loads(row[0]).get("Autoattendant", "") if row else ""
             rows = db.execute(
-                "SELECT data FROM calls WHERE caller_number = ? OR receiving_number = ? "
+                "SELECT data FROM calls WHERE (caller_number = ? OR receiving_number = ?) "
+                "AND (? = '' OR receiving_number != ?) "
                 "ORDER BY start_time, fingerprint, occurrence",
-                (number, number),
+                (number, number, autoattendant, autoattendant),
             )
             return [json.loads(row[0]) for row in rows]
 

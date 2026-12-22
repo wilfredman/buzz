@@ -3,6 +3,16 @@
 .call-table th, .call-table td { padding: .6rem; text-align: left; vertical-align: top; border-bottom: 1px solid #dce8e9; }
 .call-table th { position: sticky; top: 0; background: #f1f7f8; z-index: 1; }
 .call-table td { overflow-wrap: anywhere; }
+.call-table th:nth-child(1), .call-table td:nth-child(1) {
+  min-width: 24ch; white-space: nowrap; overflow-wrap: normal;
+}
+.call-table th:nth-child(2), .call-table td:nth-child(2) {
+  min-width: 10ch; white-space: nowrap; overflow-wrap: normal;
+}
+.call-table th:nth-child(3), .call-table td:nth-child(3),
+.call-table th:nth-child(4), .call-table td:nth-child(4) {
+  min-width: 14ch; white-space: nowrap; overflow-wrap: normal;
+}
 html[data-theme="dark"] .call-table-pane, html[data-theme="dark"] .call-table th,
 html[data-theme="dark"] .call-table td { border-color: #3a4d57; }
 html[data-theme="dark"] .call-table th { background: #172833; }

@@ -11,7 +11,7 @@
   </script>
   <style>
     :root { color-scheme: light; background: #f1f7f8; }
-    body { font-family: system-ui, sans-serif; margin: 2rem auto; max-width: 900px; padding: 0 1rem; color: #203348; }
+    body { font-family: system-ui, sans-serif; margin: 2rem auto; max-width: 1400px; padding: 0 1rem; color: #203348; }
     a { color: #167b7e; }
     dl { display: grid; grid-template-columns: max-content 1fr; gap: .35rem 1rem; }
     dt { font-weight: bold; }
@@ -44,10 +44,21 @@
   <hr>
   <h2>Related calls</h2>
   {% if related_call_groups %}
-  <p>Possible matches by phone number. Shared numbers may belong to different people.</p>
+  <p>Possible matches by phone number. Shared numbers may belong to different people.
+    Calls received by the configured autoattendant are hidden.</p>
+  <form method="get" action="{{ url_for('transcript_detail', record_id=record.record_id) }}">
+    {% for key, value in calendar_args.items() %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+    <label>Sort calls
+      <select name="call_sort" onchange="this.form.requestSubmit()">
+        <option value="newest" {% if call_sort_order == 'newest' %}selected{% endif %}>Newest first</option>
+        <option value="oldest" {% if call_sort_order == 'oldest' %}selected{% endif %}>Oldest first</option>
+      </select>
+    </label>
+    <button type="submit">Apply</button>
+  </form>
   {% for label, number, related_calls in related_call_groups %}
     <h3>{{ label }}: {{ number }}</h3>
-    <p><a href="{{ url_for('calls', phone=number) }}">View full call history</a></p>
+    <p><a href="{{ url_for('calls', phone=number, call_sort=call_sort_order) }}">View full call history</a></p>
     {% if related_calls %}
     <div class="call-table-pane" role="region" aria-label="Related calls for {{ label }} {{ number }}" tabindex="0">
       <table class="call-table" aria-label="Related calls">

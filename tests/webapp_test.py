@@ -154,6 +154,56 @@ def test_call_history_rejects_business_number_as_voicemail_caller(tmp_path):
     ).data
 
 
+def test_call_history_hides_records_received_by_configured_autoattendant(tmp_path):
+    transcript = tmp_path / "message.txt"
+    transcript.write_text(
+        "Caller ID: 4165550101\n\nTranscript:\nMessage.", encoding="utf-8"
+    )
+    store = CallHistory(str(tmp_path))
+    store.import_csv(_call_csv(
+        {"Caller": "4165550101", "Receiving number": "+1 (905) 555-0100",
+         "Start time": "2026-Dec-21 09:00:00 EST", "Call transfer": "Used"},
+        {"Caller": "4165550101", "Receiving number": "9055550100",
+         "Start time": "2026-Dec-21 10:00:00 EST"},
+        {"Caller": "4165550101", "Receiving number": "9055550101",
+         "Start time": "2026-Dec-21 11:00:00 EST"},
+        {"Caller": "9055550100", "Receiving number": "4165550101",
+         "Calling/Receiving": "Calling", "Start time": "2026-Dec-21 12:00:00 EST"},
+        {"Caller": "4165550101", "Receiving number": "Private",
+         "Start time": "2026-Dec-21 13:00:00 EST"},
+    ))
+    app = create_app(str(tmp_path), "admin", "secret")
+    client = _logged_in(app)
+    assert len(store.search("4165550101")) == 5
+    response = client.post("/calls/business-lines", data={
+        "csrf_token": webapp._action_token(app, "global", "business-lines"),
+        "Autoattendant": "9055550100", "Receptionist": "9055550101",
+    })
+    assert response.status_code == 302
+    store.import_csv(_call_csv(
+        {"Caller": "4165550101", "Receiving number": "9055550100",
+         "Start time": "2026-Dec-21 14:00:00 EST", "Redirected Call": "Yes"},
+    ))
+    page = client.get("/calls?phone=4165550101").get_data(as_text=True)
+    record = parse_transcript(transcript)
+    detail = client.get(f"/transcript/{record.record_id}").get_data(as_text=True)
+    page_table = re.search(r'<table class="call-table" aria-label="Call history">(.*?)</table>', page, re.S)
+    detail_table = re.search(r'<table class="call-table" aria-label="Related calls">(.*?)</table>', detail, re.S)
+    assert page_table is not None and detail_table is not None
+    for output in (page_table.group(1), detail_table.group(1)):
+        assert "09:00:00 EST" not in output
+        assert "10:00:00 EST" not in output
+        assert "14:00:00 EST" not in output
+        assert "11:00:00 EST" in output
+        assert "12:00:00 EST" in output
+        assert "13:00:00 EST" in output
+    assert "6 imported calls" in page
+    assert len(store.search("9055550100")) == 1
+    assert store.summary()[0] == 6
+    store.save_business_lines({"Autoattendant": "9055550109"})
+    assert len(store.search("4165550101")) == 6
+
+
 def test_call_history_upload_accepts_report_larger_than_other_forms(tmp_path):
     app = create_app(str(tmp_path), "admin", "secret")
     client = _logged_in(app)
@@ -167,7 +217,8 @@ def test_call_history_upload_accepts_report_larger_than_other_forms(tmp_path):
     assert b"Imported 250 new call records" in response.data
 
 
-def test_call_history_tables_show_oldest_first_with_undated_voicemails_last(tmp_path):
+@pytest.mark.parametrize("sort_order", ["newest", "oldest"])
+def test_call_history_tables_sort_with_undated_voicemails_last(tmp_path, sort_order):
     (tmp_path / "dated.txt").write_text(
         "Caller ID: 4165550101\n"
         "Voicemail date: December 21, 2026\nVoicemail time: 09:30 AM\n\n"
@@ -179,7 +230,7 @@ def test_call_history_tables_show_oldest_first_with_undated_voicemails_last(tmp_
         encoding="utf-8",
     )
     store = CallHistory(str(tmp_path))
-    store.save_business_lines({"Autoattendant": "9055550100"})
+    store.save_business_lines({"Autoattendant": "9055550109"})
     store.import_csv(_call_csv(
         {"Caller": "4165550101", "Start time": "2026-Dec-21 11:00:00 EST",
          "Call transfer": "Used"},
@@ -187,23 +238,37 @@ def test_call_history_tables_show_oldest_first_with_undated_voicemails_last(tmp_
     ))
     app = create_app(str(tmp_path), "admin", "secret")
     client = _logged_in(app)
-    page = client.get("/calls?phone=4165550101").get_data(as_text=True)
+    sort_arg = "" if sort_order == "newest" else "&call_sort=oldest"
+    page = client.get(f"/calls?phone=4165550101{sort_arg}").get_data(as_text=True)
     assert 'role="region" aria-label="Call history results" tabindex="0"' in page
+    assert f'<option value="{sort_order}" selected>' in page
     table = re.search(r'<table class="call-table" aria-label="Call history">(.*?)</table>', page, re.S)
     assert table is not None
     table = table.group(1)
-    assert table.index("09:00:00 EST") < table.index("09:30 AM") < table.index("11:00:00 EST")
-    assert table.index("11:00:00 EST") < table.index("Date unavailable")
+    times = ["09:00:00 EST", "09:30 AM", "11:00:00 EST"]
+    if sort_order == "newest":
+        times.reverse()
+    assert [table.index(value) for value in times] == sorted(table.index(value) for value in times)
+    assert table.index(times[-1]) < table.index("Date unavailable")
     assert "Transfer: Used" in table
     assert table.count("View transcript") == 2
+    assert f"call_sort={sort_order}" in table
     record = parse_transcript(tmp_path / "dated.txt")
-    detail = client.get(f"/transcript/{record.record_id}").get_data(as_text=True)
+    detail = client.get(
+        f"/transcript/{record.record_id}?date=2026-12-21&sort=oldest{sort_arg}"
+    ).get_data(as_text=True)
     assert 'aria-label="Related calls for Caller ID 4165550101"' in detail
+    assert f'<option value="{sort_order}" selected>' in detail
+    assert '<input type="hidden" name="date" value="2026-12-21">' in detail
+    assert '<input type="hidden" name="sort" value="oldest">' in detail
+    assert f"call_sort={sort_order}" in detail
     table = re.search(r'<table class="call-table" aria-label="Related calls">(.*?)</table>', detail, re.S)
     assert table is not None
     table = table.group(1)
-    assert table.index("09:00:00 EST") < table.index("11:00:00 EST")
+    assert (table.index("09:00:00 EST") < table.index("11:00:00 EST")) == (sort_order == "oldest")
     assert "Transfer: Used" in table
+    assert client.get("/calls?phone=4165550101&call_sort=invalid").status_code == 400
+    assert client.get(f"/transcript/{record.record_id}?call_sort=invalid").status_code == 400
 
 
 def test_configured_title_on_login_and_transcripts(tmp_path):
