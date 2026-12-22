@@ -219,8 +219,15 @@ begin
             ' --directory ' + AddQuotes(ServiceDirectoryPage.Values[0]),
             '', SW_HIDE, ewWaitUntilTerminated, ResultCode
           );
-          if Started and (ResultCode = 0) then
+          if Started and ((ResultCode = 0) or (ResultCode = 2)) then
+          begin
+            if ResultCode = 2 then
+              MsgBox(
+                'Data was restored, but its location could not be saved for Settings. ' +
+                'See Buzz logs for details.', mbError, MB_OK
+              );
             Break;
+          end;
           if MsgBox(
             'Data restore failed. Stop any running Buzz services, ensure the transcript ' +
             'folder is empty, and check that the backup is valid and accessible. ' +

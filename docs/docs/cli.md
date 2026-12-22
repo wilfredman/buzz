@@ -214,6 +214,16 @@ voicemail services**, choose the restored folder, and leave **Restore Buzz data*
 blank. The ZIP does not include credentials; it and the encrypted drive remain
 sensitive after restore.
 
+In the transcript website's **Settings**, the backup and restore section shows
+the current transcript folder and the most recent successful backup ZIP,
+restore ZIP, and restore folder recorded on this computer. Earlier operations
+may not be recorded. Set optional absolute default backup and restore folders
+there to choose where the tray dialogs start; the backup folder is also used
+when selecting a ZIP to restore. A disconnected default folder must be reconnected
+or changed before using its dialog. Defaults and recorded paths are local to
+the computer and do not include credentials. Restore still requires an empty
+folder and backup ZIPs cannot overwrite existing files.
+
 ### `gmail`
 
 Read Gmail messages matching a Gmail search query, download supported audio/video

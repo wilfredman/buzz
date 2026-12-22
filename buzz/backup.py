@@ -4,12 +4,87 @@ import logging
 import ntpath
 import os
 import shutil
+import sqlite3
 import tempfile
 import zipfile
 import zlib
+from contextlib import closing
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
+from platformdirs import user_data_dir
+
 MAX_MANIFEST_SIZE = 16 * 1024 * 1024
+
+
+@dataclass(frozen=True)
+class BackupPaths:
+    backup_folder: str = ""
+    restore_folder: str = ""
+    last_backup: str = ""
+    last_restore_archive: str = ""
+    last_restore_folder: str = ""
+
+
+class BackupLocations:
+    def __init__(self, path: Path | None = None) -> None:
+        self.path = path if path is not None else Path(user_data_dir("Buzz")) / "backup-paths.sqlite3"
+
+    def _connect(self) -> sqlite3.Connection:
+        self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        try:
+            descriptor = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError:
+            pass
+        else:
+            os.close(descriptor)
+        db = sqlite3.connect(self.path, timeout=30)
+        try:
+            db.execute("CREATE TABLE IF NOT EXISTS paths (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            db.commit()
+        except sqlite3.Error:
+            db.close()
+            raise
+        return db
+
+    def read(self) -> BackupPaths:
+        with closing(self._connect()) as db:
+            values = dict(db.execute("SELECT key, value FROM paths"))
+        return BackupPaths(
+            backup_folder=values.get("backup_folder", ""),
+            restore_folder=values.get("restore_folder", ""),
+            last_backup=values.get("last_backup", ""),
+            last_restore_archive=values.get("last_restore_archive", ""),
+            last_restore_folder=values.get("last_restore_folder", ""),
+        )
+
+    def _write(self, values: dict[str, str]) -> None:
+        with closing(self._connect()) as db, db:
+            db.executemany(
+                "INSERT INTO paths (key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                values.items(),
+            )
+
+    def set_defaults(self, backup_folder: str, restore_folder: str) -> None:
+        backup_folder = backup_folder.strip()
+        restore_folder = restore_folder.strip()
+        for label, value in (("Backup", backup_folder), ("Restore", restore_folder)):
+            if value and (
+                len(value) > 4096 or any(char in value for char in "\0\r\n")
+                or not Path(value).is_absolute()
+            ):
+                raise ValueError(f"{label} folder must be an absolute path.")
+        self._write({"backup_folder": backup_folder, "restore_folder": restore_folder})
+
+    def record_backup(self, archive: Path) -> None:
+        self._write({"last_backup": os.path.abspath(archive)})
+
+    def record_restore(self, archive: Path, folder: Path) -> None:
+        self._write({
+            "last_restore_archive": os.path.abspath(archive),
+            "last_restore_folder": os.path.abspath(folder),
+        })
 
 
 def _relative_path(value: object) -> Path:
@@ -195,7 +270,6 @@ def restore_backup(archive: Path, directory: Path) -> None:
 
 
 def run_backup(argv: list[str]) -> int:
-    from platformdirs import user_data_dir
     from PyQt6.QtCore import QLockFile
 
     parser = argparse.ArgumentParser(prog="buzz backup")
@@ -215,6 +289,17 @@ def run_backup(argv: list[str]) -> int:
                 create_backup(args.directory, args.archive)
             else:
                 restore_backup(args.archive, args.directory)
+            try:
+                locations = BackupLocations(lock_dir / "backup-paths.sqlite3")
+                if args.action == "export":
+                    locations.record_backup(args.archive)
+                else:
+                    locations.record_restore(args.archive, args.directory)
+            except (OSError, sqlite3.Error):
+                logging.exception(
+                    "Backup %s completed, but its location could not be saved", args.action
+                )
+                return 2
         finally:
             lock.unlock()
     except (

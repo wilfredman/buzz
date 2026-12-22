@@ -69,6 +69,13 @@
     .theme-option span { display: grid; gap: .2rem; }
     .theme-option strong { color: #274254; }
     .theme-option small { color: #71858e; font-size: .85rem; line-height: 1.4; }
+    .backup-settings { margin-top: 1.5rem; padding-top: 1.5rem; border-top: 1px solid #dce8e9; }
+    .backup-settings h2 { margin: 0 0 .75rem; font-size: 1.3rem; }
+    .backup-settings label { display: grid; gap: .35rem; margin-top: 1rem; font-weight: 700; }
+    .backup-settings input { min-width: 0; padding: .65rem; font: inherit; font-weight: 400; }
+    .backup-settings dl { display: grid; gap: .35rem; }
+    .backup-settings dt { font-weight: 700; }
+    .backup-settings dd { margin: 0 0 .55rem; overflow-wrap: anywhere; }
     button {
       min-height: 2.75rem;
       margin-top: 1.25rem;
@@ -119,6 +126,7 @@
       background: #1b3939;
     }
     html[data-theme="dark"] #save-status { color: #91d8d0; }
+    html[data-theme="dark"] .backup-settings { border-color: #314652; }
   </style>
 </head>
 <body>
@@ -127,7 +135,8 @@
     <section class="settings-card" aria-labelledby="settings-title">
       <p class="eyebrow">Preferences</p>
       <h1 id="settings-title">Settings</h1>
-      <p class="intro">Choose the appearance for this browser.</p>
+      <p class="intro">Choose the appearance for this browser and manage backup locations.</p>
+      {% for message in get_flashed_messages() %}<p role="status">{{ message }}</p>{% endfor %}
       <form id="appearance-form">
         <fieldset>
           <legend>Color theme</legend>
@@ -149,6 +158,30 @@
         <button type="submit">Save appearance</button>
         <p id="save-status" role="status" aria-live="polite"></p>
       </form>
+      <div class="backup-settings">
+        <h2>Backup and restore locations</h2>
+        <dl>
+          <dt>Transcript folder (backup source)</dt><dd>{{ transcript_directory }}</dd>
+          <dt>Last successful backup ZIP</dt><dd>{{ backup_paths.last_backup or "Not recorded" }}</dd>
+          <dt>Last restored backup ZIP</dt><dd>{{ backup_paths.last_restore_archive or "Not recorded" }}</dd>
+          <dt>Last restore folder</dt><dd>{{ backup_paths.last_restore_folder or "Not recorded" }}</dd>
+        </dl>
+        <p class="intro">Locations are recorded on this computer after successful operations.
+          Earlier operations may not be recorded. ZIP backups are not encrypted; use encrypted storage.
+          Credentials are backed up separately.</p>
+        <form method="post" action="{{ url_for('update_backup_paths', **calendar_args) }}">
+          <input type="hidden" name="csrf_token" value="{{ backup_paths_token }}">
+          <label>Default backup folder
+            <input type="text" name="backup_folder" value="{{ backup_paths.backup_folder }}" maxlength="4096">
+          </label>
+          <label>Default restore folder
+            <input type="text" name="restore_folder" value="{{ backup_paths.restore_folder }}" maxlength="4096">
+          </label>
+          <p class="intro">Enter absolute folder paths, or leave them blank to choose each time.
+            The backup folder is also the starting point for selecting a ZIP to restore.</p>
+          <button type="submit">Save backup locations</button>
+        </form>
+      </div>
     </section>
   </main>
   <script>

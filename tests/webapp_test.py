@@ -13,8 +13,8 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from buzz import webapp
-from buzz.backup import create_backup, restore_backup
+from buzz import backup as backup_module, webapp
+from buzz.backup import BackupLocations, create_backup, restore_backup
 from buzz.call_history import FIELDS, CallHistory
 from buzz.gmail import GmailError
 from buzz.gmail_job_queue import GmailJobQueue
@@ -26,6 +26,7 @@ from buzz.webapp import create_app, load_transcripts, parse_transcript
 def isolate_transcript_index(tmp_path, monkeypatch):
     cache = tmp_path.parent / f"{tmp_path.name}-cache"
     monkeypatch.setattr(webapp, "user_cache_dir", lambda name: str(cache))
+    monkeypatch.setattr(backup_module, "user_data_dir", lambda name: str(cache / "data"))
 
 
 def _logged_in(app):
@@ -2337,6 +2338,38 @@ def test_settings_page_is_protected_and_preserves_calendar_context(tmp_path):
     assert b'name="theme" value="light"' in response.data
     assert b">Save appearance</button>" in response.data
     assert b"buzz-web-theme" in response.data
+
+
+def test_settings_saves_defaults_and_displays_recorded_backup_locations(tmp_path):
+    app = create_app(str(tmp_path), "admin", "secret")
+    client = _logged_in(app)
+    page = client.get("/settings?date=2026-02-13").get_data(as_text=True)
+    assert str(tmp_path) in page
+    assert page.count("Not recorded") == 3
+    assert client.post("/settings/backup-paths", data={}).status_code == 400
+    token = webapp._action_token(app, "global", "backup-paths")
+    assert client.post("/settings/backup-paths", data={
+        "csrf_token": token, "backup_folder": "relative", "restore_folder": "",
+    }).status_code == 400
+    backup_folder = tmp_path / "backup & archive"
+    restore_folder = tmp_path / "restored"
+    response = client.post("/settings/backup-paths?date=2026-02-13", data={
+        "csrf_token": token, "backup_folder": str(backup_folder),
+        "restore_folder": str(restore_folder),
+    }, follow_redirects=True)
+    assert response.status_code == 200
+    assert html.escape(str(backup_folder)) in response.get_data(as_text=True)
+    assert str(restore_folder) in response.get_data(as_text=True)
+    assert "date=2026-02-13" in response.get_data(as_text=True)
+    locations = BackupLocations()
+    locations.record_backup(backup_folder / "first.zip")
+    locations.record_restore(backup_folder / "old.zip", restore_folder)
+    restarted = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+    page = restarted.get("/settings").get_data(as_text=True)
+    assert html.escape(str(backup_folder / "first.zip")) in page
+    assert html.escape(str(backup_folder / "old.zip")) in page
+    assert str(restore_folder) in page
+    assert "Not recorded" not in page
 
 
 def test_calendar_navigation_search_date_priority_and_undated(tmp_path):

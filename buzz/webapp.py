@@ -28,6 +28,7 @@ from flask import (
 from platformdirs import user_cache_dir
 from waitress import serve
 
+from buzz.backup import BackupLocations
 from buzz.call_history import BUSINESS_LINE_LABELS, CallHistory, call_timestamp, phone_number
 from buzz.gmail import GmailError, create_gmail_service, get_message_attachment
 from buzz.headless import current_memory_usage
@@ -672,6 +673,7 @@ def create_app(
     transcript_index = TranscriptIndex(transcript_directory)
     transcript_index.count()
     call_history = CallHistory(transcript_directory)
+    backup_locations = BackupLocations()
     auth_lock = threading.Lock()
     failed_attempts: deque[float] = deque()
     active_sessions: dict[str, float] = {}
@@ -771,11 +773,35 @@ def create_app(
 
     @app.get("/settings")
     def settings():
+        try:
+            backup_paths = backup_locations.read()
+        except (OSError, sqlite3.Error) as exc:
+            raise WebAppError(f"Could not read backup locations: {exc}") from exc
         return render_template(
             "settings.html",
             title=main_title,
             back_url=url_for("index", **_calendar_query_args()),
+            calendar_args=_calendar_query_args(),
+            transcript_directory=transcript_directory,
+            backup_paths=backup_paths,
+            backup_paths_token=_action_token(app, "global", "backup-paths"),
         )
+
+    @app.post("/settings/backup-paths")
+    def update_backup_paths():
+        expected = _action_token(app, "global", "backup-paths")
+        if not hmac.compare_digest(request.form.get("csrf_token", "").encode(), expected.encode()):
+            abort(400)
+        try:
+            backup_locations.set_defaults(
+                request.form.get("backup_folder", ""), request.form.get("restore_folder", "")
+            )
+        except ValueError as exc:
+            return Response(str(exc), status=400)
+        except (OSError, sqlite3.Error) as exc:
+            raise WebAppError(f"Could not save backup locations: {exc}") from exc
+        flash("Backup locations saved.")
+        return redirect(url_for("settings", **_calendar_query_args()))
 
     @app.get("/metrics")
     def metrics():

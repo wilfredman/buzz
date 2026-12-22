@@ -25,7 +25,7 @@ from PyQt6.QtGui import QDesktopServices, QIcon
 from PyQt6.QtWidgets import QApplication, QFileDialog, QMenu, QMessageBox, QSystemTrayIcon
 
 from buzz.assets import get_path
-from buzz.backup import create_backup, restore_backup
+from buzz.backup import BackupLocations, BackupPaths, create_backup, restore_backup
 from buzz.gmail_engine import GmailEngine
 from buzz.locale import _
 from buzz.store.keyring_store import get_secret
@@ -440,6 +440,8 @@ class ServiceTray:
         self.backup_future: Future[None] | None = None
         self.backup_kind = ""
         self.backup_directory: Path | None = None
+        self.backup_archive: Path | None = None
+        self.backup_locations = BackupLocations()
         self.next_health_check = 0.0
         self.web_failures = 0
         self.last_attention: dict[str, bool] = {}
@@ -702,11 +704,33 @@ class ServiceTray:
             message = _("Gmail sign-in did not complete. See Buzz logs for details.")
         self.icon.showMessage(_("Reconnect Gmail"), message)
 
+    def _backup_dialog_paths(self) -> BackupPaths | None:
+        try:
+            return self.backup_locations.read()
+        except (OSError, sqlite3.Error) as exc:
+            logging.exception("Could not read backup locations")
+            QMessageBox.warning(None, _("Buzz backup"), str(exc))
+            return None
+
+    def _backup_folder_available(self, folder: str) -> bool:
+        if folder and not Path(folder).is_dir():
+            QMessageBox.warning(
+                None, _("Buzz backup"),
+                _("The configured folder is unavailable: {folder}. "
+                  "Reconnect the drive or change the location in Settings.").format(folder=folder),
+            )
+            return False
+        return True
+
     def backup_data(self) -> None:
         if self.auth_paused:
             return
+        paths = self._backup_dialog_paths()
+        if paths is None or not self._backup_folder_available(paths.backup_folder):
+            return
+        initial = str(Path(paths.backup_folder) / "buzz-backup.zip") if paths.backup_folder else "buzz-backup.zip"
         archive = QFileDialog.getSaveFileName(
-            None, _("Save Buzz backup"), "buzz-backup.zip", _("ZIP files (*.zip)")
+            None, _("Save Buzz backup"), initial, _("ZIP files (*.zip)")
         )[0]
         if archive:
             self._start_backup("backup", Path(archive), Path(self.config.output_directory))
@@ -714,12 +738,20 @@ class ServiceTray:
     def restore_data(self) -> None:
         if self.auth_paused:
             return
+        paths = self._backup_dialog_paths()
+        if paths is None or not (
+            self._backup_folder_available(paths.backup_folder)
+            and self._backup_folder_available(paths.restore_folder)
+        ):
+            return
         archive = QFileDialog.getOpenFileName(
-            None, _("Select Buzz backup"), "", _("ZIP files (*.zip)")
+            None, _("Select Buzz backup"), paths.backup_folder, _("ZIP files (*.zip)")
         )[0]
         if not archive:
             return
-        directory = QFileDialog.getExistingDirectory(None, _("Select an empty restore folder"))
+        directory = QFileDialog.getExistingDirectory(
+            None, _("Select an empty restore folder"), paths.restore_folder
+        )
         if directory:
             self._start_backup("restore", Path(archive), Path(directory))
 
@@ -775,6 +807,7 @@ class ServiceTray:
             return
         self.backup_kind = kind
         self.backup_directory = directory
+        self.backup_archive = archive
         self.auth_action.setEnabled(False)
         self.backup_action.setEnabled(False)
         self.restore_action.setEnabled(False)
@@ -796,6 +829,22 @@ class ServiceTray:
         ) as exc:
             logging.exception("Buzz backup or restore failed")
             QMessageBox.warning(None, _("Buzz backup"), str(exc))
+            return
+        try:
+            if self.backup_archive is None or self.backup_directory is None:
+                raise ValueError("Completed operation has no recorded paths")
+            if self.backup_kind == "backup":
+                self.backup_locations.record_backup(self.backup_archive)
+            else:
+                self.backup_locations.record_restore(self.backup_archive, self.backup_directory)
+        except (OSError, sqlite3.Error, ValueError) as exc:
+            logging.exception("Backup or restore completed, but its location could not be saved")
+            QMessageBox.warning(
+                None, _("Buzz backup"),
+                _("Backup or restore completed, but its location could not be saved: {error}").format(
+                    error=str(exc)
+                ),
+            )
             return
         if self.backup_kind == "restore":
             QMessageBox.information(

@@ -380,7 +380,7 @@ def test_tray_notifies_once_when_retry_changes_to_quota(monkeypatch, tmp_path):
 
 
 @pytest.fixture
-def reconnect_tray(monkeypatch):
+def reconnect_tray(monkeypatch, tmp_path):
     tray = object.__new__(service_supervisor.ServiceTray)
     tray.listener = SimpleNamespace(
         name="Gmail listener", restart_blocked=False, stop=MagicMock(return_value=True),
@@ -398,6 +398,7 @@ def reconnect_tray(monkeypatch):
     tray.auth_paused = False
     tray.auth_process = None
     tray.auth_action = MagicMock()
+    tray.backup_locations = service_supervisor.BackupLocations(tmp_path / "paths.sqlite3")
     tray.auth_command = ["buzz", "gmail-reauthorize"]
     tray.auth_cwd = None
     tray.icon = MagicMock()
@@ -526,6 +527,7 @@ def test_backup_pauses_services_and_resumes_after_completion(monkeypatch, reconn
     assert not tray.auth_paused
     assert tray.backup_future is None
     future.result.assert_called_once()
+    assert tray.backup_locations.read().last_backup == str(archive)
     service_supervisor.QMessageBox.information.assert_called_once()
 
 
@@ -556,21 +558,78 @@ def test_backup_tray_actions_choose_paths(monkeypatch, reconnect_tray, tmp_path)
     tray._start_backup = MagicMock()
     archive = tmp_path / "backup.zip"
     restored = tmp_path / "restored"
-    monkeypatch.setattr(
-        service_supervisor.QFileDialog, "getSaveFileName", lambda *args: (str(archive), "")
-    )
-    monkeypatch.setattr(
-        service_supervisor.QFileDialog, "getOpenFileName", lambda *args: (str(archive), "")
-    )
-    monkeypatch.setattr(
-        service_supervisor.QFileDialog, "getExistingDirectory", lambda *args: str(restored)
-    )
+    backup_folder = tmp_path / "backups"
+    backup_folder.mkdir()
+    restored.mkdir()
+    tray.backup_locations.set_defaults(str(backup_folder), str(restored))
+    save = MagicMock(return_value=(str(archive), ""))
+    open_file = MagicMock(return_value=(str(archive), ""))
+    choose_folder = MagicMock(return_value=str(restored))
+    monkeypatch.setattr(service_supervisor.QFileDialog, "getSaveFileName", save)
+    monkeypatch.setattr(service_supervisor.QFileDialog, "getOpenFileName", open_file)
+    monkeypatch.setattr(service_supervisor.QFileDialog, "getExistingDirectory", choose_folder)
     tray.backup_data()
     tray.restore_data()
     assert tray._start_backup.call_args_list == [
         call("backup", archive, tmp_path / "source"),
         call("restore", archive, restored),
     ]
+    assert save.call_args.args[2] == str(backup_folder / "buzz-backup.zip")
+    assert open_file.call_args.args[2] == str(backup_folder)
+    assert choose_folder.call_args.args[2] == str(restored)
+
+
+def test_missing_default_folder_is_reported(reconnect_tray, tmp_path, monkeypatch):
+    tray = reconnect_tray
+    tray.backup_locations.set_defaults(str(tmp_path / "missing"), "")
+    save = MagicMock()
+    monkeypatch.setattr(service_supervisor.QFileDialog, "getSaveFileName", save)
+    tray.backup_data()
+    save.assert_not_called()
+    service_supervisor.QMessageBox.warning.assert_called_once()
+
+
+def test_cancelled_dialogs_do_not_change_location_history(reconnect_tray, tmp_path, monkeypatch):
+    tray = reconnect_tray
+    old_archive = tmp_path / "old.zip"
+    tray.backup_locations.record_backup(old_archive)
+    tray.backup_locations.record_restore(old_archive, tmp_path / "old-restore")
+    previous = tray.backup_locations.read()
+    tray._start_backup = MagicMock()
+    monkeypatch.setattr(service_supervisor.QFileDialog, "getSaveFileName", MagicMock(return_value=("", "")))
+    monkeypatch.setattr(
+        service_supervisor.QFileDialog, "getOpenFileName", MagicMock(return_value=(str(old_archive), ""))
+    )
+    monkeypatch.setattr(service_supervisor.QFileDialog, "getExistingDirectory", MagicMock(return_value=""))
+
+    tray.backup_data()
+    tray.restore_data()
+
+    tray._start_backup.assert_not_called()
+    assert tray.backup_locations.read() == previous
+
+
+def test_successful_backup_warns_if_location_cannot_be_recorded(reconnect_tray, tmp_path, monkeypatch):
+    tray = reconnect_tray
+    tray.auth_paused = True
+    tray.backup_kind = "backup"
+    tray.backup_archive = tmp_path / "backup.zip"
+    tray.backup_directory = tmp_path / "source"
+    tray.backup_future = MagicMock()
+    tray.backup_future.done.return_value = True
+    tray.backup_action = MagicMock()
+    tray.restore_action = MagicMock()
+    monkeypatch.setattr(
+        tray.backup_locations, "record_backup", MagicMock(side_effect=OSError("cannot write"))
+    )
+
+    tray._finish_backup()
+
+    assert not tray.auth_paused
+    assert tray.backup_future is None
+    assert "completed, but its location could not be saved" in (
+        service_supervisor.QMessageBox.warning.call_args.args[2]
+    )
 
 
 def test_failed_backup_resumes_services_and_reports_error(monkeypatch, reconnect_tray):
@@ -581,10 +640,12 @@ def test_failed_backup_resumes_services_and_reports_error(monkeypatch, reconnect
     tray.backup_future.result.side_effect = ValueError("Invalid backup")
     tray.backup_action = MagicMock()
     tray.restore_action = MagicMock()
+    previous = tray.backup_locations.read()
     tray._finish_backup()
     assert not tray.auth_paused
     assert tray.backup_future is None
     assert "Invalid backup" in service_supervisor.QMessageBox.warning.call_args.args[2]
+    assert tray.backup_locations.read() == previous
 
 
 def test_backup_does_not_read_job_database_while_services_are_paused(monkeypatch, reconnect_tray):

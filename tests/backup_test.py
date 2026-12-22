@@ -1,5 +1,6 @@
 import json
 import os
+import sqlite3
 import struct
 import zipfile
 
@@ -138,9 +139,8 @@ def test_backup_removes_incomplete_archive_when_source_changes(tmp_path, monkeyp
 
 def test_backup_command_refuses_running_supervisor(tmp_path, monkeypatch):
     from PyQt6.QtCore import QLockFile
-    import platformdirs
 
-    monkeypatch.setattr(platformdirs, "user_data_dir", lambda name: str(tmp_path))
+    monkeypatch.setattr(backup_module, "user_data_dir", lambda name: str(tmp_path))
     source = tmp_path / "source"
     source.mkdir()
     (source / "message.txt").write_text("message", encoding="utf-8")
@@ -160,6 +160,28 @@ def test_backup_command_refuses_running_supervisor(tmp_path, monkeypatch):
     assert backup_module.run_backup([
         "restore", "--directory", str(tmp_path / "restored"), "--archive", str(archive),
     ]) == 0
+    assert (tmp_path / "restored" / "message.txt").read_text(encoding="utf-8") == "message"
+    locations = backup_module.BackupLocations().read()
+    assert locations.last_restore_archive == str(archive)
+    assert locations.last_restore_folder == str(tmp_path / "restored")
+
+
+def test_restore_reports_location_write_failure_without_claiming_restore_failed(tmp_path, monkeypatch):
+    monkeypatch.setattr(backup_module, "user_data_dir", lambda name: str(tmp_path))
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "message.txt").write_text("message", encoding="utf-8")
+    archive = tmp_path / "backup.zip"
+    create_backup(source, archive)
+
+    def fail(*args):
+        raise sqlite3.OperationalError("settings database unavailable")
+
+    monkeypatch.setattr(backup_module.BackupLocations, "record_restore", fail)
+    result = backup_module.run_backup([
+        "restore", "--directory", str(tmp_path / "restored"), "--archive", str(archive),
+    ])
+    assert result == 2
     assert (tmp_path / "restored" / "message.txt").read_text(encoding="utf-8") == "message"
 
 
