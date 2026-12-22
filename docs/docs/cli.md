@@ -392,7 +392,9 @@ page shows calls matching its caller ID and any distinct transcript-detected
 number separately, with links to their full timelines. Calls received by the
 configured autoattendant are hidden from both views, including transferred
 calls. Imported records are retained, and the import totals include hidden
-calls.
+calls. The call-history button below each message's details button searches
+that message's Caller ID; it is unavailable without a usable external Caller
+ID or configured business lines.
 
 To add calls, export a CSV from Bell Total Connect's **Call reporting** page
 and upload it under **Call history → Import Bell call records**. Files must be

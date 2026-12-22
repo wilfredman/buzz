@@ -36,6 +36,7 @@
         <td><strong>Gmail message ID</strong><br>{{ record.gmail_message_id or "Not provided" }}</td>
         {% if show_list_actions %}
         <td>
+          <div class="metadata-actions">
           <a class="details-link" href="{{ url_for('transcript_detail', record_id=record.record_id, date=date, month=month, q=query, phone=phone, gmail_id=gmail_id, sort=sort_order, **filter_args) }}"
              aria-label="View transcript details" title="View transcript details">
             <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -43,6 +44,27 @@
               <path d="M14 3v4h4M9 12h6M9 16h6"></path>
             </svg>
           </a>
+          {% set caller_history_number = call_history_caller_numbers.get(record.record_id) %}
+          {% if caller_history_number %}
+          <a class="details-link" href="{{ url_for('calls', phone=caller_history_number) }}"
+             aria-label="View call history for Caller ID" title="View call history for Caller ID">
+          {% else %}
+          {% if not record.caller_number %}
+          {% set unavailable_reason = "Caller ID is unavailable." %}
+          {% elif not business_lines_configured %}
+          {% set unavailable_reason = "Configure business lines to use call history." %}
+          {% else %}
+          {% set unavailable_reason = "Caller ID is a configured business line." %}
+          {% endif %}
+          <button class="details-link" type="button" disabled
+                  aria-label="Call history unavailable: {{ unavailable_reason }}" title="{{ unavailable_reason }}">
+          {% endif %}
+            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="9"></circle>
+              <path d="M12 7v5l3 2"></path>
+            </svg>
+          {% if caller_history_number %}</a>{% else %}</button>{% endif %}
+          </div>
         </td>
         {% endif %}
       </tr>

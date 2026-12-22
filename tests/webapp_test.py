@@ -154,6 +154,51 @@ def test_call_history_rejects_business_number_as_voicemail_caller(tmp_path):
     ).data
 
 
+def test_message_call_history_button_uses_only_valid_external_caller_id(tmp_path):
+    metadata = {
+        "caller.txt": "Caller ID: +1 (416) 555-0101\nExtracted phone: 6475550101\n",
+        "no-caller.txt": "Extracted phone: 6475550102\n",
+        "business.txt": "Caller ID: 9055550100\nExtracted phone: 6475550103\n",
+    }
+    for filename, fields in metadata.items():
+        (tmp_path / filename).write_text(
+            fields + "Voicemail date: December 21, 2026\n\nTranscript:\nMessage.",
+            encoding="utf-8",
+        )
+    app = create_app(str(tmp_path), "admin", "secret")
+    client = _logged_in(app)
+
+    def message_row(filename, page):
+        record = parse_transcript(tmp_path / filename)
+        section = page.split(f'data-record-id="{record.record_id}"', 1)[1]
+        return section.split("</section>", 1)[0]
+
+    page = client.get("/?date=2026-12-21").get_data(as_text=True)
+    assert "Configure business lines to use call history." in message_row("caller.txt", page)
+    client.post("/calls/business-lines", data={
+        "csrf_token": webapp._action_token(app, "global", "business-lines"),
+        "Autoattendant": "9055550100",
+    })
+    page = client.get("/?date=2026-12-21").get_data(as_text=True)
+    caller = message_row("caller.txt", page)
+    actions = re.search(r'<div class="metadata-actions">(.*?)</div>', caller, re.S)
+    assert actions is not None
+    actions = actions.group(1)
+    assert actions.index('aria-label="View transcript details"') < actions.index(
+        'aria-label="View call history for Caller ID"'
+    )
+    assert 'href="/calls?phone=4165550101"' in actions
+    assert "6475550101" not in actions
+    assert b'name="phone" value="4165550101"' in client.get("/calls?phone=4165550101").data
+
+    no_caller = message_row("no-caller.txt", page)
+    assert 'aria-label="Call history unavailable: Caller ID is unavailable."' in no_caller
+    assert 'href="/calls?phone=6475550102"' in no_caller
+    business = message_row("business.txt", page)
+    assert 'aria-label="Call history unavailable: Caller ID is a configured business line."' in business
+    assert 'href="/calls?phone=9055550100"' not in business
+
+
 def test_call_history_hides_records_received_by_configured_autoattendant(tmp_path):
     transcript = tmp_path / "message.txt"
     transcript.write_text(

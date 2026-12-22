@@ -906,6 +906,15 @@ def create_app(
                 record.record_id: _call_history_number(record, business_lines)
                 for record in filtered
             },
+            call_history_caller_numbers={
+                record.record_id: next(
+                    (number for label, number in _call_history_numbers(record, business_lines)
+                     if label == "Caller ID"),
+                    "",
+                )
+                for record in filtered
+            },
+            business_lines_configured=bool(business_lines),
             followup_tokens={
                 record.record_id: _action_token(app, record.record_id, "followup")
                 for record in filtered
