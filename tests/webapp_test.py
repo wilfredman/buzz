@@ -167,6 +167,45 @@ def test_call_history_upload_accepts_report_larger_than_other_forms(tmp_path):
     assert b"Imported 250 new call records" in response.data
 
 
+def test_call_history_tables_show_oldest_first_with_undated_voicemails_last(tmp_path):
+    (tmp_path / "dated.txt").write_text(
+        "Caller ID: 4165550101\n"
+        "Voicemail date: December 21, 2026\nVoicemail time: 09:30 AM\n\n"
+        "Transcript:\nDated voicemail.",
+        encoding="utf-8",
+    )
+    (tmp_path / "undated.txt").write_text(
+        "Caller ID: 4165550101\n\nTranscript:\nUndated voicemail.",
+        encoding="utf-8",
+    )
+    store = CallHistory(str(tmp_path))
+    store.save_business_lines({"Autoattendant": "9055550100"})
+    store.import_csv(_call_csv(
+        {"Caller": "4165550101", "Start time": "2026-Dec-21 11:00:00 EST",
+         "Call transfer": "Used"},
+        {"Caller": "4165550101", "Start time": "2026-Dec-21 09:00:00 EST"},
+    ))
+    app = create_app(str(tmp_path), "admin", "secret")
+    client = _logged_in(app)
+    page = client.get("/calls?phone=4165550101").get_data(as_text=True)
+    assert 'role="region" aria-label="Call history results" tabindex="0"' in page
+    table = re.search(r'<table class="call-table" aria-label="Call history">(.*?)</table>', page, re.S)
+    assert table is not None
+    table = table.group(1)
+    assert table.index("09:00:00 EST") < table.index("09:30 AM") < table.index("11:00:00 EST")
+    assert table.index("11:00:00 EST") < table.index("Date unavailable")
+    assert "Transfer: Used" in table
+    assert table.count("View transcript") == 2
+    record = parse_transcript(tmp_path / "dated.txt")
+    detail = client.get(f"/transcript/{record.record_id}").get_data(as_text=True)
+    assert 'aria-label="Related calls for Caller ID 4165550101"' in detail
+    table = re.search(r'<table class="call-table" aria-label="Related calls">(.*?)</table>', detail, re.S)
+    assert table is not None
+    table = table.group(1)
+    assert table.index("09:00:00 EST") < table.index("11:00:00 EST")
+    assert "Transfer: Used" in table
+
+
 def test_configured_title_on_login_and_transcripts(tmp_path):
     app = create_app(str(tmp_path), "admin", "secret", title="Family & Friends")
     client = app.test_client()

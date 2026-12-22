@@ -968,7 +968,7 @@ def create_app(
                 (_record_timestamp(record), "voicemail", record)
                 for record in matching_records
             )
-            events.sort(key=lambda event: event[0], reverse=True)
+            events.sort(key=lambda event: (event[0] == datetime.datetime.min, event[0]))
         return render_template(
             "call_history.html",
             phone=raw_number, events=events, voicemail_matches=voicemail_matches,

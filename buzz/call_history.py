@@ -128,7 +128,7 @@ class CallHistory:
         with closing(self._connect()) as db:
             rows = db.execute(
                 "SELECT data FROM calls WHERE caller_number = ? OR receiving_number = ? "
-                "ORDER BY start_time DESC, fingerprint, occurrence",
+                "ORDER BY start_time, fingerprint, occurrence",
                 (number, number),
             )
             return [json.loads(row[0]) for row in rows]

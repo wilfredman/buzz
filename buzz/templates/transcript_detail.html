@@ -23,6 +23,7 @@
     html[data-theme="dark"] body { color: #dce8ed; }
     html[data-theme="dark"] a { color: #75d1c9; }
     html[data-theme="dark"] .metadata-table td { border-color: #3a4d57; }
+    {% include "_call_table_style.html" %}
   </style>
 </head>
 <body>
@@ -47,11 +48,20 @@
   {% for label, number, related_calls in related_call_groups %}
     <h3>{{ label }}: {{ number }}</h3>
     <p><a href="{{ url_for('calls', phone=number) }}">View full call history</a></p>
-    {% for call in related_calls %}
-      {% include "_call_entry.html" %}
+    {% if related_calls %}
+    <div class="call-table-pane" role="region" aria-label="Related calls for {{ label }} {{ number }}" tabindex="0">
+      <table class="call-table" aria-label="Related calls">
+        {% include "_call_table_head.html" %}
+        <tbody>
+          {% for call in related_calls %}
+            {% include "_call_entry.html" %}
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
     {% else %}
       <p>No matching calls in the imported records. Imports may have gaps.</p>
-    {% endfor %}
+    {% endif %}
   {% endfor %}
   {% elif not business_lines_configured %}
   <p><a href="{{ url_for('calls') }}">Configure business lines</a> to see related calls.</p>

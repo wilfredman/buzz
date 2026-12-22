@@ -1,12 +1,16 @@
-<article>
-  <p><strong>{{ call["Start time"] }}</strong> · {{ call["Calling/Receiving"] }}
-    · {{ call["Internal/External"] }} · {{ call["Call duration"] }}</p>
-  <p>Caller: {{ call["Caller"] }} · Receiving number: {{ call["Receiving number"] }}</p>
-  <p>
-    {% if call["Call type"] %}Type: {{ call["Call type"] }} · {% endif %}
-    Missed: {{ call["Missed call"] }} · Redirected: {{ call["Redirected Call"] }}
+<tr>
+  <td>{{ call["Start time"] }}</td>
+  <td>Call</td>
+  <td>{{ call["Caller"] }}</td>
+  <td>{{ call["Receiving number"] }}</td>
+  <td>{{ call["Calling/Receiving"] }}</td>
+  <td>{{ call["Call duration"] }}</td>
+  <td>
+    {{ call["Internal/External"] }}
+    {% if call["Call type"] %} · Type: {{ call["Call type"] }}{% endif %}
+    · Missed: {{ call["Missed call"] }} · Redirected: {{ call["Redirected Call"] }}
     {% if call["Call transfer"] %} · Transfer: {{ call["Call transfer"] }}{% endif %}
     {% if call["Call park"] %} · Park: {{ call["Call park"] }}{% endif %}
     {% if call["Call pick-up"] %} · Pick-up: {{ call["Call pick-up"] }}{% endif %}
-  </p>
-</article>
+  </td>
+</tr>

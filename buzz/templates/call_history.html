@@ -13,8 +13,7 @@
     :root { color-scheme: light; background: #f1f7f8; color: #203348; font-family: system-ui, sans-serif; }
     body { margin: 2rem auto; max-width: 900px; padding: 0 1rem; }
     a { color: #167b7e; }
-    section, details, article { border: 1px solid #dce8e9; border-radius: .6rem; padding: 1rem; margin: 1rem 0; background: #fff; }
-    article p { margin: .4rem 0; overflow-wrap: anywhere; }
+    section, details { border: 1px solid #dce8e9; border-radius: .6rem; padding: 1rem; margin: 1rem 0; background: #fff; }
     form { display: flex; flex-wrap: wrap; align-items: end; gap: .75rem; }
     label { display: grid; gap: .3rem; }
     input, button { font: inherit; padding: .5rem; }
@@ -23,8 +22,9 @@
     .notice { color: #385467; }
     html[data-theme="dark"] { color-scheme: dark; background: #101b26; color: #dce8ed; }
     html[data-theme="dark"] a { color: #75d1c9; }
-    html[data-theme="dark"] section, html[data-theme="dark"] details, html[data-theme="dark"] article { background: #172833; border-color: #314652; }
+    html[data-theme="dark"] section, html[data-theme="dark"] details { background: #172833; border-color: #314652; }
     html[data-theme="dark"] .notice { color: #b7cbd2; }
+    {% include "_call_table_style.html" %}
   </style>
 </head>
 <body>
@@ -68,22 +68,37 @@
   {% if phone %}
   <h2>Results for {{ phone }}</h2>
   <p class="notice">Possible links by phone number, not confirmed call-to-voicemail matches.
-    Events are ordered by their displayed wall-clock time; voicemail time zones may be unknown.</p>
+    Events are ordered oldest first by displayed wall-clock time; voicemail time zones may be unknown.
+    Undated events appear last.</p>
+  {% if events %}
+  <div class="call-table-pane" role="region" aria-label="Call history results" tabindex="0">
+    <table class="call-table" aria-label="Call history">
+      {% include "_call_table_head.html" %}
+      <tbody>
   {% for timestamp, kind, event in events %}
     {% if kind == "call" %}
       {% set call = event %}
       {% include "_call_entry.html" %}
     {% else %}
-    <article>
-      <p><strong>Voicemail</strong> · {{ event.voicemail_date or event.received_date or event.email_date or event.source_created or "Date unavailable" }} {{ event.voicemail_time }}</p>
-      <p>Matched by {{ voicemail_matches[event.record_id] }} (possible match).</p>
-      <p>Caller ID: {{ event.caller_id or "Not provided" }} · Transcript phone: {{ event.extracted_phone or "Not detected" }}</p>
-      <a href="{{ url_for('transcript_detail', record_id=event.record_id) }}">View transcript</a>
-    </article>
+    <tr>
+      <td>{{ event.voicemail_date or event.received_date or event.email_date or event.source_created or "Date unavailable" }} {{ event.voicemail_time }}</td>
+      <td>Voicemail</td>
+      <td>{{ event.caller_id or "Not provided" }}</td>
+      <td>—</td>
+      <td>—</td>
+      <td>—</td>
+      <td>Matched by {{ voicemail_matches[event.record_id] }} (possible match).
+        Transcript phone: {{ event.extracted_phone or "Not detected" }}.
+        <a href="{{ url_for('transcript_detail', record_id=event.record_id) }}">View transcript</a></td>
+    </tr>
     {% endif %}
-  {% else %}
-    <p>No matching calls or voicemails. Imported records may be incomplete.</p>
   {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p>No matching calls or voicemails. Imported records may be incomplete.</p>
+  {% endif %}
   {% endif %}
 </body>
 </html>

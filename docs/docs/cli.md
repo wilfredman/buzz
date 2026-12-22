@@ -396,8 +396,9 @@ and upload it under **Call history → Import Bell call records**. Files must be
 UTF-8 Bell Detailed Call Reporting CSVs and no larger than 64 MiB. Imports are
 manual; repeat them to add later calls. The page shows the range of imported
 call timestamps and the last import time, not guaranteed coverage. Bell reports
-may have gaps or delayed records. Results are ordered by displayed wall-clock
-time because voicemail time zones may be unknown.
+may have gaps or delayed records. Call history and related calls appear in
+scrollable tables, oldest first by displayed wall-clock time because voicemail
+time zones may be unknown. Undated events appear last.
 
 The export does not contain a stable call ID. Repeated identical rows within an
 export are preserved; overlapping exports merge identical rows by occurrence
