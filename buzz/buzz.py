@@ -100,6 +100,11 @@ def main():
     logging.debug("cache_dir: %s", user_cache_dir("Buzz"))
     logging.debug("data_dir: %s", user_data_dir("Buzz"))
 
+    if len(sys.argv) > 1 and sys.argv[1] == "backup":
+        from buzz.backup import run_backup
+
+        sys.exit(run_backup(sys.argv[2:]))
+
     if len(sys.argv) > 1 and sys.argv[1] == "credentials":
         from buzz.store.credential_backup import run_credential_backup
 

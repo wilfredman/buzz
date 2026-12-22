@@ -8,7 +8,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, call
 
 import pytest
 
@@ -499,6 +499,106 @@ def test_reconnect_cancelled_before_stopping_services(monkeypatch, reconnect_tra
     tray.web.stop.assert_not_called()
     popen.assert_not_called()
     assert not tray.auth_paused
+
+
+def test_backup_pauses_services_and_resumes_after_completion(monkeypatch, reconnect_tray, tmp_path):
+    tray = reconnect_tray
+    tray.config = SimpleNamespace(output_directory=str(tmp_path / "source"))
+    tray.backup_future = None
+    tray.backup_action = MagicMock()
+    tray.restore_action = MagicMock()
+    tray.icon = MagicMock()
+    future = MagicMock()
+    future.done.return_value = True
+    tray.executor = MagicMock()
+    tray.executor.submit.return_value = future
+    monkeypatch.setattr(service_supervisor.QMessageBox, "information", MagicMock())
+
+    archive = tmp_path / "backup.zip"
+    tray._start_backup("backup", archive, tmp_path / "source")
+    assert tray.auth_paused
+    tray.listener.stop.assert_called_once()
+    tray.web.stop.assert_called_once()
+    tray.executor.submit.assert_called_once_with(
+        service_supervisor.create_backup, tmp_path / "source", archive
+    )
+    tray._finish_backup()
+    assert not tray.auth_paused
+    assert tray.backup_future is None
+    future.result.assert_called_once()
+    service_supervisor.QMessageBox.information.assert_called_once()
+
+
+def test_backup_stop_failure_never_starts_backup(reconnect_tray, tmp_path):
+    tray = reconnect_tray
+    tray.listener.stop.return_value = False
+    tray.executor = MagicMock()
+    tray._start_backup("backup", tmp_path / "backup.zip", tmp_path)
+    tray.executor.submit.assert_not_called()
+    assert not tray.auth_paused
+    assert tray.listener.restart_blocked
+    service_supervisor.QMessageBox.warning.assert_called_once()
+
+
+def test_restore_refuses_current_transcript_folder(reconnect_tray, tmp_path):
+    tray = reconnect_tray
+    tray.config = SimpleNamespace(output_directory=str(tmp_path))
+    tray.executor = MagicMock()
+    tray._start_backup("restore", tmp_path / "backup.zip", tmp_path)
+    tray.listener.stop.assert_not_called()
+    tray.executor.submit.assert_not_called()
+    service_supervisor.QMessageBox.warning.assert_called_once()
+
+
+def test_backup_tray_actions_choose_paths(monkeypatch, reconnect_tray, tmp_path):
+    tray = reconnect_tray
+    tray.config = SimpleNamespace(output_directory=str(tmp_path / "source"))
+    tray._start_backup = MagicMock()
+    archive = tmp_path / "backup.zip"
+    restored = tmp_path / "restored"
+    monkeypatch.setattr(
+        service_supervisor.QFileDialog, "getSaveFileName", lambda *args: (str(archive), "")
+    )
+    monkeypatch.setattr(
+        service_supervisor.QFileDialog, "getOpenFileName", lambda *args: (str(archive), "")
+    )
+    monkeypatch.setattr(
+        service_supervisor.QFileDialog, "getExistingDirectory", lambda *args: str(restored)
+    )
+    tray.backup_data()
+    tray.restore_data()
+    assert tray._start_backup.call_args_list == [
+        call("backup", archive, tmp_path / "source"),
+        call("restore", archive, restored),
+    ]
+
+
+def test_failed_backup_resumes_services_and_reports_error(monkeypatch, reconnect_tray):
+    tray = reconnect_tray
+    tray.auth_paused = True
+    tray.backup_future = MagicMock()
+    tray.backup_future.done.return_value = True
+    tray.backup_future.result.side_effect = ValueError("Invalid backup")
+    tray.backup_action = MagicMock()
+    tray.restore_action = MagicMock()
+    tray._finish_backup()
+    assert not tray.auth_paused
+    assert tray.backup_future is None
+    assert "Invalid backup" in service_supervisor.QMessageBox.warning.call_args.args[2]
+
+
+def test_backup_does_not_read_job_database_while_services_are_paused(monkeypatch, reconnect_tray):
+    tray = reconnect_tray
+    tray.auth_paused = True
+    tray.backup_future = MagicMock()
+    tray.backup_future.done.return_value = False
+    tray.next_job_check = 0
+    job_status = MagicMock()
+    monkeypatch.setattr(service_supervisor, "_job_status", job_status)
+    tray.tick()
+    job_status.assert_not_called()
+    tray.listener.tick.assert_not_called()
+    tray.web.tick.assert_not_called()
 
 
 def test_shutdown_kills_unresponsive_gmail_sign_in(reconnect_tray):

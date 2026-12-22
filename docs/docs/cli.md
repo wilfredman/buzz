@@ -144,6 +144,13 @@ Manager to another computer:
    ```
 
    The command requires all four credentials and refuses to overwrite a file.
+   For an installed copy, substitute the actual path to `Buzz.exe` and run:
+
+   ```powershell
+   $result = Start-Process -FilePath "C:\Program Files\Buzz\Buzz.exe" `
+     -ArgumentList 'credentials', 'export', '"E:\buzz-credentials.json"' -Wait -PassThru
+   if ($result.ExitCode -ne 0) { Write-Error "Credential export failed; see Buzz logs." }
+   ```
 3. Unlock the drive on the new computer. In the Buzz installer, select the
    backup file on the **Restore Buzz credentials** page. The installer imports
    the credentials into the Windows account that started it, replacing any
@@ -171,6 +178,41 @@ containing `caddy.exe` and its `LICENSE`; it defaults to
 On Windows,
 BitLocker Drive Encryption is available in Pro, Enterprise, and Education
 editions; see [Microsoft's BitLocker instructions](https://support.microsoft.com/en-us/windows/security/encryption/bitlocker-drive-encryption).
+
+### Back up and restore voicemail data
+
+The Buzz services tray menu has **Back up data** and **Restore data**. The backup
+contains every file and subfolder in the configured transcript folder, including
+transcripts, CDRs, follow-up notes and priorities, and Gmail processing state.
+It may also include unrelated files in that folder. Files outside it, Buzz
+configuration, and credentials are not included. Back up credentials separately
+as described above and note the Google Cloud project ID, website username, topic,
+subscription, and any customized service settings.
+Absolute source-audio paths recorded in transcripts still point to the original
+computer after restoring to a different folder.
+
+1. Unlock an encrypted drive. The ZIP is not encrypted by Buzz and contains
+   sensitive information; do not save it to an unencrypted location.
+2. Stop any other programs or computers that write to the transcript folder.
+   In the Buzz tray menu, choose **Back up data**, select a new ZIP on the
+   encrypted drive, and confirm. The listener and website pause during backup;
+   an active transcription may be interrupted. Wait for the completion message.
+3. On the new computer, unlock the drive and run the Buzz installer. Restore
+   credentials as described above, select **Configure voicemail services**, and
+   choose an empty transcript folder. On **Restore Buzz data**, select the ZIP.
+   Data is restored before the listener and website start; a failed restore
+   prevents services from being configured.
+4. Confirm the restored messages, follow-ups, and call-history metrics before
+   relying on the new installation. Do not run listeners on both computers
+   against the same subscription simultaneously.
+
+To restore outside installation, choose **Restore data** in the tray and select
+an empty folder outside the current transcript folder. Existing data is never
+overwritten. The current services continue using their existing folder. To use
+the restored data, stop the services, rerun the installer, select **Configure
+voicemail services**, choose the restored folder, and leave **Restore Buzz data**
+blank. The ZIP does not include credentials; it and the encrypted drive remain
+sensitive after restore.
 
 ### `gmail`
 

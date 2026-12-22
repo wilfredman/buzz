@@ -11,6 +11,8 @@ import subprocess
 import sys
 import time
 import uuid
+import zipfile
+import zlib
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import dataclass
@@ -20,9 +22,10 @@ import psutil
 from platformdirs import user_data_dir, user_log_dir
 from PyQt6.QtCore import QLockFile, QTimer, QUrl
 from PyQt6.QtGui import QDesktopServices, QIcon
-from PyQt6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
+from PyQt6.QtWidgets import QApplication, QFileDialog, QMenu, QMessageBox, QSystemTrayIcon
 
 from buzz.assets import get_path
+from buzz.backup import create_backup, restore_backup
 from buzz.gmail_engine import GmailEngine
 from buzz.locale import _
 from buzz.store.keyring_store import get_secret
@@ -434,6 +437,9 @@ class ServiceTray:
         self.auth_cwd = cwd
         self.auth_process: subprocess.Popen | None = None
         self.auth_paused = False
+        self.backup_future: Future[None] | None = None
+        self.backup_kind = ""
+        self.backup_directory: Path | None = None
         self.next_health_check = 0.0
         self.web_failures = 0
         self.last_attention: dict[str, bool] = {}
@@ -453,6 +459,8 @@ class ServiceTray:
         self.jobs_detail = _("Not initialized")
         self.menu.addSeparator()
         self.auth_action = self.menu.addAction(_("Reconnect Gmail"), self.reconnect_gmail)
+        self.backup_action = self.menu.addAction(_("Back up data"), self.backup_data)
+        self.restore_action = self.menu.addAction(_("Restore data"), self.restore_data)
         self.menu.addAction(_("Open transcript website"), self.open_website)
         self.menu.addAction(_("Open service logs"), self.open_logs)
         self.menu.addSeparator()
@@ -469,6 +477,7 @@ class ServiceTray:
     def tick(self) -> None:
         now = time.monotonic()
         self._finish_gmail_reauthorization()
+        self._finish_backup()
         for service in self.services:
             if self.auth_paused and service in (self.listener, self.web):
                 continue
@@ -489,7 +498,11 @@ class ServiceTray:
             and self.listener.process.poll() is None
         )
         if self.auth_paused:
-            watch_detail, watch_attention = _("Waiting for Gmail sign-in"), False
+            watch_detail, watch_attention = (
+                _("Paused for backup or restore")
+                if getattr(self, "backup_future", None) is not None
+                else _("Waiting for Gmail sign-in")
+            ), False
         else:
             watch_detail, watch_attention = _watch_status(
                 self.watch_status_path, running, now - self.listener.started_at
@@ -503,7 +516,7 @@ class ServiceTray:
             )
         self.last_attention["Gmail watch"] = watch_attention
         self._finish_health_checks(now)
-        if now >= self.next_job_check:
+        if now >= self.next_job_check and getattr(self, "backup_future", None) is None:
             self.next_job_check = now + 10
             self.jobs_detail, jobs_attention, rate_limited = _job_status(
                 self.config.output_directory
@@ -689,7 +702,119 @@ class ServiceTray:
             message = _("Gmail sign-in did not complete. See Buzz logs for details.")
         self.icon.showMessage(_("Reconnect Gmail"), message)
 
+    def backup_data(self) -> None:
+        if self.auth_paused:
+            return
+        archive = QFileDialog.getSaveFileName(
+            None, _("Save Buzz backup"), "buzz-backup.zip", _("ZIP files (*.zip)")
+        )[0]
+        if archive:
+            self._start_backup("backup", Path(archive), Path(self.config.output_directory))
+
+    def restore_data(self) -> None:
+        if self.auth_paused:
+            return
+        archive = QFileDialog.getOpenFileName(
+            None, _("Select Buzz backup"), "", _("ZIP files (*.zip)")
+        )[0]
+        if not archive:
+            return
+        directory = QFileDialog.getExistingDirectory(None, _("Select an empty restore folder"))
+        if directory:
+            self._start_backup("restore", Path(archive), Path(directory))
+
+    def _start_backup(self, kind: str, archive: Path, directory: Path) -> None:
+        if self.auth_paused:
+            return
+        if kind == "restore":
+            current = Path(self.config.output_directory).resolve()
+            target = directory.resolve()
+            if target.is_relative_to(current) or current.is_relative_to(target):
+                QMessageBox.warning(
+                    None, _("Restore data"),
+                    _("Choose an empty folder outside the current transcript folder."),
+                )
+                return
+        answer = QMessageBox.question(
+            None, _("Buzz backup"),
+            _("The listener and website will pause; an active transcription may be interrupted. "
+              "Stop any other programs using the transcript folder. Backups contain every file "
+              "in that folder, are not encrypted, and must be kept on encrypted storage. "
+              "Credentials are backed up separately. Continue?"),
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        services = (self.listener, self.web)
+        if any(service.restart_blocked for service in services):
+            QMessageBox.warning(
+                None, _("Buzz backup"), _("A service could not be stopped previously."),
+            )
+            return
+        self.auth_paused = True
+        for service in services:
+            if not service.stop():
+                service.restart_blocked = True
+                service.detail = _("Could not stop; restart blocked")
+                service.attention = True
+                self._resume_after_gmail_sign_in()
+                QMessageBox.warning(
+                    None, _("Buzz backup"),
+                    _("Could not stop {service}; no backup or restore was started.").format(
+                        service=service.name
+                    ),
+                )
+                return
+        try:
+            operation = create_backup if kind == "backup" else restore_backup
+            arguments = (directory, archive) if kind == "backup" else (archive, directory)
+            self.backup_future = self.executor.submit(operation, *arguments)
+        except RuntimeError as exc:
+            logging.exception("Could not start backup or restore")
+            self._resume_after_gmail_sign_in()
+            QMessageBox.warning(None, _("Buzz backup"), str(exc))
+            return
+        self.backup_kind = kind
+        self.backup_directory = directory
+        self.auth_action.setEnabled(False)
+        self.backup_action.setEnabled(False)
+        self.restore_action.setEnabled(False)
+        self.icon.showMessage(_("Buzz backup"), _("Backup or restore is running."))
+
+    def _finish_backup(self) -> None:
+        future = getattr(self, "backup_future", None)
+        if future is None or not future.done():
+            return
+        self.backup_future = None
+        self.backup_action.setEnabled(True)
+        self.restore_action.setEnabled(True)
+        self._resume_after_gmail_sign_in()
+        try:
+            future.result()
+        except (
+            OSError, ValueError, RuntimeError, OverflowError,
+            zipfile.BadZipFile, zipfile.LargeZipFile, zlib.error,
+        ) as exc:
+            logging.exception("Buzz backup or restore failed")
+            QMessageBox.warning(None, _("Buzz backup"), str(exc))
+            return
+        if self.backup_kind == "restore":
+            QMessageBox.information(
+                None, _("Restore complete"),
+                _("Data was restored to {directory}. To use it, rerun the installer, "
+                  "configure services with this folder, and skip data restore. "
+                  "Current services will continue using their existing folder.").format(
+                      directory=self.backup_directory
+                  ),
+            )
+        else:
+            QMessageBox.information(None, _("Backup complete"), _("Buzz data was backed up."))
+
     def quit(self) -> None:
+        if self.backup_future is not None:
+            QMessageBox.warning(
+                None, _("Buzz backup"), _("Wait for backup or restore to finish before quitting."),
+            )
+            return
         answer = QMessageBox.question(
             None, _("Stop Buzz services"),
             _("Stop the listener and web server? An active transcription may be interrupted."),

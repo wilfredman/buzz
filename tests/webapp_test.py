@@ -14,8 +14,10 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 
 from buzz import webapp
+from buzz.backup import create_backup, restore_backup
 from buzz.call_history import FIELDS, CallHistory
 from buzz.gmail import GmailError
+from buzz.gmail_job_queue import GmailJobQueue
 from buzz.transcript_text import extract_voicemail_names
 from buzz.webapp import create_app, load_transcripts, parse_transcript
 
@@ -112,6 +114,40 @@ def test_storage_metrics_counts_records_and_preserves_navigation(tmp_path):
     assert metric(result, "Total CDR records") == "3"
     assert f"{store.path.stat().st_size:,} bytes" in result
     assert "including calls hidden by the autoattendant filter" in result
+
+
+def test_restored_data_preserves_voicemails_followup_and_call_history(tmp_path):
+    source = tmp_path / "source"
+    source.mkdir()
+    transcript = source / "message.txt"
+    transcript.write_text(
+        "Voicemail date: November 05, 2026\nCaller ID: 4165550101\n\n"
+        "Transcript:\nMessage.",
+        encoding="utf-8",
+    )
+    store = CallHistory(str(source))
+    store.import_csv(_call_csv({"Caller": "4165550101"}))
+    queue = GmailJobQueue(source / ".gmail-history.jobs.sqlite3")
+    queue.enqueue("history", "123")
+    app = create_app(str(source), "admin", "secret")
+    client = _logged_in(app)
+    record = parse_transcript(transcript)
+    assert client.post(f"/transcript/{record.record_id}/followup", data={
+        "followup_token": webapp._action_token(app, record.record_id, "followup"),
+        "status": "in_progress", "note": "Call back.",
+    }).status_code == 302
+    archive = tmp_path / "backup.zip"
+    create_backup(source, archive)
+    restored = tmp_path / "restored"
+    restore_backup(archive, restored)
+
+    client = _logged_in(create_app(str(restored), "admin", "secret"))
+    page = client.get("/?date=2026-11-05").data
+    assert b"Message." in page
+    assert b"Follow-up: In progress" in page
+    assert b"Call back." in page
+    assert b"1 imported calls" in client.get("/calls?phone=4165550101").data
+    assert GmailJobQueue(restored / ".gmail-history.jobs.sqlite3").claim(10**12) is not None
 
 
 def test_call_history_search_and_voicemail_links(tmp_path):

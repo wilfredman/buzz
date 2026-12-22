@@ -64,7 +64,9 @@ var
   ServiceOptionsPage: TInputOptionWizardPage;
   ServiceSettingsPage: TInputQueryWizardPage;
   ServiceDirectoryPage: TInputDirWizardPage;
+  DataRestorePage: TInputFileWizardPage;
   CredentialImportOK: Boolean;
+  DataRestoreOK: Boolean;
 
 procedure InitializeWizard;
 begin
@@ -105,12 +107,21 @@ begin
   );
   ServiceDirectoryPage.Add('Transcript folder:');
   ServiceDirectoryPage.Values[0] := ExpandConstant('{userdocs}\Buzz Transcripts');
+  DataRestorePage := CreateInputFilePage(
+    ServiceDirectoryPage.ID, 'Restore Buzz data',
+    'Optionally restore a Buzz data backup before starting services.',
+    'Select a Buzz backup ZIP, or leave this blank to skip. The selected ' +
+    'transcript folder must be empty. Credentials are restored separately.'
+  );
+  DataRestorePage.Add('Data backup:', 'ZIP files|*.zip|All files|*.*', '.zip');
+  DataRestoreOK := True;
 end;
 
 function ShouldSkipPage(PageID: Integer): Boolean;
 begin
   Result := ((PageID = ServiceSettingsPage.ID) or
-    (PageID = ServiceDirectoryPage.ID)) and not ServiceOptionsPage.Values[0];
+    (PageID = ServiceDirectoryPage.ID) or (PageID = DataRestorePage.ID)) and
+    not ServiceOptionsPage.Values[0];
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
@@ -199,6 +210,34 @@ begin
       MsgBox('Voicemail services were not configured because credential import failed.', mbError, MB_OK)
     else
     begin
+      if DataRestorePage.Values[0] <> '' then
+      begin
+        repeat
+          Started := ExecAsOriginalUser(
+            ExpandConstant('{app}\Buzz.exe'),
+            'backup restore --archive ' + AddQuotes(DataRestorePage.Values[0]) +
+            ' --directory ' + AddQuotes(ServiceDirectoryPage.Values[0]),
+            '', SW_HIDE, ewWaitUntilTerminated, ResultCode
+          );
+          if Started and (ResultCode = 0) then
+            Break;
+          if MsgBox(
+            'Data restore failed. Stop any running Buzz services, ensure the transcript ' +
+            'folder is empty, and check that the backup is valid and accessible. ' +
+            'See Buzz logs for details. Choose Retry or Cancel.',
+            mbError, MB_RETRYCANCEL
+          ) = IDCANCEL then
+          begin
+            DataRestoreOK := False;
+            Break;
+          end;
+        until False;
+      end;
+      if not DataRestoreOK then
+      begin
+        MsgBox('Voicemail services were not configured because data restore failed.', mbError, MB_OK);
+        Exit;
+      end;
       SetupArgs := 'setup-services --project-id ' + AddQuotes(ServiceSettingsPage.Values[0]) +
         ' --web-username ' + AddQuotes(ServiceSettingsPage.Values[1]) +
         ' --topic ' + AddQuotes(ServiceSettingsPage.Values[2]) +
