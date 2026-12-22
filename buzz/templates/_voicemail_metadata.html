@@ -27,7 +27,7 @@
           <strong>CallerID:</strong> {{ record.caller_id or "Not provided" }}<br>
           <strong>Phone:</strong> {{ record.extracted_phone or "Not detected" }}
           {% if show_list_actions and call_history_numbers.get(record.record_id) %}
-          <br><a href="{{ url_for('calls', phone=call_history_numbers[record.record_id]) }}">Call history</a>
+          <br><a href="{{ url_for('calls', phone=call_history_numbers[record.record_id], **call_history_return_args) }}">Call history</a>
           {% endif %}
         </td>
         <td>
@@ -46,7 +46,7 @@
           </a>
           {% set caller_history_number = call_history_caller_numbers.get(record.record_id) %}
           {% if caller_history_number %}
-          <a class="details-link" href="{{ url_for('calls', phone=caller_history_number) }}"
+          <a class="details-link" href="{{ url_for('calls', phone=caller_history_number, **call_history_return_args) }}"
              aria-label="View call history for Caller ID" title="View call history for Caller ID">
           {% else %}
           {% if not record.caller_number %}

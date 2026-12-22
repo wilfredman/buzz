@@ -901,6 +901,9 @@ def create_app(
             date_to=date_to,
             followup_status=followup_status,
             filter_args=filter_args,
+            call_history_return_args=_call_history_return_args({
+                **_calendar_query_args(), "date": date, "month": month,
+            }),
             total=total,
             call_history_numbers={
                 record.record_id: _call_history_number(record, business_lines)
@@ -946,6 +949,8 @@ def create_app(
             )
             for label, number in _call_history_numbers(record, business_lines)
         ]
+        calendar_args = _calendar_query_args()
+        call_history_calendar_args = _call_history_calendar_args() or calendar_args
         return render_template(
             "transcript_detail.html",
             record=record,
@@ -957,7 +962,8 @@ def create_app(
                 app, record.record_id, "reprocess"
             ),
             gmail_message_id=record.gmail_message_id,
-            calendar_args=_calendar_query_args(),
+            calendar_args=calendar_args,
+            call_history_return_args=_call_history_return_args(call_history_calendar_args),
         )
 
     @app.get("/calls")
@@ -989,10 +995,13 @@ def create_app(
             )
             events.sort(key=lambda event: event[0], reverse=call_sort_order == "newest")
             events.sort(key=lambda event: event[0] == datetime.datetime.min)
+        calendar_args = _call_history_calendar_args()
         return render_template(
             "call_history.html",
             phone=raw_number, events=events, voicemail_matches=voicemail_matches,
             call_sort_order=call_sort_order,
+            calendar_args=calendar_args,
+            call_history_return_args=_call_history_return_args(calendar_args),
             business_lines=business_lines,
             business_line_labels=BUSINESS_LINE_LABELS,
             summary=call_history.summary(),
@@ -1013,7 +1022,7 @@ def create_app(
         except ValueError as exc:
             return Response(str(exc), status=400)
         flash(f"Imported {added} new call records from {total} rows.")
-        return redirect(url_for("calls"))
+        return redirect(url_for("calls", **_call_history_return_args(_call_history_calendar_args())))
 
     @app.post("/calls/business-lines")
     def update_business_lines():
@@ -1027,7 +1036,7 @@ def create_app(
         except ValueError as exc:
             return Response(str(exc), status=400)
         flash("Business lines saved.")
-        return redirect(url_for("calls"))
+        return redirect(url_for("calls", **_call_history_return_args(_call_history_calendar_args())))
 
     @app.post("/transcript/<record_id>/priority")
     def update_priority(record_id: str):
@@ -1254,16 +1263,31 @@ def _call_history_sort_order() -> str:
     return value
 
 
+CALENDAR_QUERY_KEYS = (
+    "date", "month", "q", "phone", "gmail_id", "sort",
+    "priority", "date_from", "date_to", "followup",
+    "caller", "phone_day",
+)
+
+
 def _calendar_query_args() -> dict[str, str]:
     return {
         key: request.args[key]
-        for key in (
-            "date", "month", "q", "phone", "gmail_id", "sort",
-            "priority", "date_from", "date_to", "followup",
-            "caller", "phone_day",
-        )
+        for key in CALENDAR_QUERY_KEYS
         if key in request.args
     }
+
+
+def _call_history_calendar_args() -> dict[str, str]:
+    return {
+        key: request.args[f"return_{key}"]
+        for key in CALENDAR_QUERY_KEYS
+        if f"return_{key}" in request.args
+    }
+
+
+def _call_history_return_args(calendar_args: dict[str, str]) -> dict[str, str]:
+    return {f"return_{key}": value for key, value in calendar_args.items()}
 
 
 def _message_filters() -> tuple[str, str, str, str]:

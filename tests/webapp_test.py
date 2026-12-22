@@ -137,6 +137,148 @@ def test_call_history_search_and_voicemail_links(tmp_path):
     ).data
 
 
+@pytest.mark.parametrize("sort_order", ["newest", "oldest"])
+def test_transcript_returns_to_originating_call_history(tmp_path, sort_order):
+    (tmp_path / "message.txt").write_text(
+        "Caller ID: 4165550101\n\nTranscript:\nMessage.", encoding="utf-8"
+    )
+    store = CallHistory(str(tmp_path))
+    store.save_business_lines({"Autoattendant": "9055550100"})
+    app = create_app(str(tmp_path), "admin", "secret")
+    client = _logged_in(app)
+    phone = "+1 (416) 555-0101"
+    page = client.get("/calls", query_string={"phone": phone, "call_sort": sort_order})
+    link = re.search(r'href="([^"]+)">View transcript</a>', page.get_data(as_text=True))
+    assert link is not None
+    detail = client.get(html.unescape(link.group(1))).get_data(as_text=True)
+    back = re.search(r'href="([^"]+)">← Back to call history</a>', detail)
+    assert back is not None
+    back_url = html.unescape(back.group(1))
+    assert urlsplit(back_url).path == "/calls"
+    assert parse_qs(urlsplit(back_url).query) == {"phone": [phone], "call_sort": [sort_order]}
+    returned = client.get(back_url).get_data(as_text=True)
+    assert f'name="phone" value="{phone}"' in returned
+    assert f'<option value="{sort_order}" selected>' in returned
+    assert "View transcript" in returned
+
+    other_sort = "oldest" if sort_order == "newest" else "newest"
+    form = re.search(r'<form method="get" action="([^"]+)">(.*?)</form>', detail, re.S)
+    assert form is not None
+    hidden = dict(re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)">', form.group(2)))
+    hidden = {key: html.unescape(value) for key, value in hidden.items()}
+    changed = client.get(html.unescape(form.group(1)), query_string={
+        **hidden, "call_sort": other_sort,
+    }).get_data(as_text=True)
+    assert f'href="{html.escape(back_url, quote=True)}">← Back to call history</a>' in changed
+
+    record = parse_transcript(tmp_path / "message.txt")
+    direct = client.get(
+        f"/transcript/{record.record_id}?date=2026-12-21&sort=oldest"
+    ).get_data(as_text=True)
+    assert 'href="/?date=2026-12-21&amp;sort=oldest">← Back to transcripts</a>' in direct
+
+
+@pytest.mark.parametrize("entry", ["header", "message"])
+def test_call_history_returns_to_originating_calendar_after_transcript(tmp_path, entry):
+    (tmp_path / "message.txt").write_text(
+        "Voicemail date: November 05, 2026\nCaller ID: 4165550101\n\n"
+        "Transcript:\nMessage.",
+        encoding="utf-8",
+    )
+    store = CallHistory(str(tmp_path))
+    store.save_business_lines({"Autoattendant": "9055550100"})
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+
+    def link(page, pattern):
+        match = re.search(pattern, page)
+        assert match is not None
+        return html.unescape(match.group(1))
+
+    page = client.get(
+        "/?date=2026-11-05&month=2026-11&sort=oldest&q=message"
+    ).get_data(as_text=True)
+    if entry == "header":
+        history_url = link(page, r'href="([^"]+)">Call history</a>')
+    else:
+        history_url = link(page, r'href="([^"]+)"\s+aria-label="View call history for Caller ID"')
+    history = client.get(history_url).get_data(as_text=True)
+    search_form = re.search(r'<form method="get" action="([^"]+)">(.*?)</form>', history, re.S)
+    assert search_form is not None
+    fields = dict(re.findall(
+        r'<input type="hidden" name="([^"]+)" value="([^"]*)">', search_form.group(2)
+    ))
+    fields = {key: html.unescape(value) for key, value in fields.items()}
+    fields["phone"] = "4165550101"
+    history = client.get(html.unescape(search_form.group(1)), query_string=fields).get_data(as_text=True)
+    sort_form = re.search(
+        r'<form method="get" action="([^"]+)">\s*<input type="hidden" name="phone"(.*?)</form>',
+        history, re.S,
+    )
+    assert sort_form is not None
+    fields.update(dict(re.findall(
+        r'<input type="hidden" name="([^"]+)" value="([^"]*)">', sort_form.group(2)
+    )))
+    fields["call_sort"] = "oldest"
+    history = client.get(html.unescape(sort_form.group(1)), query_string=fields).get_data(as_text=True)
+    detail_url = link(history, r'href="([^"]+)">View transcript</a>')
+    detail = client.get(detail_url).get_data(as_text=True)
+    detail_form = re.search(r'<form method="get" action="([^"]+)">(.*?)</form>', detail, re.S)
+    assert detail_form is not None
+    detail_fields = dict(re.findall(
+        r'<input type="hidden" name="([^"]+)" value="([^"]*)">', detail_form.group(2)
+    ))
+    detail_fields = {key: html.unescape(value) for key, value in detail_fields.items()}
+    detail_fields["call_sort"] = "newest"
+    detail = client.get(
+        html.unescape(detail_form.group(1)), query_string=detail_fields
+    ).get_data(as_text=True)
+    history_url = link(detail, r'href="([^"]+)">← Back to call history</a>')
+    history = client.get(history_url).get_data(as_text=True)
+    assert '<option value="oldest" selected>' in history
+    calendar_url = link(history, r'href="([^"]+)">← Back to transcripts</a>')
+    returned = client.get(calendar_url).get_data(as_text=True)
+    assert "Messages for 2026-11-05" in returned
+    assert "Message." in returned
+    assert parse_qs(urlsplit(calendar_url).query)["sort"] == ["oldest"]
+    assert parse_qs(urlsplit(calendar_url).query)["q"] == ["message"]
+
+
+def test_call_history_preserves_caller_and_phone_filters_through_updates(tmp_path):
+    app = create_app(str(tmp_path), "admin", "secret")
+    client = _logged_in(app)
+    page = client.get(
+        "/?date=2026-11-05&caller=4165550101&phone=4165550101&sort=oldest"
+    ).get_data(as_text=True)
+    match = re.search(r'href="([^"]+)">Call history</a>', page)
+    assert match is not None
+    history_url = html.unescape(match.group(1))
+    for endpoint, data in (
+        ("business-lines", {
+            "csrf_token": webapp._action_token(app, "global", "business-lines"),
+            "Autoattendant": "9055550100",
+        }),
+        ("import", {
+            "csrf_token": webapp._action_token(app, "global", "import-calls"),
+            "csv": (io.BytesIO(_call_csv({})), "calls.csv"),
+        }),
+    ):
+        query = urlsplit(history_url).query
+        response = client.post(f"/calls/{endpoint}?{query}", data=data)
+        assert response.status_code == 302
+        history_url = response.location
+
+    history = client.get(history_url + "&phone=6475550102").get_data(as_text=True)
+    match = re.search(r'href="([^"]+)">← Back to transcripts</a>', history)
+    assert match is not None
+    calendar_url = html.unescape(match.group(1))
+    args = parse_qs(urlsplit(calendar_url).query)
+    assert args["date"] == ["2026-11-05"]
+    assert args["caller"] == ["4165550101"]
+    assert args["phone"] == ["4165550101"]
+    assert args["sort"] == ["oldest"]
+    assert b"Messages linked to 4165550101" in client.get(calendar_url).data
+
+
 def test_call_history_rejects_business_number_as_voicemail_caller(tmp_path):
     (tmp_path / "message.txt").write_text(
         "Caller ID: 9055550100\nExtracted phone: 9055550101\n\nTranscript:\nMessage.",
@@ -187,13 +329,13 @@ def test_message_call_history_button_uses_only_valid_external_caller_id(tmp_path
     assert actions.index('aria-label="View transcript details"') < actions.index(
         'aria-label="View call history for Caller ID"'
     )
-    assert 'href="/calls?phone=4165550101"' in actions
+    assert 'href="/calls?phone=4165550101&amp;' in actions
     assert "6475550101" not in actions
     assert b'name="phone" value="4165550101"' in client.get("/calls?phone=4165550101").data
 
     no_caller = message_row("no-caller.txt", page)
     assert 'aria-label="Call history unavailable: Caller ID is unavailable."' in no_caller
-    assert 'href="/calls?phone=6475550102"' in no_caller
+    assert 'href="/calls?phone=6475550102&amp;' in no_caller
     business = message_row("business.txt", page)
     assert 'aria-label="Call history unavailable: Caller ID is a configured business line."' in business
     assert 'href="/calls?phone=9055550100"' not in business

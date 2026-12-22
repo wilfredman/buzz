@@ -28,11 +28,12 @@
   </style>
 </head>
 <body>
-  <p><a href="{{ url_for('index') }}">← Back to transcripts</a></p>
+  <p><a href="{{ url_for('index', **calendar_args) }}">← Back to transcripts</a></p>
   <h1>Call history</h1>
   {% for message in get_flashed_messages() %}<p role="status">{{ message }}</p>{% endfor %}
   <section>
     <form method="get" action="{{ url_for('calls') }}">
+      {% for key, value in call_history_return_args.items() %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
       <label>Phone number <input type="tel" name="phone" value="{{ phone }}" required></label>
       <input type="hidden" name="call_sort" value="{{ call_sort_order }}">
       <button type="submit">Search</button>
@@ -47,7 +48,7 @@
   <details {% if not business_lines %}open{% endif %}>
     <summary>Business lines</summary>
     <p>Configure your business numbers to prevent them being used as callers on voicemail links.</p>
-    <form method="post" action="{{ url_for('update_business_lines') }}">
+    <form method="post" action="{{ url_for('update_business_lines', **call_history_return_args) }}">
       <input type="hidden" name="csrf_token" value="{{ business_token }}">
       {% for label in business_line_labels %}
       <label>{{ label }} <input type="tel" name="{{ label }}" value="{{ business_lines.get(label, '') }}"></label>
@@ -60,7 +61,7 @@
     <p>Import a Detailed Call Reporting CSV. Repeated identical rows are retained; overlapping
       exports are merged by their contents and occurrence count. Identical calls in different
       exports cannot be distinguished and may be merged; changed call records may appear twice.</p>
-    <form method="post" action="{{ url_for('import_calls') }}" enctype="multipart/form-data">
+    <form method="post" action="{{ url_for('import_calls', **call_history_return_args) }}" enctype="multipart/form-data">
       <input type="hidden" name="csrf_token" value="{{ import_token }}">
       <label>Bell CSV <input type="file" name="csv" accept=".csv,text/csv" required></label>
       <button type="submit">Import</button>
@@ -70,6 +71,7 @@
   <h2>Results for {{ phone }}</h2>
   <form method="get" action="{{ url_for('calls') }}">
     <input type="hidden" name="phone" value="{{ phone }}">
+    {% for key, value in call_history_return_args.items() %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
     <label>Sort calls
       <select name="call_sort" onchange="this.form.requestSubmit()">
         <option value="newest" {% if call_sort_order == 'newest' %}selected{% endif %}>Newest first</option>
@@ -100,7 +102,7 @@
       <td>—</td>
       <td>Matched by {{ voicemail_matches[event.record_id] }} (possible match).
         Transcript phone: {{ event.extracted_phone or "Not detected" }}.
-        <a href="{{ url_for('transcript_detail', record_id=event.record_id, call_sort=call_sort_order) }}">View transcript</a></td>
+        <a href="{{ url_for('transcript_detail', record_id=event.record_id, call_sort=call_sort_order, call_history_phone=phone, call_history_sort=call_sort_order, **call_history_return_args) }}">View transcript</a></td>
     </tr>
     {% endif %}
   {% endfor %}

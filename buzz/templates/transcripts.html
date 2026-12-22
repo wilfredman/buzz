@@ -583,7 +583,7 @@
         </div>
       </div>
       <nav class="header-actions" aria-label="Account options">
-        <a class="settings-button" href="{{ url_for('calls') }}">Call history</a>
+        <a class="settings-button" href="{{ url_for('calls', **call_history_return_args) }}">Call history</a>
         <a class="settings-button" href="{{ url_for('settings', date=date, month=month, q=query, phone=phone, gmail_id=gmail_id, sort=sort_order, **filter_args) }}">Settings</a>
         <form class="logout-form" method="post" action="{{ url_for('logout') }}">
           <input type="hidden" name="csrf_token" value="{{ logout_token }}">

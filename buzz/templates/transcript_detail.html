@@ -27,7 +27,13 @@
   </style>
 </head>
 <body>
+  {% set call_history_phone = request.args.get('call_history_phone', '') %}
+  {% set call_history_sort = request.args.get('call_history_sort', call_sort_order) %}
+  {% if call_history_phone %}
+  <p><a href="{{ url_for('calls', phone=call_history_phone, call_sort=call_history_sort, **call_history_return_args) }}">← Back to call history</a></p>
+  {% else %}
   <p><a href="{{ url_for('index', **calendar_args) }}">← Back to transcripts</a></p>
+  {% endif %}
   <h1>{{ record.filename }}</h1>
   <dl>
     {% if record.source_file %}<dt>Source file</dt><dd>{{ record.source_file }}</dd>{% endif %}
@@ -48,6 +54,11 @@
     Calls received by the configured autoattendant are hidden.</p>
   <form method="get" action="{{ url_for('transcript_detail', record_id=record.record_id) }}">
     {% for key, value in calendar_args.items() %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+    {% if call_history_phone %}
+    <input type="hidden" name="call_history_phone" value="{{ call_history_phone }}">
+    <input type="hidden" name="call_history_sort" value="{{ call_history_sort }}">
+    {% for key, value in call_history_return_args.items() %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+    {% endif %}
     <label>Sort calls
       <select name="call_sort" onchange="this.form.requestSubmit()">
         <option value="newest" {% if call_sort_order == 'newest' %}selected{% endif %}>Newest first</option>
@@ -58,7 +69,7 @@
   </form>
   {% for label, number, related_calls in related_call_groups %}
     <h3>{{ label }}: {{ number }}</h3>
-    <p><a href="{{ url_for('calls', phone=number, call_sort=call_sort_order) }}">View full call history</a></p>
+    <p><a href="{{ url_for('calls', phone=number, call_sort=call_sort_order, **call_history_return_args) }}">View full call history</a></p>
     {% if related_calls %}
     <div class="call-table-pane" role="region" aria-label="Related calls for {{ label }} {{ number }}" tabindex="0">
       <table class="call-table" aria-label="Related calls">
@@ -75,7 +86,7 @@
     {% endif %}
   {% endfor %}
   {% elif not business_lines_configured %}
-  <p><a href="{{ url_for('calls') }}">Configure business lines</a> to see related calls.</p>
+  <p><a href="{{ url_for('calls', **call_history_return_args) }}">Configure business lines</a> to see related calls.</p>
   {% else %}
   <p>No usable external caller number is available.</p>
   {% endif %}
