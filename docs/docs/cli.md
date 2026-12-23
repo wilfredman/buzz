@@ -467,14 +467,15 @@ database with the transcripts, stopping the web app first for a consistent
 copy, and protect it like the transcripts.
 Use **Metrics** beside Settings to see the number of indexed transcript files,
 incoming and outgoing CDRs, total CDR records, and the SQLite CDR database file
-size. Call counts include records hidden by the autoattendant filter, and a
-transfer can contribute more than one incoming record. The database size does
-not include transcript or audio files. With both the
+size. CDR counts include records hidden by the autoattendant filter, and
+multiple records can represent one call. The database size does not include
+transcript or audio files. With both the
 autoattendant and receptionist numbers configured, Metrics also estimates
-autoattendant-only calls and calls transferred to the receptionist. It pairs
-receiving records with the same displayed start time (ignoring time zones) once,
-counting each pair as one transferred call and unmatched autoattendant records
-as autoattendant-only.
+autoattendant-only calls and calls transferred to the receptionist. Incoming
+records to the autoattendant with the same caller and displayed end time are
+treated as one call. These are paired by end time (ignoring time zones) with
+outgoing records from the autoattendant to the receptionist, counting each pair
+once and unmatched incoming calls as autoattendant-only.
 These are estimates: simultaneous unrelated calls and incomplete imports can
 cause incorrect matches or missed transfers.
 Each message retains its own priority and follow-up. Groups containing elevated

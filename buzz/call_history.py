@@ -170,19 +170,30 @@ class CallHistory:
             if not autoattendant or not receptionist:
                 return None
             only, transferred = db.execute(
-                """WITH counts AS (
-                       SELECT start_time,
-                           count(CASE WHEN receiving_number = ? THEN 1 END) AS auto_calls,
-                           count(CASE WHEN receiving_number = ? THEN 1 END) AS reception_calls
+                """WITH auto_legs AS (
+                       SELECT DISTINCT
+                           coalesce(nullif(caller_number, ''), json_extract(data, '$."Caller"'))
+                               AS caller,
+                           substr(json_extract(data, '$."End time"'), 1, 20) COLLATE NOCASE
+                               AS end_time
                        FROM calls
                        WHERE json_extract(data, '$."Calling/Receiving"') = 'Receiving'
-                           AND receiving_number IN (?, ?)
-                       GROUP BY start_time
+                           AND receiving_number = ?
+                   ), auto_counts AS (
+                       SELECT end_time, count(*) AS auto_calls
+                       FROM auto_legs GROUP BY end_time
+                   ), reception_counts AS (
+                       SELECT substr(json_extract(data, '$."End time"'), 1, 20)
+                           COLLATE NOCASE AS end_time, count(*) AS reception_calls
+                       FROM calls
+                       WHERE json_extract(data, '$."Calling/Receiving"') = 'Calling'
+                           AND caller_number = ? AND receiving_number = ?
+                       GROUP BY end_time
                    )
-                   SELECT coalesce(sum(max(auto_calls - reception_calls, 0)), 0),
-                       coalesce(sum(min(auto_calls, reception_calls)), 0)
-                   FROM counts""",
-                (autoattendant, receptionist, autoattendant, receptionist),
+                   SELECT coalesce(sum(max(auto_calls - coalesce(reception_calls, 0), 0)), 0),
+                       coalesce(sum(min(auto_calls, coalesce(reception_calls, 0))), 0)
+                   FROM auto_counts LEFT JOIN reception_counts USING (end_time)""",
+                (autoattendant, autoattendant, receptionist),
             ).fetchone()
         return only, transferred
 

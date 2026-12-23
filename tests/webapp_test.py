@@ -91,7 +91,7 @@ def test_storage_metrics_counts_records_and_preserves_navigation(tmp_path):
         return match.group(1)
 
     empty = client.get(metrics_url).get_data(as_text=True)
-    for label in ("Voicemails", "Incoming calls", "Outgoing calls", "Total CDR records"):
+    for label in ("Voicemails", "Incoming CDR records", "Outgoing calls", "Total CDR records"):
         assert metric(empty, label) == "0"
     back = re.search(r'href="([^"]+)">← Back to messages</a>', empty)
     assert back is not None
@@ -110,14 +110,14 @@ def test_storage_metrics_counts_records_and_preserves_navigation(tmp_path):
     store.import_csv(contents)
     result = client.get(metrics_url).get_data(as_text=True)
     assert metric(result, "Voicemails") == "2"
-    assert metric(result, "Incoming calls") == "2"
+    assert metric(result, "Incoming CDR records") == "2"
     assert metric(result, "Outgoing calls") == "1"
     assert metric(result, "Total CDR records") == "3"
     assert f"{store.path.stat().st_size:,} bytes" in result
-    assert "including calls hidden by the autoattendant filter" in result
+    assert "hidden by the autoattendant filter" in result
 
 
-def test_autoattendant_metrics_estimate_transfers_by_start_time(tmp_path):
+def test_autoattendant_metrics_estimate_transfers_by_end_time(tmp_path):
     store = CallHistory(str(tmp_path))
     client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
     assert store.autoattendant_metrics() is None
@@ -132,20 +132,33 @@ def test_autoattendant_metrics_estimate_transfers_by_start_time(tmp_path):
     })
     assert store.autoattendant_metrics() == (0, 0)
     auto = {"Receiving number": "9055550100"}
-    reception = {"Receiving number": "9055550101"}
+    reception = {
+        "Caller": "9055550100", "Receiving number": "9055550101",
+        "Calling/Receiving": "Calling",
+    }
     store.import_csv(_call_csv(
-        auto, auto, auto, reception, reception,
-        {**auto, "Start time": "2026-Dec-21 10:00:00 EST"},
-        {**reception, "Start time": "2026-Dec-21 11:00:00 EST"},
-        {**reception, "Calling/Receiving": "Calling",
-         "Start time": "2026-Dec-21 10:00:00 EST"},
+        {**auto, "End time": "2026-Dec-21 09:05:00 EST", "Call transfer": "Used"},
+        {**auto, "Start time": "2026-Dec-21 09:02:00 EST",
+         "End time": "2026-Dec-21 09:05:00 EST"},
+        {**auto, "Caller": "4165550101", "End time": "2026-Dec-21 09:05:00 EST"},
+        {**reception, "Start time": "2026-Dec-21 09:02:00 EST",
+         "End time": "2026-dec-21 09:05:00 EDT"},
+        {**auto, "Start time": "2026-Dec-21 10:00:00 EST",
+         "End time": "2026-Dec-21 10:05:00 EST"},
+        {**reception, "Caller": "9055550102", "End time": "2026-Dec-21 10:05:00 EST"},
+        {**reception, "Calling/Receiving": "Receiving",
+         "End time": "2026-Dec-21 10:05:00 EST"},
+        {**auto, "Start time": "2026-Dec-21 11:00:00 EST",
+         "End time": "2026-Dec-21 11:05:00 EST"},
+        {**reception, "Start time": "2026-Dec-21 11:00:00 EST",
+         "End time": "2026-Dec-21 11:06:00 EST"},
     ))
-    assert store.autoattendant_metrics() == (2, 2)
+    assert store.autoattendant_metrics() == (3, 1)
     page = client.get("/metrics").get_data(as_text=True)
-    assert "<dt>Incoming calls</dt><dd>7</dd>" in page
-    assert "<dt>Autoattendant only</dt><dd>2</dd>" in page
-    assert "<dt>Autoattendant → receptionist</dt><dd>2</dd>" in page
-    assert "Matching timestamps do not prove a transfer" in page
+    assert "<dt>Incoming CDR records</dt><dd>6</dd>" in page
+    assert "<dt>Autoattendant only</dt><dd>3</dd>" in page
+    assert "<dt>Autoattendant → receptionist</dt><dd>1</dd>" in page
+    assert "Matching timestamps do not prove a transfer" in " ".join(page.split())
 
 
 def test_restored_data_preserves_voicemails_followup_and_call_history(tmp_path):
