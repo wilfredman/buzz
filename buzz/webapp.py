@@ -816,6 +816,7 @@ def create_app(
             total=total,
             autoattendant_metrics=call_history.autoattendant_metrics(),
             historical_incoming=call_history.historical_incoming_calls(),
+            fax_metrics=call_history.fax_metrics(),
             database_size=f"{size / (1024 * 1024):,.2f} MiB ({size:,} bytes)",
         )
 

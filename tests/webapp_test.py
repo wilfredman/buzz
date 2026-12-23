@@ -230,6 +230,43 @@ def test_historical_receptionist_metrics_use_activation_date(tmp_path):
     assert store.autoattendant_metrics() == (2, 2)
 
 
+def test_fax_metrics_count_incoming_and_outgoing_calls(tmp_path):
+    store = CallHistory(str(tmp_path))
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+    assert store.fax_metrics() is None
+    assert "Configure the fax number" in client.get("/metrics").get_data(as_text=True)
+    store.save_business_lines({"Fax": "+1 (905) 555-0102"})
+    assert store.fax_metrics() == (0, 0)
+
+    incoming = {"Receiving number": "9055550102"}
+    outgoing = {
+        "Caller": "9055550102", "Receiving number": "4165550103",
+        "Calling/Receiving": "Calling",
+    }
+    store.import_csv(_call_csv(
+        incoming,
+        {**incoming, "Caller": "+1 (416) 555-0100",
+         "Start time": "2026-Dec-21 09:00:30 EST"},
+        {**incoming, "Caller": "4165550101"},
+        {**incoming, "Caller": "Private"},
+        outgoing,
+        {**outgoing, "Receiving number": "+1 (416) 555-0103",
+         "Start time": "2026-Dec-21 09:00:30 EST"},
+        {**outgoing, "End time": "2026-Dec-21 09:02:00 EST"},
+        {**incoming, "Calling/Receiving": "Calling"},
+        {**outgoing, "Calling/Receiving": "Receiving"},
+        {**incoming, "Caller": "9055550102"},
+    ))
+    assert store.fax_metrics() == (3, 2)
+    page = client.get("/metrics").get_data(as_text=True)
+    assert "<dt>Incoming fax-line calls</dt><dd>3</dd>" in page
+    assert "<dt>Outgoing fax-line calls</dt><dd>2</dd>" in page
+    assert "not confirmed fax transmissions" in page
+
+    store.save_business_lines({"Fax": "9055550199"})
+    assert store.fax_metrics() == (0, 0)
+
+
 def test_restored_data_preserves_voicemails_followup_and_call_history(tmp_path):
     source = tmp_path / "source"
     source.mkdir()

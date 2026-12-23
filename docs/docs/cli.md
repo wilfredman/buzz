@@ -485,6 +485,11 @@ to calls starting on or after the date, and shows their combined main-line total
 Historical incoming records with the same caller and displayed end time count
 as one call. Both estimates exclude self-directed records; the total excludes
 direct calls to other lines.
+With a fax number configured under **Business lines**, Metrics also estimates
+incoming and outgoing fax-line calls. Records in the same direction with the
+same other number and displayed end time (ignoring time zones) count once;
+self-directed records are excluded. Distinct calls may be merged, and these call
+records do not confirm whether a fax transmission succeeded.
 Each message retains its own priority and follow-up. Groups containing elevated
 messages appear first; messages within a group follow the selected date order.
 In the web app, a phone search shows direct matches and linked messages across

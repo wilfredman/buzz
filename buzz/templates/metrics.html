@@ -64,6 +64,19 @@
       activation date; autoattendant estimates start on that date. Incoming records with the same
       caller and displayed end time count as one call.</p>
     {% endif %}
+    <h2>Estimated fax-line calls</h2>
+    {% if fax_metrics is not none %}
+    <dl>
+      <dt>Incoming fax-line calls</dt><dd>{{ "{:,}".format(fax_metrics[0]) }}</dd>
+      <dt>Outgoing fax-line calls</dt><dd>{{ "{:,}".format(fax_metrics[1]) }}</dd>
+    </dl>
+    <p class="notice">Records in the same direction with the same other number and displayed
+      end time are counted once, ignoring time zones. Self-directed records are excluded.
+      Distinct calls can be merged. These estimates count calls, not confirmed fax transmissions.</p>
+    {% else %}
+    <p class="notice">Configure the fax number under
+      <a href="{{ url_for('calls') }}">Call history → Business lines</a> to see these estimates.</p>
+    {% endif %}
   </section>
 </body>
 </html>

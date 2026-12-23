@@ -229,6 +229,37 @@ class CallHistory:
             ).fetchone()
         return count
 
+    def fax_metrics(self) -> tuple[int, int] | None:
+        fax = self.business_lines().get("Fax")
+        if not fax:
+            return None
+        with closing(self._connect()) as db:
+            incoming, outgoing = db.execute(
+                """SELECT count(CASE WHEN direction = 'Receiving' THEN 1 END),
+                       count(CASE WHEN direction = 'Calling' THEN 1 END)
+                   FROM (
+                       SELECT DISTINCT
+                           json_extract(data, '$."Calling/Receiving"') AS direction,
+                           CASE WHEN receiving_number = ?
+                               THEN coalesce(nullif(caller_number, ''),
+                                             json_extract(data, '$."Caller"'))
+                               ELSE coalesce(nullif(receiving_number, ''),
+                                             json_extract(data, '$."Receiving number"'))
+                           END AS counterpart,
+                           substr(json_extract(data, '$."End time"'), 1, 20) COLLATE NOCASE
+                               AS end_time
+                       FROM calls
+                       WHERE caller_number != receiving_number AND (
+                           (receiving_number = ? AND
+                            json_extract(data, '$."Calling/Receiving"') = 'Receiving')
+                           OR (caller_number = ? AND
+                               json_extract(data, '$."Calling/Receiving"') = 'Calling')
+                       )
+                   )""",
+                (fax, fax, fax),
+            ).fetchone()
+        return incoming, outgoing
+
     def business_lines(self) -> dict[str, str]:
         with closing(self._connect()) as db:
             row = db.execute("SELECT value FROM settings WHERE key = 'business_lines'").fetchone()
