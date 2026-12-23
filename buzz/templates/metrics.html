@@ -36,8 +36,24 @@
       <dt>CDR database size</dt><dd>{{ database_size }}</dd>
     </dl>
     <p class="notice">Voicemails count all indexed transcript files. Call counts include all imported
-      CDR records, including calls hidden by the autoattendant filter. Database size is the SQLite
-      CDR database file, not transcript or audio storage.</p>
+      CDR records, including calls hidden by the autoattendant filter; a transfer can therefore
+      contribute more than one incoming record. Database size is the SQLite CDR database file,
+      not transcript or audio storage.</p>
+    <h2>Estimated autoattendant calls</h2>
+    {% if autoattendant_metrics is not none %}
+    <dl>
+      <dt>Autoattendant only</dt><dd>{{ "{:,}".format(autoattendant_metrics[0]) }}</dd>
+      <dt>Autoattendant → receptionist</dt><dd>{{ "{:,}".format(autoattendant_metrics[1]) }}</dd>
+    </dl>
+    <p class="notice">Receiving records for the autoattendant and receptionist with the same
+      displayed start time (ignoring time zones) are paired once and counted as one estimated
+      transfer. Unpaired autoattendant records are counted as autoattendant only.
+      Matching timestamps do not prove a transfer; incomplete imports or simultaneous calls can
+      make these estimates inaccurate.</p>
+    {% else %}
+    <p class="notice">Configure both the autoattendant and receptionist under
+      <a href="{{ url_for('calls') }}">Call history → Business lines</a> to see these estimates.</p>
+    {% endif %}
   </section>
 </body>
 </html>

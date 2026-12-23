@@ -159,6 +159,33 @@ class CallHistory:
             ).fetchone()
         return total, incoming, outgoing, self.path.stat().st_size
 
+    def autoattendant_metrics(self) -> tuple[int, int] | None:
+        with closing(self._connect()) as db:
+            row = db.execute(
+                "SELECT value FROM settings WHERE key = 'business_lines'"
+            ).fetchone()
+            lines = json.loads(row[0]) if row else {}
+            autoattendant = lines.get("Autoattendant")
+            receptionist = lines.get("Receptionist")
+            if not autoattendant or not receptionist:
+                return None
+            only, transferred = db.execute(
+                """WITH counts AS (
+                       SELECT start_time,
+                           count(CASE WHEN receiving_number = ? THEN 1 END) AS auto_calls,
+                           count(CASE WHEN receiving_number = ? THEN 1 END) AS reception_calls
+                       FROM calls
+                       WHERE json_extract(data, '$."Calling/Receiving"') = 'Receiving'
+                           AND receiving_number IN (?, ?)
+                       GROUP BY start_time
+                   )
+                   SELECT coalesce(sum(max(auto_calls - reception_calls, 0)), 0),
+                       coalesce(sum(min(auto_calls, reception_calls)), 0)
+                   FROM counts""",
+                (autoattendant, receptionist, autoattendant, receptionist),
+            ).fetchone()
+        return only, transferred
+
     def business_lines(self) -> dict[str, str]:
         with closing(self._connect()) as db:
             row = db.execute("SELECT value FROM settings WHERE key = 'business_lines'").fetchone()

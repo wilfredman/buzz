@@ -117,6 +117,37 @@ def test_storage_metrics_counts_records_and_preserves_navigation(tmp_path):
     assert "including calls hidden by the autoattendant filter" in result
 
 
+def test_autoattendant_metrics_estimate_transfers_by_start_time(tmp_path):
+    store = CallHistory(str(tmp_path))
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+    assert store.autoattendant_metrics() is None
+    store.save_business_lines({"Autoattendant": "9055550100"})
+    assert store.autoattendant_metrics() is None
+    assert "Configure both the autoattendant and receptionist" in client.get(
+        "/metrics"
+    ).get_data(as_text=True)
+
+    store.save_business_lines({
+        "Autoattendant": "9055550100", "Receptionist": "9055550101",
+    })
+    assert store.autoattendant_metrics() == (0, 0)
+    auto = {"Receiving number": "9055550100"}
+    reception = {"Receiving number": "9055550101"}
+    store.import_csv(_call_csv(
+        auto, auto, auto, reception, reception,
+        {**auto, "Start time": "2026-Dec-21 10:00:00 EST"},
+        {**reception, "Start time": "2026-Dec-21 11:00:00 EST"},
+        {**reception, "Calling/Receiving": "Calling",
+         "Start time": "2026-Dec-21 10:00:00 EST"},
+    ))
+    assert store.autoattendant_metrics() == (2, 2)
+    page = client.get("/metrics").get_data(as_text=True)
+    assert "<dt>Incoming calls</dt><dd>7</dd>" in page
+    assert "<dt>Autoattendant only</dt><dd>2</dd>" in page
+    assert "<dt>Autoattendant → receptionist</dt><dd>2</dd>" in page
+    assert "Matching timestamps do not prove a transfer" in page
+
+
 def test_restored_data_preserves_voicemails_followup_and_call_history(tmp_path):
     source = tmp_path / "source"
     source.mkdir()
