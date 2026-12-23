@@ -167,17 +167,10 @@ class CallHistory:
             row = db.execute("SELECT value FROM settings WHERE key = 'last_import'").fetchone()
             return count, first, last, row[0] if row else ""
 
-    def metrics(self) -> tuple[int, int, int, int]:
+    def metrics(self) -> tuple[int, int]:
         with closing(self._connect()) as db:
-            total, incoming, outgoing = db.execute(
-                """SELECT count(*),
-                   count(CASE WHEN json_extract(data, '$."Calling/Receiving"') = 'Receiving'
-                              THEN 1 END),
-                   count(CASE WHEN json_extract(data, '$."Calling/Receiving"') = 'Calling'
-                              THEN 1 END)
-                   FROM calls"""
-            ).fetchone()
-        return total, incoming, outgoing, self.path.stat().st_size
+            total, = db.execute("SELECT count(*) FROM calls").fetchone()
+        return total, self.path.stat().st_size
 
     @staticmethod
     def _autoattendant_settings(db: sqlite3.Connection) -> tuple[str, str, str]:

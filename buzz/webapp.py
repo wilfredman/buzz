@@ -555,14 +555,6 @@ class TranscriptIndex:
         with self._snapshot() as db:
             return db.execute("SELECT COUNT(*) FROM transcripts").fetchone()[0]
 
-    def counts_before(self, date: str) -> tuple[int, int]:
-        with self._snapshot() as db:
-            total, before = db.execute(
-                "SELECT count(*), count(CASE WHEN calendar_date < ? THEN 1 END) FROM transcripts",
-                (date,),
-            ).fetchone()
-        return total, before
-
     def count_range(self, date_from: str, date_to: str) -> int:
         with self._snapshot() as db:
             return db.execute(
@@ -820,29 +812,12 @@ def create_app(
 
     @app.get("/metrics")
     def metrics():
-        total, incoming, outgoing, size = call_history.metrics()
-        activation_date = call_history.historical_business_line().get("activation_date")
-        if activation_date:
-            voicemails, historical_voicemails = transcript_index.counts_before(activation_date)
-        else:
-            voicemails, historical_voicemails = transcript_index.count(), None
-        voicemail_calls, historical_voicemail_calls = call_history.voicemail_call_metrics(
-            activation_date
-        )
+        total, size = call_history.metrics()
         return render_template(
             "metrics.html",
             title=main_title,
             back_url=url_for("index", **_calendar_query_args()),
-            voicemails=voicemails,
-            historical_voicemails=historical_voicemails,
-            voicemail_calls=voicemail_calls,
-            historical_voicemail_calls=historical_voicemail_calls,
-            incoming=incoming,
-            outgoing=outgoing,
             total=total,
-            autoattendant_metrics=call_history.autoattendant_metrics(),
-            historical_incoming=call_history.historical_incoming_calls(),
-            fax_metrics=call_history.fax_metrics(),
             database_size=f"{size / (1024 * 1024):,.2f} MiB ({size:,} bytes)",
         )
 

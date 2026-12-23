@@ -465,16 +465,18 @@ records may appear twice. Imported calls and business lines are stored in
 `.buzz-call-history.sqlite3` in the transcript folder. Back up or move this
 database with the transcripts, stopping the web app first for a consistent
 copy, and protect it like the transcripts.
-Use **Metrics** beside Settings to see the number of indexed transcript files,
-estimated voicemail calls, incoming and outgoing CDRs, total CDR records, and
-the SQLite CDR database file size. Voicemail-call estimates count CDRs addressed
+Use **Metrics** to see total CDR records and the SQLite CDR database file size.
+CDR counts include records hidden by the autoattendant filter, and multiple
+records can represent one call. The database size does not include transcript
+or audio files.
+
+Use **Insights** beside Metrics for visual call-route, voicemail, fax and
+transcript counts over an inclusive date range; it defaults to the current
+month through today. Voicemail-call estimates count CDRs addressed
 to voicemail, grouping records with the same caller and displayed end time.
 They depend on imported CDR coverage and do not prove a message was left. The
 voicemail-call and transcript counts are separate and must not be added.
-CDR counts include records hidden by the autoattendant filter, and
-multiple records can represent one call. The database size does not include
-transcript or audio files. With both the
-autoattendant and receptionist numbers configured, Metrics also estimates
+With both the autoattendant and receptionist numbers configured, Insights estimates
 autoattendant-only calls and calls transferred to the receptionist. Incoming
 records to the autoattendant with the same caller and displayed end time are
 treated as one call. These are paired by end time (ignoring time zones) with
@@ -483,24 +485,22 @@ once and unmatched incoming calls as autoattendant-only.
 These are estimates: simultaneous unrelated calls and incomplete imports can
 cause incorrect matches or missed transfers.
 Optionally configure the previous receptionist number and autoattendant
-activation date under **Call history → Business lines**. Metrics then estimates
+activation date under **Call history → Business lines**. Insights then estimates
 calls to that number before the date separately, limits autoattendant estimates
 to calls starting on or after the date, and shows their combined main-line total.
-It also separately counts estimated voicemail calls and indexed transcripts
-dated before activation, excluding the activation date and undated transcripts.
+Select a range ending before activation to see estimated voicemail calls and
+indexed transcripts from before activation.
 The transcript date uses voicemail metadata first, then received, email, or
 source creation dates; voicemail calls use their start date.
 Historical incoming records with the same caller and displayed end time count
 as one call. Both estimates exclude self-directed records; the total excludes
 direct calls to other lines.
-With a fax number configured under **Business lines**, Metrics also estimates
+With a fax number configured under **Business lines**, Insights also estimates
 incoming and outgoing fax-line calls. Records in the same direction with the
 same other number and displayed end time (ignoring time zones) count once;
 self-directed records are excluded. Distinct calls may be merged, and these call
 records do not confirm whether a fax transmission succeeded.
-Use **Insights** beside Metrics for visual call-route, voicemail, fax and
-transcript counts over an inclusive date range; it defaults to the current
-month through today. CDR calls are assigned to a period by their earliest
+CDR calls are assigned to a period by their earliest
 recorded start, including when a call continues past midnight. Transcript counts
 use the same date precedence as the message calendar and exclude undated files.
 The page also shows up to ten recent autoattendant calls and their possible

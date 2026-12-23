@@ -91,9 +91,8 @@ def test_storage_metrics_counts_records_and_preserves_navigation(tmp_path):
         return match.group(1)
 
     empty = client.get(metrics_url).get_data(as_text=True)
-    for label in ("Transcribed voicemails", "Incoming CDR records", "Outgoing calls",
-                  "Total CDR records", "Estimated voicemail calls"):
-        assert metric(empty, label) == "0"
+    assert re.findall(r"<dt>([^<]+)</dt>", empty) == ["Total CDR records", "CDR database size"]
+    assert metric(empty, "Total CDR records") == "0"
     back = re.search(r'href="([^"]+)">← Back to messages</a>', empty)
     assert back is not None
     back_args = parse_qs(urlsplit(html.unescape(back.group(1))).query)
@@ -110,15 +109,13 @@ def test_storage_metrics_counts_records_and_preserves_navigation(tmp_path):
     store.import_csv(contents)
     store.import_csv(contents)
     result = client.get(metrics_url).get_data(as_text=True)
-    assert metric(result, "Transcribed voicemails") == "2"
-    assert metric(result, "Incoming CDR records") == "2"
-    assert metric(result, "Outgoing calls") == "1"
+    assert re.findall(r"<dt>([^<]+)</dt>", result) == ["Total CDR records", "CDR database size"]
     assert metric(result, "Total CDR records") == "3"
     assert f"{store.path.stat().st_size:,} bytes" in result
     assert "hidden by the autoattendant filter" in result
 
 
-def test_metrics_counts_voicemails_before_activation(tmp_path):
+def test_insights_counts_transcripts_before_activation(tmp_path):
     transcripts = {
         "before": "Voicemail date: April 26, 2026\nReceived date: 2026-04-28 09:00:00",
         "activation": "Voicemail date: April 27, 2026\nVoicemail time: 12:01 AM",
@@ -132,26 +129,17 @@ def test_metrics_counts_voicemails_before_activation(tmp_path):
         (tmp_path / f"{name}.txt").write_text(
             f"{metadata}\n\nTranscript:\nMessage.", encoding="utf-8"
         )
-    store = CallHistory(str(tmp_path))
     client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
-    page = client.get("/metrics").get_data(as_text=True)
-    assert re.search(
-        r"<dt>Transcribed voicemails before activation</dt>\s*<dd>Not configured</dd>", page
-    )
-    store.save_business_lines(
-        {"Autoattendant": "9055550100"},
-        {"number": "9055550100", "activation_date": "2026-04-27"},
-    )
-    page = client.get("/metrics").get_data(as_text=True)
-    assert "<dt>Transcribed voicemails</dt><dd>7</dd>" in page
-    assert re.search(r"<dt>Transcribed voicemails before activation</dt>\s*<dd>4</dd>", page)
-    assert "excludes undated transcripts" in page
+    url = "/insights?from_date=1900-01-01&to_date=2026-04-26"
+    page = client.get(url).get_data(as_text=True)
+    assert re.search(r"Transcribed voicemails:\s*<strong>4</strong>", page)
+    assert "Undated transcripts are excluded." in page
 
     (tmp_path / "after.txt").write_text(
         "Voicemail date: April 22, 2026\n\nTranscript:\nMessage.", encoding="utf-8"
     )
-    page = client.get("/metrics").get_data(as_text=True)
-    assert re.search(r"<dt>Transcribed voicemails before activation</dt>\s*<dd>5</dd>", page)
+    page = client.get(url).get_data(as_text=True)
+    assert re.search(r"Transcribed voicemails:\s*<strong>5</strong>", page)
 
 
 def test_voicemail_call_metrics_are_separate_from_transcripts(tmp_path):
@@ -175,20 +163,19 @@ def test_voicemail_call_metrics_are_separate_from_transcripts(tmp_path):
         {**voicemail, "Receiving number": "Voicemail box"},
     ))
     assert store.voicemail_call_metrics(None) == (3, None)
-    page = client.get("/metrics").get_data(as_text=True)
-    assert "<dt>Transcribed voicemails</dt><dd>1</dd>" in page
-    assert "<dt>Estimated voicemail calls</dt><dd>3</dd>" in page
-    assert re.search(
-        r"<dt>Estimated voicemail calls before activation</dt>\s*<dd>Not configured</dd>", page
-    )
+    page = client.get("/insights?from_date=2026-04-26&to_date=2026-11-05").get_data(as_text=True)
+    assert re.search(r"Transcribed voicemails:\s*<strong>1</strong>", page)
+    assert re.search(r'<div class="card-label">To voicemail</div>\s*'
+                     r'<span class="card-number">3</span>', page)
     store.save_business_lines(
         {"Autoattendant": "9055550100"},
         {"number": "9055550100", "activation_date": "2026-04-27"},
     )
     assert store.voicemail_call_metrics("2026-04-27") == (3, 2)
-    page = client.get("/metrics").get_data(as_text=True)
-    assert re.search(r"<dt>Estimated voicemail calls before activation</dt>\s*<dd>2</dd>", page)
-    assert "A call to voicemail does not prove a message was left." in page
+    page = client.get("/insights?from_date=2026-04-26&to_date=2026-04-26").get_data(as_text=True)
+    assert re.search(r'<div class="card-label">To voicemail</div>\s*'
+                     r'<span class="card-number">2</span>', page)
+    assert "a message was left" in page
 
 
 def test_autoattendant_metrics_estimate_transfers_by_end_time(tmp_path):
@@ -197,9 +184,7 @@ def test_autoattendant_metrics_estimate_transfers_by_end_time(tmp_path):
     assert store.autoattendant_metrics() is None
     store.save_business_lines({"Autoattendant": "9055550100"})
     assert store.autoattendant_metrics() is None
-    assert "Configure both the autoattendant and receptionist" in client.get(
-        "/metrics"
-    ).get_data(as_text=True)
+    assert "Not configured" in client.get("/insights").get_data(as_text=True)
 
     store.save_business_lines({
         "Autoattendant": "9055550100", "Receptionist": "9055550101",
@@ -228,11 +213,10 @@ def test_autoattendant_metrics_estimate_transfers_by_end_time(tmp_path):
          "End time": "2026-Dec-21 11:06:00 EST"},
     ))
     assert store.autoattendant_metrics() == (3, 1)
-    page = client.get("/metrics").get_data(as_text=True)
-    assert "<dt>Incoming CDR records</dt><dd>6</dd>" in page
-    assert "<dt>Autoattendant only</dt><dd>3</dd>" in page
-    assert "<dt>Autoattendant → receptionist</dt><dd>1</dd>" in page
-    assert "Matching timestamps do not prove a transfer" in " ".join(page.split())
+    page = client.get("/insights?from_date=2026-12-21&to_date=2026-12-21").get_data(as_text=True)
+    assert re.search(r'Autoattendant only</span>\s*<span class="legend-value">3', page)
+    assert re.search(r'Autoattendant → receptionist</span>\s*<span class="legend-value">1', page)
+    assert "None of these matches proves a call route" in " ".join(page.split())
 
 
 def test_historical_receptionist_metrics_use_activation_date(tmp_path):
@@ -275,11 +259,12 @@ def test_historical_receptionist_metrics_use_activation_date(tmp_path):
     }
     assert store.historical_incoming_calls() == 2
     assert store.autoattendant_metrics() == (1, 1)
-    page = client.get("/metrics").get_data(as_text=True)
-    assert "<dt>Previous receptionist line</dt><dd>2</dd>" in page
-    assert "<dt>Autoattendant only</dt><dd>1</dd>" in page
-    assert "<dt>Autoattendant → receptionist</dt><dd>1</dd>" in page
-    assert "<dt>Estimated main-line total</dt><dd>4</dd>" in page
+    page = client.get("/insights?from_date=2026-04-26&to_date=2026-04-27").get_data(as_text=True)
+    assert re.search(r'Previous receptionist line</span>\s*<span class="legend-value">2', page)
+    assert re.search(r'Autoattendant only</span>\s*<span class="legend-value">1', page)
+    assert re.search(r'Autoattendant → receptionist</span>\s*<span class="legend-value">1', page)
+    assert re.search(r'<div class="card-label">Incoming main line</div>\s*'
+                     r'<span class="card-number">4</span>', page)
     settings = client.get("/calls").get_data(as_text=True)
     assert 'name="historical_number" value="9055550100"' in settings
     assert 'name="activation_date" value="2026-04-27"' in settings
@@ -308,7 +293,7 @@ def test_fax_metrics_count_incoming_and_outgoing_calls(tmp_path):
     store = CallHistory(str(tmp_path))
     client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
     assert store.fax_metrics() is None
-    assert "Configure the fax number" in client.get("/metrics").get_data(as_text=True)
+    assert "Not configured" in client.get("/insights").get_data(as_text=True)
     store.save_business_lines({"Fax": "+1 (905) 555-0102"})
     assert store.fax_metrics() == (0, 0)
 
@@ -332,10 +317,9 @@ def test_fax_metrics_count_incoming_and_outgoing_calls(tmp_path):
         {**incoming, "Caller": "9055550102"},
     ))
     assert store.fax_metrics() == (3, 2)
-    page = client.get("/metrics").get_data(as_text=True)
-    assert "<dt>Incoming fax-line calls</dt><dd>3</dd>" in page
-    assert "<dt>Outgoing fax-line calls</dt><dd>2</dd>" in page
-    assert "not confirmed fax transmissions" in page
+    page = client.get("/insights?from_date=2026-12-21&to_date=2026-12-21").get_data(as_text=True)
+    assert "3 incoming · 2 outgoing" in page
+    assert "a fax was delivered" in page
 
     store.save_business_lines({"Fax": "9055550199"})
     assert store.fax_metrics() == (0, 0)
