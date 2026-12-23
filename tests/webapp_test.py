@@ -161,6 +161,75 @@ def test_autoattendant_metrics_estimate_transfers_by_end_time(tmp_path):
     assert "Matching timestamps do not prove a transfer" in " ".join(page.split())
 
 
+def test_historical_receptionist_metrics_use_activation_date(tmp_path):
+    store = CallHistory(str(tmp_path))
+    app = create_app(str(tmp_path), "admin", "secret")
+    client = _logged_in(app)
+    auto = {"Receiving number": "9055550100"}
+    reception = {
+        "Caller": "9055550100", "Receiving number": "9055550101",
+        "Calling/Receiving": "Calling",
+    }
+    store.import_csv(_call_csv(
+        {**auto, "Start time": "2026-Apr-26 23:59:00 EDT",
+         "End time": "2026-Apr-26 23:59:50 EDT"},
+        {**auto, "Start time": "2026-Apr-26 23:59:30 EDT",
+         "End time": "2026-Apr-26 23:59:50 EDT"},
+        {**auto, "Caller": "4165550101", "Start time": "2026-Apr-26 23:58:00 EDT",
+         "End time": "2026-Apr-26 23:58:10 EDT"},
+        {**reception, "Start time": "2026-Apr-26 23:58:00 EDT",
+         "End time": "2026-Apr-26 23:58:10 EDT"},
+        {**auto, "Caller": "9055550100", "Start time": "2026-Apr-26 23:57:00 EDT",
+         "End time": "2026-Apr-26 23:57:10 EDT"},
+        {**auto, "Start time": "2026-Apr-27 00:00:00 EDT",
+         "End time": "2026-Apr-27 00:01:00 EDT"},
+        {**reception, "Start time": "2026-Apr-27 00:00:10 EDT",
+         "End time": "2026-Apr-27 00:01:00 EDT"},
+        {**auto, "Start time": "2026-Apr-27 00:02:00 EDT",
+         "End time": "2026-Apr-27 00:03:00 EDT"},
+        {**auto, "Caller": "9055550100", "Start time": "2026-Apr-27 00:04:00 EDT",
+         "End time": "2026-Apr-27 00:04:10 EDT"},
+    ))
+    data = {
+        "csrf_token": webapp._action_token(app, "global", "business-lines"),
+        "Autoattendant": "9055550100", "Receptionist": "9055550101",
+        "historical_number": "+1 (905) 555-0100", "activation_date": "2026-04-27",
+    }
+    assert client.post("/calls/business-lines", data=data).status_code == 302
+    assert store.historical_business_line() == {
+        "number": "9055550100", "activation_date": "2026-04-27",
+    }
+    assert store.historical_incoming_calls() == 2
+    assert store.autoattendant_metrics() == (1, 1)
+    page = client.get("/metrics").get_data(as_text=True)
+    assert "<dt>Previous receptionist line</dt><dd>2</dd>" in page
+    assert "<dt>Autoattendant only</dt><dd>1</dd>" in page
+    assert "<dt>Autoattendant → receptionist</dt><dd>1</dd>" in page
+    assert "<dt>Estimated main-line total</dt><dd>4</dd>" in page
+    settings = client.get("/calls").get_data(as_text=True)
+    assert 'name="historical_number" value="9055550100"' in settings
+    assert 'name="activation_date" value="2026-04-27"' in settings
+
+    assert client.post("/calls/business-lines", data={
+        "csrf_token": data["csrf_token"], "Autoattendant": data["Autoattendant"],
+        "Receptionist": data["Receptionist"],
+    }).status_code == 302
+    assert store.historical_incoming_calls() == 2
+    for invalid in (
+        {**data, "activation_date": ""},
+        {**data, "activation_date": "2026-02-30"},
+        {**data, "historical_number": "invalid"},
+    ):
+        assert client.post("/calls/business-lines", data=invalid).status_code == 400
+    assert store.historical_incoming_calls() == 2
+    assert store.autoattendant_metrics() == (1, 1)
+    assert client.post("/calls/business-lines", data={
+        **data, "historical_number": "", "activation_date": "",
+    }).status_code == 302
+    assert store.historical_incoming_calls() is None
+    assert store.autoattendant_metrics() == (2, 2)
+
+
 def test_restored_data_preserves_voicemails_followup_and_call_history(tmp_path):
     source = tmp_path / "source"
     source.mkdir()

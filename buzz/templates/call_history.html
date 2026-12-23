@@ -53,8 +53,14 @@
       {% for label in business_line_labels %}
       <label>{{ label }} <input type="tel" name="{{ label }}" value="{{ business_lines.get(label, '') }}"></label>
       {% endfor %}
+      <label>Previous receptionist number
+        <input type="tel" name="historical_number" value="{{ historical_business_line.get('number', '') }}"></label>
+      <label>Autoattendant activation date
+        <input type="date" name="activation_date" value="{{ historical_business_line.get('activation_date', '') }}"></label>
       <button type="submit">Save business lines</button>
     </form>
+    <p class="notice">Optionally enter both historical fields to estimate calls to the previous
+      receptionist line before the activation date.</p>
   </details>
   <details>
     <summary>Import Bell call records</summary>

@@ -38,13 +38,19 @@
     <p class="notice">Voicemails count all indexed transcript files. CDR counts include records
       hidden by the autoattendant filter; multiple records can represent one call. Database size
       is the SQLite CDR database file, not transcript or audio storage.</p>
-    <h2>Estimated autoattendant calls</h2>
+    <h2>Estimated incoming main-line calls</h2>
+    {% if historical_incoming is not none %}
+    <dl><dt>Previous receptionist line</dt><dd>{{ "{:,}".format(historical_incoming) }}</dd></dl>
+    {% endif %}
     {% if autoattendant_metrics is not none %}
     <dl>
       <dt>Autoattendant only</dt><dd>{{ "{:,}".format(autoattendant_metrics[0]) }}</dd>
       <dt>Autoattendant → receptionist</dt><dd>{{ "{:,}".format(autoattendant_metrics[1]) }}</dd>
+      {% if historical_incoming is not none %}
+      <dt>Estimated main-line total</dt><dd>{{ "{:,}".format(historical_incoming + autoattendant_metrics[0] + autoattendant_metrics[1]) }}</dd>
+      {% endif %}
     </dl>
-    <p class="notice">Incoming records to the autoattendant with the same caller and displayed
+    <p class="notice">Self-directed records are excluded. Incoming records to the autoattendant with the same caller and displayed
       end time are treated as one call. These are paired by end time (ignoring time zones) with
       outgoing records from the autoattendant to the receptionist, counting each pair once.
       Unpaired calls are counted as autoattendant only. Matching timestamps do not prove a
@@ -52,6 +58,11 @@
     {% else %}
     <p class="notice">Configure both the autoattendant and receptionist under
       <a href="{{ url_for('calls') }}">Call history → Business lines</a> to see these estimates.</p>
+    {% endif %}
+    {% if historical_incoming is not none %}
+    <p class="notice">Calls to the previous receptionist line are counted before the configured
+      activation date; autoattendant estimates start on that date. Incoming records with the same
+      caller and displayed end time count as one call.</p>
     {% endif %}
   </section>
 </body>

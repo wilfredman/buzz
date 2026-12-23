@@ -478,6 +478,13 @@ outgoing records from the autoattendant to the receptionist, counting each pair
 once and unmatched incoming calls as autoattendant-only.
 These are estimates: simultaneous unrelated calls and incomplete imports can
 cause incorrect matches or missed transfers.
+Optionally configure the previous receptionist number and autoattendant
+activation date under **Call history → Business lines**. Metrics then estimates
+calls to that number before the date separately, limits autoattendant estimates
+to calls starting on or after the date, and shows their combined main-line total.
+Historical incoming records with the same caller and displayed end time count
+as one call. Both estimates exclude self-directed records; the total excludes
+direct calls to other lines.
 Each message retains its own priority and follow-up. Groups containing elevated
 messages appear first; messages within a group follow the selected date order.
 In the web app, a phone search shows direct matches and linked messages across

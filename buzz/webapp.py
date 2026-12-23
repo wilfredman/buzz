@@ -815,6 +815,7 @@ def create_app(
             outgoing=outgoing,
             total=total,
             autoattendant_metrics=call_history.autoattendant_metrics(),
+            historical_incoming=call_history.historical_incoming_calls(),
             database_size=f"{size / (1024 * 1024):,.2f} MiB ({size:,} bytes)",
         )
 
@@ -1045,6 +1046,7 @@ def create_app(
             call_history_return_args=_call_history_return_args(calendar_args),
             business_lines=business_lines,
             business_line_labels=BUSINESS_LINE_LABELS,
+            historical_business_line=call_history.historical_business_line(),
             summary=call_history.summary(),
             import_token=_action_token(app, "global", "import-calls"),
             business_token=_action_token(app, "global", "business-lines"),
@@ -1071,9 +1073,15 @@ def create_app(
         if not hmac.compare_digest(request.form.get("csrf_token", "").encode(), expected.encode()):
             abort(400)
         try:
+            history = None
+            if "historical_number" in request.form or "activation_date" in request.form:
+                history = {
+                    "number": request.form.get("historical_number", ""),
+                    "activation_date": request.form.get("activation_date", ""),
+                }
             call_history.save_business_lines({
                 label: request.form.get(label, "") for label in BUSINESS_LINE_LABELS
-            })
+            }, history)
         except ValueError as exc:
             return Response(str(exc), status=400)
         flash("Business lines saved.")

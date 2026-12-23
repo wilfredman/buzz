@@ -169,6 +169,10 @@ class CallHistory:
             receptionist = lines.get("Receptionist")
             if not autoattendant or not receptionist:
                 return None
+            row = db.execute(
+                "SELECT value FROM settings WHERE key = 'historical_business_line'"
+            ).fetchone()
+            activation_date = json.loads(row[0])["activation_date"] if row else ""
             only, transferred = db.execute(
                 """WITH auto_legs AS (
                        SELECT DISTINCT
@@ -179,6 +183,8 @@ class CallHistory:
                        FROM calls
                        WHERE json_extract(data, '$."Calling/Receiving"') = 'Receiving'
                            AND receiving_number = ?
+                           AND caller_number != receiving_number
+                           AND (? = '' OR start_time >= ?)
                    ), auto_counts AS (
                        SELECT end_time, count(*) AS auto_calls
                        FROM auto_legs GROUP BY end_time
@@ -193,16 +199,44 @@ class CallHistory:
                    SELECT coalesce(sum(max(auto_calls - coalesce(reception_calls, 0), 0)), 0),
                        coalesce(sum(min(auto_calls, coalesce(reception_calls, 0))), 0)
                    FROM auto_counts LEFT JOIN reception_counts USING (end_time)""",
-                (autoattendant, autoattendant, receptionist),
+                (autoattendant, activation_date, activation_date, autoattendant, receptionist),
             ).fetchone()
         return only, transferred
+
+    def historical_business_line(self) -> dict[str, str]:
+        with closing(self._connect()) as db:
+            row = db.execute(
+                "SELECT value FROM settings WHERE key = 'historical_business_line'"
+            ).fetchone()
+            return json.loads(row[0]) if row else {}
+
+    def historical_incoming_calls(self) -> int | None:
+        history = self.historical_business_line()
+        if not history:
+            return None
+        with closing(self._connect()) as db:
+            count, = db.execute(
+                """SELECT count(*) FROM (
+                       SELECT DISTINCT
+                           coalesce(nullif(caller_number, ''), json_extract(data, '$."Caller"')),
+                           substr(json_extract(data, '$."End time"'), 1, 20) COLLATE NOCASE
+                       FROM calls
+                       WHERE json_extract(data, '$."Calling/Receiving"') = 'Receiving'
+                           AND receiving_number = ? AND caller_number != receiving_number
+                           AND start_time < ?
+                   )""",
+                (history["number"], history["activation_date"]),
+            ).fetchone()
+        return count
 
     def business_lines(self) -> dict[str, str]:
         with closing(self._connect()) as db:
             row = db.execute("SELECT value FROM settings WHERE key = 'business_lines'").fetchone()
             return json.loads(row[0]) if row else {}
 
-    def save_business_lines(self, lines: dict[str, str]) -> None:
+    def save_business_lines(
+        self, lines: dict[str, str], history: dict[str, str] | None = None,
+    ) -> None:
         normalized = {}
         for label in BUSINESS_LINE_LABELS:
             value = lines.get(label, "").strip()
@@ -215,9 +249,34 @@ class CallHistory:
             raise ValueError("Enter at least one business line.")
         if len(set(normalized.values())) != len(normalized):
             raise ValueError("Business line numbers must be distinct.")
+        if history is not None:
+            value = history.get("number", "").strip()
+            date = history.get("activation_date", "").strip()
+            number = phone_number(value)
+            if bool(value) != bool(date):
+                raise ValueError("Enter both the previous receptionist number and activation date.")
+            if value and not number:
+                raise ValueError("Invalid previous receptionist number.")
+            if date:
+                try:
+                    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
+                        raise ValueError
+                    datetime.date.fromisoformat(date)
+                except ValueError as exc:
+                    raise ValueError("Invalid autoattendant activation date.") from exc
+            history = {"number": number, "activation_date": date} if date else {}
         with closing(self._connect()) as db, db:
             db.execute(
                 "INSERT INTO settings VALUES ('business_lines', ?) "
                 "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 (json.dumps(normalized),),
             )
+            if history is not None:
+                if history:
+                    db.execute(
+                        "INSERT INTO settings VALUES ('historical_business_line', ?) "
+                        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                        (json.dumps(history),),
+                    )
+                else:
+                    db.execute("DELETE FROM settings WHERE key = 'historical_business_line'")
