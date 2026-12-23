@@ -1952,7 +1952,7 @@ def test_followup_initializes_existing_as_completed_and_new_arrivals_as_new(tmp_
     } == statuses
 
 
-def test_outgoing_calls_automatically_mark_only_new_matching_caller_ids(tmp_path):
+def test_outgoing_calls_automatically_mark_new_and_in_progress_matching_caller_ids(tmp_path):
     app = create_app(str(tmp_path), "admin", "secret")
     client = _logged_in(app)
     for name, metadata in (
@@ -1964,13 +1964,15 @@ def test_outgoing_calls_automatically_mark_only_new_matching_caller_ids(tmp_path
         ("extracted", "Extracted phone: 4165550106\nVoicemail date: December 21, 2026\nVoicemail time: 9:00 AM"),
         ("completed", "Caller ID: 4165550107\nVoicemail date: December 21, 2026\nVoicemail time: 9:00 AM"),
         ("in-progress", "Caller ID: 4165550108\nVoicemail date: December 21, 2026\nVoicemail time: 9:00 AM"),
+        ("pending-in-progress", "Caller ID: 4165550110\nVoicemail date: December 21, 2026\nVoicemail time: 9:00 AM"),
         ("received", "Caller ID: 4165550109\nReceived date: 2026-12-21 09:00:30"),
         ("business", "Caller ID: 9055550100\nVoicemail date: December 21, 2026\nVoicemail time: 9:00 AM"),
     ):
         (tmp_path / f"{name}.txt").write_text(
             f"{metadata}\n\nTranscript:\nMessage.", encoding="utf-8"
         )
-    for name, status in (("completed", "completed"), ("in-progress", "in_progress")):
+    for name, status in (("completed", "completed"), ("in-progress", "in_progress"),
+                         ("pending-in-progress", "in_progress")):
         record_id = parse_transcript(tmp_path / f"{name}.txt").record_id
         assert client.post(f"/transcript/{record_id}/followup", data={
             "status": status, "followup_token": webapp._action_token(app, record_id, "followup"),
@@ -1989,6 +1991,7 @@ def test_outgoing_calls_automatically_mark_only_new_matching_caller_ids(tmp_path
         {**outgoing, "Receiving number": "4165550104", "Calling/Receiving": "Receiving"},
         {**outgoing, "Caller": "9055550101", "Receiving number": "9055550100"},
     ))
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
     statuses = {
         row["filename"]: row["followup_status"]
         for row in client.get("/api/transcripts").get_json()
@@ -1997,7 +2000,8 @@ def test_outgoing_calls_automatically_mark_only_new_matching_caller_ids(tmp_path
         "match.txt": "called_patient", "received.txt": "called_patient",
         "same-minute.txt": "new", "before.txt": "new", "incoming.txt": "new",
         "no-time.txt": "new", "extracted.txt": "new", "completed.txt": "completed",
-        "in-progress.txt": "in_progress", "business.txt": "new",
+        "in-progress.txt": "called_patient", "pending-in-progress.txt": "in_progress",
+        "business.txt": "new",
     }
     page = client.get("/?date=2026-12-21&followup=called_patient").get_data(as_text=True)
     assert "Follow-up: Called Patient" in page
@@ -2028,7 +2032,8 @@ def test_call_import_immediately_updates_followup(tmp_path):
         assert db.execute("SELECT status FROM states").fetchall() == [("called_patient",)]
 
 
-def test_called_patient_preserves_manual_changes_until_a_later_call(tmp_path):
+@pytest.mark.parametrize("manual_status", ("new", "in_progress"))
+def test_called_patient_preserves_manual_changes_until_a_later_call(tmp_path, manual_status):
     store = CallHistory(str(tmp_path))
     outgoing = {
         "Caller": "9055550100", "Receiving number": "4165550101",
@@ -2047,13 +2052,13 @@ def test_called_patient_preserves_manual_changes_until_a_later_call(tmp_path):
     record_id = parse_transcript(message).record_id
     assert client.get("/api/transcripts").get_json()[0]["followup_status"] == "called_patient"
     assert client.post(f"/transcript/{record_id}/followup", data={
-        "status": "new", "note": "Try again.",
+        "status": manual_status, "note": "Try again.",
         "followup_token": webapp._action_token(app, record_id, "followup"),
     }).status_code == 302
     store.import_csv(contents)
     restarted = _logged_in(create_app(str(tmp_path), "admin", "secret"))
     record = restarted.get("/api/transcripts").get_json()[0]
-    assert record["followup_status"] == "new"
+    assert record["followup_status"] == manual_status
     assert b"Try again." in restarted.get(f"/transcript/{record_id}").data
     store.import_csv(_call_csv({
         **outgoing, "Start time": "2026-Dec-21 10:00:00 EST",

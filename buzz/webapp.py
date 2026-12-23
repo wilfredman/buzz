@@ -402,7 +402,7 @@ class TranscriptIndex:
         candidates = db.execute(
             """SELECT data, followup_key(path, data) FROM transcripts
                WHERE coalesce((SELECT status FROM followup.states
-                   WHERE key = followup_key(path, data)), 'new') = 'new'"""
+                   WHERE key = followup_key(path, data)), 'new') IN ('new', 'in_progress')"""
         ).fetchall()
         for data, key in candidates:
             record = TranscriptRecord(**json.loads(data))
@@ -430,7 +430,7 @@ class TranscriptIndex:
             updated = db.execute(
                 "INSERT INTO followup.states (key, status) VALUES (?, 'called_patient') "
                 "ON CONFLICT(key) DO UPDATE SET status = excluded.status "
-                "WHERE status = 'new'",
+                "WHERE status IN ('new', 'in_progress')",
                 (key,),
             )
             if not updated.rowcount:
