@@ -20,10 +20,12 @@
     button { cursor: pointer; }
     summary { cursor: pointer; font-weight: bold; }
     .notice { color: #385467; }
+    .field-error { color: #a32323; font-size: .875rem; }
     html[data-theme="dark"] { color-scheme: dark; background: #101b26; color: #dce8ed; }
     html[data-theme="dark"] a { color: #75d1c9; }
     html[data-theme="dark"] section, html[data-theme="dark"] details { background: #172833; border-color: #314652; }
     html[data-theme="dark"] .notice { color: #b7cbd2; }
+    html[data-theme="dark"] .field-error { color: #ffaaaa; }
     {% include "_call_table_style.html" %}
   </style>
 </head>
@@ -34,7 +36,11 @@
   <section>
     <form method="get" action="{{ url_for('calls') }}">
       {% for key, value in call_history_return_args.items() %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
-      <label>Phone number <input type="tel" name="phone" value="{{ phone }}" required></label>
+      <label>Phone number
+        <input type="tel" name="phone" value="{{ phone }}" required
+          {% if phone_error %}aria-invalid="true" aria-describedby="phone-error"{% endif %}>
+        {% if phone_error %}<span class="field-error" id="phone-error" role="alert">{{ phone_error }}</span>{% endif %}
+      </label>
       <input type="hidden" name="call_sort" value="{{ call_sort_order }}">
       <button type="submit">Search</button>
     </form>
@@ -73,7 +79,7 @@
       <button type="submit">Import</button>
     </form>
   </details>
-  {% if phone %}
+  {% if phone and not phone_error %}
   <h2>Results for {{ phone }}</h2>
   <form method="get" action="{{ url_for('calls') }}">
     <input type="hidden" name="phone" value="{{ phone }}">

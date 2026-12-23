@@ -435,7 +435,8 @@ number does not necessarily mean the same person.
 Use **Call history** to search an exact phone number across imported Bell Total
 Connect call records and voicemail caller IDs or transcript-detected numbers,
 including calls without a voicemail. A leading North American country code is
-normalized. Results are possible matches, not proof of identity or of a
+normalized. Invalid numbers show an error below the phone field so they can be
+corrected. Results are possible matches, not proof of identity or of a
 specific voicemail call. They do not automatically follow other numbers or
 infer transfer legs. Configure the autoattendant, receptionist, and fax
 numbers under **Business lines** before using voicemail-to-call links; business

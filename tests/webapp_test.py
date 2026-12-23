@@ -518,6 +518,31 @@ def test_restored_data_preserves_voicemails_followup_and_call_history(tmp_path):
     assert GmailJobQueue(restored / ".gmail-history.jobs.sqlite3").claim(10**12) is not None
 
 
+@pytest.mark.parametrize("number", ("not-a-number", "123", "   ", "<script>"))
+def test_call_history_invalid_phone_shows_inline_error(tmp_path, number):
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+    response = client.get("/calls", query_string={
+        "phone": number, "call_sort": "oldest",
+        "return_date": "2026-11-05", "return_sort": "oldest",
+    })
+    assert response.status_code == 400
+    page = response.get_data(as_text=True)
+    assert "<h1>Call history</h1>" in page
+    assert f'value="{html.escape(number)}"' in page
+    assert 'aria-invalid="true"' in page
+    assert 'aria-describedby="phone-error"' in page
+    assert 'id="phone-error" role="alert">Enter a valid phone number.</' in page
+    assert 'name="call_sort" value="oldest"' in page
+    assert 'name="return_date" value="2026-11-05"' in page
+    assert 'name="return_sort" value="oldest"' in page
+    assert "Results for" not in page
+    assert "Import Bell call records" in page
+    assert "Business lines" in page
+    corrected = client.get("/calls?phone=4165550101").get_data(as_text=True)
+    assert "Results for 4165550101" in corrected
+    assert 'id="phone-error"' not in corrected
+
+
 def test_call_history_search_and_voicemail_links(tmp_path):
     (tmp_path / "message.txt").write_text(
         "Caller ID: +1 (416) 555-0101\n"

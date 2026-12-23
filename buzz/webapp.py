@@ -1079,11 +1079,13 @@ def create_app(
 
     @app.get("/calls")
     def calls():
-        raw_number = request.args.get("phone", "").strip()
+        submitted_number = request.args.get("phone", "")
+        raw_number = submitted_number.strip()
         call_sort_order = _call_history_sort_order()
         number = phone_number(raw_number)
-        if raw_number and not number:
-            return Response("Enter a valid phone number.", status=400)
+        phone_error = "Enter a valid phone number." if submitted_number and not number else ""
+        if phone_error:
+            raw_number = submitted_number
         business_lines = call_history.business_lines()
         events: list[tuple[datetime.datetime, str, Any]] = []
         voicemail_matches = {}
@@ -1110,6 +1112,7 @@ def create_app(
         return render_template(
             "call_history.html",
             phone=raw_number, events=events, voicemail_matches=voicemail_matches,
+            phone_error=phone_error,
             call_sort_order=call_sort_order,
             calendar_args=calendar_args,
             call_history_return_args=_call_history_return_args(calendar_args),
@@ -1119,7 +1122,7 @@ def create_app(
             summary=call_history.summary(),
             import_token=_action_token(app, "global", "import-calls"),
             business_token=_action_token(app, "global", "business-lines"),
-        )
+        ), 400 if phone_error else 200
 
     @app.post("/calls/import")
     def import_calls():
