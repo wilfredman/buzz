@@ -43,7 +43,7 @@ class WebAppError(RuntimeError):
     pass
 
 
-FOLLOWUP_STATUSES = ("new", "in_progress", "completed")
+FOLLOWUP_STATUSES = ("new", "in_progress", "called_patient", "completed")
 DEFAULT_PRIORITIES = ("Low", "Normal", "High", "Urgent")
 PRIORITY_MANAGEMENT_ENABLED = False
 EFFECTIVE_PRIORITY = (
@@ -244,10 +244,17 @@ class TranscriptIndex:
                     pass
                 else:
                     os.close(descriptor)
-                with closing(sqlite3.connect(self.path, timeout=30)) as db:
+                with closing(sqlite3.connect(self.path, timeout=30, uri=True)) as db:
                     db.execute("PRAGMA secure_delete = ON")
                     db.execute("ATTACH DATABASE ? AS followup", (str(self.followup_path),))
                     db.execute("PRAGMA followup.secure_delete = ON")
+                    call_history_path = self.root / ".buzz-call-history.sqlite3"
+                    has_call_history = call_history_path.exists()
+                    if has_call_history:
+                        db.execute(
+                            "ATTACH DATABASE ? AS call_history",
+                            (call_history_path.resolve().as_uri() + "?mode=ro",),
+                        )
                     db.create_function("high_priority", 1, _is_high_priority)
                     db.create_function("normalize_priority", 1, _normalize_priority)
                     db.create_function("normalize_phone", 1, _normalized_phone_text)
@@ -279,6 +286,11 @@ class TranscriptIndex:
                             )"""
                         )
                         db.execute(
+                            """CREATE TABLE IF NOT EXISTS followup.called_patient_calls (
+                                key TEXT PRIMARY KEY, last_start TEXT NOT NULL
+                            )"""
+                        )
+                        db.execute(
                             """CREATE TABLE IF NOT EXISTS followup.priorities (
                                 key TEXT PRIMARY KEY, priority TEXT NOT NULL
                             )"""
@@ -300,6 +312,8 @@ class TranscriptIndex:
                                 "SELECT followup_key(path, data), 'completed' FROM transcripts"
                             )
                             db.execute("INSERT INTO followup.settings VALUES ('initialized')")
+                        if has_call_history:
+                            self._mark_called_patients(db)
                         yield db
                 if full_scan:
                     self.last_full_scan = time.monotonic()
@@ -377,6 +391,55 @@ class TranscriptIndex:
             "DELETE FROM transcripts WHERE path = ?",
             ((path,) for path in existing.keys() - found),
         )
+
+    def _mark_called_patients(self, db: sqlite3.Connection) -> None:
+        row = db.execute(
+            "SELECT value FROM call_history.settings WHERE key = 'business_lines'"
+        ).fetchone()
+        business_numbers = (
+            {phone_number(value) for value in json.loads(row[0]).values()} if row else set()
+        )
+        candidates = db.execute(
+            """SELECT data, followup_key(path, data) FROM transcripts
+               WHERE coalesce((SELECT status FROM followup.states
+                   WHERE key = followup_key(path, data)), 'new') = 'new'"""
+        ).fetchall()
+        for data, key in candidates:
+            record = TranscriptRecord(**json.loads(data))
+            number = phone_number(record.caller_id)
+            if not number or number in business_numbers:
+                continue
+            after = _called_patient_after(record)
+            if after is None:
+                continue
+            row = db.execute(
+                """SELECT start_time FROM call_history.calls
+                   WHERE receiving_number = ? AND caller_number != receiving_number
+                       AND json_extract(data, '$."Calling/Receiving"') = 'Calling'
+                       AND start_time > ?
+                   ORDER BY start_time DESC LIMIT 1""",
+                (number, after.isoformat(sep=" ")),
+            ).fetchone()
+            if row is None:
+                continue
+            previous = db.execute(
+                "SELECT last_start FROM followup.called_patient_calls WHERE key = ?", (key,)
+            ).fetchone()
+            if previous is not None and row[0] <= previous[0]:
+                continue
+            updated = db.execute(
+                "INSERT INTO followup.states (key, status) VALUES (?, 'called_patient') "
+                "ON CONFLICT(key) DO UPDATE SET status = excluded.status "
+                "WHERE status = 'new'",
+                (key,),
+            )
+            if not updated.rowcount:
+                continue
+            db.execute(
+                "INSERT INTO followup.called_patient_calls (key, last_start) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET last_start = excluded.last_start",
+                (key, row[0]),
+            )
 
     @staticmethod
     def _filters(
@@ -605,6 +668,7 @@ class TranscriptIndex:
                 (key,),
             ).fetchone():
                 db.execute("DELETE FROM followup.states WHERE key = ?", (key,))
+                db.execute("DELETE FROM followup.called_patient_calls WHERE key = ?", (key,))
                 db.execute("DELETE FROM followup.priorities WHERE key = ?", (key,))
 
     def update_priority(self, record_id: str, priority: str | None) -> bool:
@@ -1136,6 +1200,7 @@ def create_app(
             added, total = call_history.import_csv(uploaded.read())
         except ValueError as exc:
             return Response(str(exc), status=400)
+        transcript_index.count()
         flash(f"Imported {added} new call records from {total} rows.")
         return redirect(url_for("calls", **_call_history_return_args(_call_history_calendar_args())))
 
@@ -1647,6 +1712,32 @@ def _group_caller_records(
         if len(group) > 1:
             group.sort(key=_record_timestamp, reverse=sort_order != "oldest")
     return groups
+
+
+def _called_patient_after(record: TranscriptRecord) -> datetime.datetime | None:
+    if record.voicemail_time:
+        voicemail_date = _voicemail_date(record)
+        if voicemail_date is not None:
+            try:
+                voicemail_time = datetime.datetime.strptime(record.voicemail_time, "%I:%M %p").time()
+            except ValueError:
+                logging.warning("Invalid voicemail time in transcript %s", record.filename)
+            else:
+                return datetime.datetime.combine(
+                    voicemail_date, voicemail_time
+                ) + datetime.timedelta(seconds=59)
+    for value in (record.received_date, record.email_date):
+        if not re.match(r"^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}", value):
+            continue
+        try:
+            received = datetime.datetime.fromisoformat(value).replace(tzinfo=None)
+        except ValueError:
+            logging.warning("Invalid received date in transcript %s", record.filename)
+            continue
+        if not re.match(r"^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}", value):
+            received += datetime.timedelta(seconds=59)
+        return received
+    return None
 
 
 def _record_timestamp(record: TranscriptRecord) -> datetime.datetime:

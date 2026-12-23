@@ -528,11 +528,25 @@ On each message, **Change priority** applies the selected value immediately; sel
 **Not provided** to clear it or **Restore original priority** to undo an
 override. The change applies to the web app's displays, sorting, and filters
 without changing the transcript file.
-Use **Follow-up** to filter messages by New, In progress, or Completed.
+Use **Follow-up** to filter messages by New, In progress, Called Patient, or Completed.
 Start or complete follow-up from the message list, or use **Edit follow-up**
 to change the status and save an optional note in a dialog. Follow-up status is
 independent of email priority. On first startup with this feature, existing
 transcripts are marked Completed; later messages start as New.
+When an imported outgoing CDR calls a New message's caller ID after its voicemail
+time, Buzz automatically sets the status to **Called Patient**, including for
+previously imported calls. This indicates a matching call attempt, not that the
+patient answered; shared numbers and incomplete records can make matches
+misleading. Only caller ID is used, not numbers extracted from the transcript.
+In progress and Completed messages are not changed automatically. A later manual
+status change is preserved for the same call, though a newer matching call can
+update a New message again.
+
+Voicemail date and time are used when available; otherwise the received or
+email timestamp is used. Timestamps are compared as displayed, without time
+zone conversion. A voicemail time is only precise to the minute, so calls in
+that same minute are not automatically matched. Messages without a usable
+caller ID or sufficiently precise time are not updated automatically.
 
 Follow-up statuses, notes, priority overrides, and custom priority choices are stored
 in `.buzz-followup.sqlite3` in the

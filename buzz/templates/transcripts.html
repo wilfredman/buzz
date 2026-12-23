@@ -677,6 +677,7 @@
                 <option value="" {% if not followup_status %}selected{% endif %}>All statuses</option>
                 <option value="new" {% if followup_status == "new" %}selected{% endif %}>New</option>
                 <option value="in_progress" {% if followup_status == "in_progress" %}selected{% endif %}>In progress</option>
+                <option value="called_patient" {% if followup_status == "called_patient" %}selected{% endif %}>Called Patient</option>
                 <option value="completed" {% if followup_status == "completed" %}selected{% endif %}>Completed</option>
               </select>
             </label>
@@ -766,7 +767,8 @@
             {% for record in group %}
             <section class="transcript{% if record.high_priority %} priority-message{% endif %}" data-record-id="{{ record.record_id }}">
               <span class="priority-badge">Priority: {{ record.voicemail_priority or "Not provided" }}</span>
-              <span class="followup-badge {{ record.followup_status }}">Follow-up: {{ {"new": "New", "in_progress": "In progress", "completed": "Completed"}[record.followup_status] }}</span>
+              <span class="followup-badge {{ record.followup_status }}">Follow-up: {{ {"new": "New", "in_progress": "In progress", "called_patient": "Called Patient", "completed": "Completed"}[record.followup_status] }}</span>
+              {% if record.followup_status == "called_patient" %}<small>A call attempt does not confirm an answer.</small>{% endif %}
               {% set show_list_actions = true %}
               {% include "_voicemail_metadata.html" %}
               <p class="transcript-text" role="region" aria-label="Message transcript" tabindex="0">{{ record.transcript }}</p>
@@ -812,8 +814,10 @@
                   <select id="followup-status-{{ record.record_id }}" name="status">
                     <option value="new" {% if record.followup_status == "new" %}selected{% endif %}>New</option>
                     <option value="in_progress" {% if record.followup_status == "in_progress" %}selected{% endif %}>In progress</option>
+                    <option value="called_patient" {% if record.followup_status == "called_patient" %}selected{% endif %}>Called Patient</option>
                     <option value="completed" {% if record.followup_status == "completed" %}selected{% endif %}>Completed</option>
                   </select>
+                  <p>Called Patient may be set from a matching outgoing call; it does not confirm an answer.</p>
                   <label for="followup-note-{{ record.record_id }}">Note (optional)</label>
                   <textarea id="followup-note-{{ record.record_id }}" name="note" rows="4" maxlength="2000">{{ record.followup_note }}</textarea>
                   <div>
