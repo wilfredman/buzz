@@ -555,6 +555,14 @@ class TranscriptIndex:
         with self._snapshot() as db:
             return db.execute("SELECT COUNT(*) FROM transcripts").fetchone()[0]
 
+    def counts_before(self, date: str) -> tuple[int, int]:
+        with self._snapshot() as db:
+            total, before = db.execute(
+                "SELECT count(*), count(CASE WHEN calendar_date < ? THEN 1 END) FROM transcripts",
+                (date,),
+            ).fetchone()
+        return total, before
+
     def priority_values(self) -> list[tuple[str, str]]:
         with self._snapshot() as db:
             values = [
@@ -806,11 +814,22 @@ def create_app(
     @app.get("/metrics")
     def metrics():
         total, incoming, outgoing, size = call_history.metrics()
+        activation_date = call_history.historical_business_line().get("activation_date")
+        if activation_date:
+            voicemails, historical_voicemails = transcript_index.counts_before(activation_date)
+        else:
+            voicemails, historical_voicemails = transcript_index.count(), None
+        voicemail_calls, historical_voicemail_calls = call_history.voicemail_call_metrics(
+            activation_date
+        )
         return render_template(
             "metrics.html",
             title=main_title,
             back_url=url_for("index", **_calendar_query_args()),
-            voicemails=transcript_index.count(),
+            voicemails=voicemails,
+            historical_voicemails=historical_voicemails,
+            voicemail_calls=voicemail_calls,
+            historical_voicemail_calls=historical_voicemail_calls,
             incoming=incoming,
             outgoing=outgoing,
             total=total,

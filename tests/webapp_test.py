@@ -91,7 +91,8 @@ def test_storage_metrics_counts_records_and_preserves_navigation(tmp_path):
         return match.group(1)
 
     empty = client.get(metrics_url).get_data(as_text=True)
-    for label in ("Voicemails", "Incoming CDR records", "Outgoing calls", "Total CDR records"):
+    for label in ("Transcribed voicemails", "Incoming CDR records", "Outgoing calls",
+                  "Total CDR records", "Estimated voicemail calls"):
         assert metric(empty, label) == "0"
     back = re.search(r'href="([^"]+)">← Back to messages</a>', empty)
     assert back is not None
@@ -109,12 +110,85 @@ def test_storage_metrics_counts_records_and_preserves_navigation(tmp_path):
     store.import_csv(contents)
     store.import_csv(contents)
     result = client.get(metrics_url).get_data(as_text=True)
-    assert metric(result, "Voicemails") == "2"
+    assert metric(result, "Transcribed voicemails") == "2"
     assert metric(result, "Incoming CDR records") == "2"
     assert metric(result, "Outgoing calls") == "1"
     assert metric(result, "Total CDR records") == "3"
     assert f"{store.path.stat().st_size:,} bytes" in result
     assert "hidden by the autoattendant filter" in result
+
+
+def test_metrics_counts_voicemails_before_activation(tmp_path):
+    transcripts = {
+        "before": "Voicemail date: April 26, 2026\nReceived date: 2026-04-28 09:00:00",
+        "activation": "Voicemail date: April 27, 2026\nVoicemail time: 12:01 AM",
+        "after": "Voicemail date: April 28, 2026",
+        "received": "Received date: 2026-04-25 09:00:00",
+        "email": "Email date: 2026-04-24 09:00:00",
+        "source": "Source created: 2026-04-23 09:00:00",
+        "undated": "",
+    }
+    for name, metadata in transcripts.items():
+        (tmp_path / f"{name}.txt").write_text(
+            f"{metadata}\n\nTranscript:\nMessage.", encoding="utf-8"
+        )
+    store = CallHistory(str(tmp_path))
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+    page = client.get("/metrics").get_data(as_text=True)
+    assert re.search(
+        r"<dt>Transcribed voicemails before activation</dt>\s*<dd>Not configured</dd>", page
+    )
+    store.save_business_lines(
+        {"Autoattendant": "9055550100"},
+        {"number": "9055550100", "activation_date": "2026-04-27"},
+    )
+    page = client.get("/metrics").get_data(as_text=True)
+    assert "<dt>Transcribed voicemails</dt><dd>7</dd>" in page
+    assert re.search(r"<dt>Transcribed voicemails before activation</dt>\s*<dd>4</dd>", page)
+    assert "excludes undated transcripts" in page
+
+    (tmp_path / "after.txt").write_text(
+        "Voicemail date: April 22, 2026\n\nTranscript:\nMessage.", encoding="utf-8"
+    )
+    page = client.get("/metrics").get_data(as_text=True)
+    assert re.search(r"<dt>Transcribed voicemails before activation</dt>\s*<dd>5</dd>", page)
+
+
+def test_voicemail_call_metrics_are_separate_from_transcripts(tmp_path):
+    store = CallHistory(str(tmp_path))
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+    (tmp_path / "message.txt").write_text(
+        "Voicemail date: November 05, 2026\n\nTranscript:\nMessage.", encoding="utf-8"
+    )
+    voicemail = {
+        "Caller": "9055550100", "Receiving number": "voicemail", "Calling/Receiving": "Calling",
+        "Start time": "2026-Apr-26 23:57:00 EDT", "End time": "2026-Apr-26 23:59:00 EDT",
+    }
+    store.import_csv(_call_csv(
+        voicemail,
+        {**voicemail, "Caller": "+1 (905) 555-0100", "Receiving number": " Voicemail ",
+         "Start time": "2026-Apr-26 23:58:00 EDT"},
+        {**voicemail, "Caller": "9055550101"},
+        {**voicemail, "Start time": "2026-Apr-27 00:00:00 EDT",
+         "End time": "2026-Apr-27 00:01:00 EDT"},
+        {**voicemail, "Calling/Receiving": "Receiving"},
+        {**voicemail, "Receiving number": "Voicemail box"},
+    ))
+    assert store.voicemail_call_metrics(None) == (3, None)
+    page = client.get("/metrics").get_data(as_text=True)
+    assert "<dt>Transcribed voicemails</dt><dd>1</dd>" in page
+    assert "<dt>Estimated voicemail calls</dt><dd>3</dd>" in page
+    assert re.search(
+        r"<dt>Estimated voicemail calls before activation</dt>\s*<dd>Not configured</dd>", page
+    )
+    store.save_business_lines(
+        {"Autoattendant": "9055550100"},
+        {"number": "9055550100", "activation_date": "2026-04-27"},
+    )
+    assert store.voicemail_call_metrics("2026-04-27") == (3, 2)
+    page = client.get("/metrics").get_data(as_text=True)
+    assert re.search(r"<dt>Estimated voicemail calls before activation</dt>\s*<dd>2</dd>", page)
+    assert "A call to voicemail does not prove a message was left." in page
 
 
 def test_autoattendant_metrics_estimate_transfers_by_end_time(tmp_path):

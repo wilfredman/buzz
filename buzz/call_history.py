@@ -229,6 +229,23 @@ class CallHistory:
             ).fetchone()
         return count
 
+    def voicemail_call_metrics(self, before: str | None) -> tuple[int, int | None]:
+        with closing(self._connect()) as db:
+            total, historical = db.execute(
+                """SELECT count(*), count(CASE WHEN first_start < ? THEN 1 END)
+                   FROM (
+                       SELECT min(start_time) AS first_start
+                       FROM calls
+                       WHERE json_extract(data, '$."Calling/Receiving"') = 'Calling'
+                           AND lower(trim(json_extract(data, '$."Receiving number"'))) = 'voicemail'
+                       GROUP BY
+                           coalesce(nullif(caller_number, ''), json_extract(data, '$."Caller"')),
+                           substr(json_extract(data, '$."End time"'), 1, 20) COLLATE NOCASE
+                   )""",
+                (before,),
+            ).fetchone()
+        return total, historical if before is not None else None
+
     def fax_metrics(self) -> tuple[int, int] | None:
         fax = self.business_lines().get("Fax")
         if not fax:

@@ -29,15 +29,33 @@
   <section>
     <h1>Metrics</h1>
     <dl>
-      <dt>Voicemails</dt><dd>{{ "{:,}".format(voicemails) }}</dd>
+      <dt>Transcribed voicemails</dt><dd>{{ "{:,}".format(voicemails) }}</dd>
+      <dt>Transcribed voicemails before activation</dt>
+      <dd>{% if historical_voicemails is not none %}{{ "{:,}".format(historical_voicemails) }}{% else %}Not configured{% endif %}</dd>
+      <dt>Estimated voicemail calls</dt><dd>{{ "{:,}".format(voicemail_calls) }}</dd>
+      <dt>Estimated voicemail calls before activation</dt>
+      <dd>{% if historical_voicemail_calls is not none %}{{ "{:,}".format(historical_voicemail_calls) }}{% else %}Not configured{% endif %}</dd>
       <dt>Incoming CDR records</dt><dd>{{ "{:,}".format(incoming) }}</dd>
       <dt>Outgoing calls</dt><dd>{{ "{:,}".format(outgoing) }}</dd>
       <dt>Total CDR records</dt><dd>{{ "{:,}".format(total) }}</dd>
       <dt>CDR database size</dt><dd>{{ database_size }}</dd>
     </dl>
-    <p class="notice">Voicemails count all indexed transcript files. CDR counts include records
-      hidden by the autoattendant filter; multiple records can represent one call. Database size
-      is the SQLite CDR database file, not transcript or audio storage.</p>
+    <p class="notice">Transcribed voicemails count all indexed transcript files. Estimated voicemail
+      calls count CDRs addressed to voicemail, grouping records with the same caller and displayed
+      end time. A call to voicemail does not prove a message was left. These counts are separate,
+      not additive, and depend on imported CDR coverage.</p>
+    <p class="notice">CDR counts include records hidden by the autoattendant filter; multiple records
+      can represent one call. Database size is the SQLite CDR database file, not transcript or
+      audio storage.</p>
+    {% if historical_voicemails is not none %}
+    <p class="notice">Counts before activation exclude the activation date. The transcript count
+      excludes undated transcripts and uses voicemail metadata, or the received, email, or source
+      creation date when voicemail metadata is unavailable. The voicemail CDR count uses call start
+      dates; displayed timestamps are compared without time zones.</p>
+    {% else %}
+    <p class="notice">Configure the previous receptionist number and activation date under
+      <a href="{{ url_for('calls') }}">Call history → Business lines</a> to count earlier voicemails.</p>
+    {% endif %}
     <h2>Estimated incoming main-line calls</h2>
     {% if historical_incoming is not none %}
     <dl><dt>Previous receptionist line</dt><dd>{{ "{:,}".format(historical_incoming) }}</dd></dl>

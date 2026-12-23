@@ -466,8 +466,12 @@ records may appear twice. Imported calls and business lines are stored in
 database with the transcripts, stopping the web app first for a consistent
 copy, and protect it like the transcripts.
 Use **Metrics** beside Settings to see the number of indexed transcript files,
-incoming and outgoing CDRs, total CDR records, and the SQLite CDR database file
-size. CDR counts include records hidden by the autoattendant filter, and
+estimated voicemail calls, incoming and outgoing CDRs, total CDR records, and
+the SQLite CDR database file size. Voicemail-call estimates count CDRs addressed
+to voicemail, grouping records with the same caller and displayed end time.
+They depend on imported CDR coverage and do not prove a message was left. The
+voicemail-call and transcript counts are separate and must not be added.
+CDR counts include records hidden by the autoattendant filter, and
 multiple records can represent one call. The database size does not include
 transcript or audio files. With both the
 autoattendant and receptionist numbers configured, Metrics also estimates
@@ -482,6 +486,10 @@ Optionally configure the previous receptionist number and autoattendant
 activation date under **Call history → Business lines**. Metrics then estimates
 calls to that number before the date separately, limits autoattendant estimates
 to calls starting on or after the date, and shows their combined main-line total.
+It also separately counts estimated voicemail calls and indexed transcripts
+dated before activation, excluding the activation date and undated transcripts.
+The transcript date uses voicemail metadata first, then received, email, or
+source creation dates; voicemail calls use their start date.
 Historical incoming records with the same caller and displayed end time count
 as one call. Both estimates exclude self-directed records; the total excludes
 direct calls to other lines.
