@@ -498,6 +498,17 @@ incoming and outgoing fax-line calls. Records in the same direction with the
 same other number and displayed end time (ignoring time zones) count once;
 self-directed records are excluded. Distinct calls may be merged, and these call
 records do not confirm whether a fax transmission succeeded.
+Use **Insights** beside Metrics for visual call-route, voicemail, fax and
+transcript counts over an inclusive date range; it defaults to the current
+month through today. CDR calls are assigned to a period by their earliest
+recorded start, including when a call continues past midnight. Transcript counts
+use the same date precedence as the message calendar and exclude undated files.
+The page also shows up to ten recent autoattendant calls and their possible
+transfer or voicemail legs. Timelines require compatible routing, ordering and
+the same displayed end time; ambiguous legs are not assigned. These matches
+and route counts are estimates, not proof of a call path, and the imported
+timestamp range does not guarantee complete coverage. Configure business lines
+to see the corresponding categories; unconfigured categories are not zero.
 Each message retains its own priority and follow-up. Groups containing elevated
 messages appear first; messages within a group follow the selected date order.
 In the web app, a phone search shows direct matches and linked messages across

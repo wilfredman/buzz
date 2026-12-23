@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Insights - {{ title }}</title>
+  <script>
+    if (localStorage.getItem("buzz-web-theme") === "light") {
+      document.documentElement.dataset.theme = "light";
+    }
+  </script>
+  <style>
+    :root {
+      color-scheme: light; font-family: system-ui, sans-serif;
+      --background: #f1f7f8; --panel: #fff; --border: #d3e2e4;
+      --text: #203348; --muted: #526e7b; --link: #167b7e; --track: #d9e7e8;
+    }
+    html[data-theme="dark"] {
+      color-scheme: dark; --background: #101b26; --panel: #172833; --border: #314652;
+      --text: #e4eff4; --muted: #a7bbc6; --link: #75d1c9; --track: #314652;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--background); color: var(--text); }
+    main { max-width: 1200px; margin: auto; padding: 32px 20px 60px; }
+    a { color: var(--link); }
+    .navigation { display: flex; flex-wrap: wrap; gap: 20px; font-size: .9rem; }
+    h1 { margin: 28px 0 8px; font-size: clamp(2rem, 4vw, 2.7rem); letter-spacing: -.04em; }
+    h2 { margin: 0; font-size: 1.08rem; }
+    .subtitle, .note { color: var(--muted); line-height: 1.55; }
+    .subtitle { margin: 0 0 22px; }
+    .note { font-size: .84rem; }
+    form { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; margin-bottom: 20px; }
+    label { display: grid; gap: 5px; font-size: .85rem; font-weight: 650; }
+    input, button {
+      font: inherit; padding: .6rem .75rem; border: 1px solid var(--border);
+      border-radius: .5rem; background: var(--panel); color: var(--text);
+    }
+    button { cursor: pointer; font-weight: 700; }
+    button:hover { border-color: var(--link); }
+    .cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+    .card, .panel { background: var(--panel); border: 1px solid var(--border); border-radius: .8rem; }
+    .card { padding: 20px; min-height: 130px; }
+    .card-label { color: var(--muted); font-size: .84rem; font-weight: 650; }
+    .card-number { display: block; font-size: 2rem; font-weight: 750; margin: 10px 0 4px; }
+    .card-number.unavailable { font-size: 1rem; margin: 18px 0 8px; }
+    .card-note { color: var(--muted); font-size: .78rem; line-height: 1.45; }
+    .grid { display: grid; grid-template-columns: 1.05fr .95fr; gap: 14px; margin-top: 14px; }
+    .panel { min-width: 0; padding: 22px; }
+    .panel-subtitle { margin: 7px 0 0; color: var(--muted); font-size: .84rem; line-height: 1.45; }
+    .route-content { display: flex; align-items: center; gap: 28px; margin: 24px 0 8px; }
+    .ring { position: relative; flex: 0 0 150px; width: 150px; height: 150px; border-radius: 50%; }
+    .ring::after { content: ""; position: absolute; inset: 20px; border-radius: 50%; background: var(--panel); }
+    .ring-center { position: absolute; inset: 0; z-index: 1; display: grid; place-content: center; text-align: center; }
+    .ring-center strong { font-size: 1.7rem; }
+    .ring-center span { font-size: .75rem; color: var(--muted); }
+    .legend { flex: 1; min-width: 0; }
+    .legend-row { display: flex; justify-content: space-between; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--border); }
+    .legend-row:last-child { border: 0; }
+    .legend-label { display: flex; align-items: center; gap: 8px; font-size: .84rem; }
+    .dot { flex: 0 0 10px; width: 10px; height: 10px; border-radius: 50%; }
+    .legend-value { text-align: right; white-space: nowrap; font-size: .9rem; font-weight: 700; }
+    .legend-value small { display: block; color: var(--muted); font-size: .72rem; font-weight: 400; }
+    .bar-group { margin-top: 22px; }
+    .bar-label { display: flex; justify-content: space-between; gap: 12px; font-size: .84rem; margin-bottom: 7px; }
+    .bar-track { height: 9px; border-radius: 99px; overflow: hidden; background: var(--track); }
+    .bar-fill { height: 100%; border-radius: inherit; }
+    .timeline-panel { margin-top: 14px; }
+    details { border-top: 1px solid var(--border); padding: 12px 0; }
+    details:first-of-type { margin-top: 20px; }
+    summary { cursor: pointer; line-height: 1.5; }
+    .status { color: var(--muted); font-size: .78rem; margin-left: 8px; }
+    .timeline { margin: 16px 0 4px 8px; padding-left: 20px; border-left: 2px solid var(--border); list-style: none; }
+    .timeline li { position: relative; padding: 0 0 16px; }
+    .timeline li:last-child { padding-bottom: 0; }
+    .timeline li::before {
+      content: ""; position: absolute; top: .4rem; left: -26px; width: 10px; height: 10px;
+      border-radius: 50%; background: var(--link);
+    }
+    .leg { font-size: .9rem; font-weight: 700; overflow-wrap: anywhere; }
+    .leg-time { display: block; margin-top: 4px; color: var(--muted); font-size: .78rem; }
+    @media (max-width: 800px) {
+      .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .grid { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 480px) {
+      main { padding: 24px 14px 48px; }
+      .card, .panel { padding: 16px; }
+      .route-content { align-items: start; flex-direction: column; }
+      .legend { width: 100%; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <nav class="navigation" aria-label="Insights navigation">
+      <a href="{{ back_url }}">← Back to messages</a>
+      <a href="{{ url_for('metrics', **calendar_args) }}">Metrics</a>
+      <a href="{{ url_for('calls', **call_history_return_args) }}">Call history</a>
+    </nav>
+    <h1>Call insights</h1>
+    <p class="subtitle">Explore estimated call routes, voicemail and fax activity.</p>
+    <form method="get">
+      {% for key, value in calendar_args.items() %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+      <label for="insights-from">From date
+        <input id="insights-from" type="date" name="from_date" value="{{ date_from }}" required>
+      </label>
+      <label for="insights-to">To date
+        <input id="insights-to" type="date" name="to_date" value="{{ date_to }}" required>
+      </label>
+      <button type="submit">Show insights</button>
+    </form>
+
+    <div class="cards">
+      <div class="card">
+        <div class="card-label">{% if route_complete %}Incoming main line{% else %}Known incoming calls{% endif %}</div>
+        {% if route_parts %}<span class="card-number">{{ "{:,}".format(route_total) }}</span>
+        <div class="card-note">{% if route_complete %}Estimated main-line calls{% else %}Partial: configure both current and previous lines{% endif %}</div>
+        {% else %}<span class="card-number unavailable">Not configured</span>
+        <div class="card-note">Configure business lines to estimate incoming calls.</div>{% endif %}
+      </div>
+      <div class="card">
+        <div class="card-label">To receptionist</div>
+        {% if auto is not none %}<span class="card-number">{{ "{:,}".format(auto[1]) }}</span>
+        <div class="card-note">Estimated from the autoattendant</div>
+        {% else %}<span class="card-number unavailable">Not configured</span>{% endif %}
+      </div>
+      <div class="card">
+        <div class="card-label">To voicemail</div>
+        <span class="card-number">{{ "{:,}".format(voicemail_calls) }}</span>
+        <div class="card-note">Estimated calls routed to voicemail</div>
+      </div>
+      <div class="card">
+        <div class="card-label">Fax-line calls</div>
+        {% if fax is not none %}<span class="card-number">{{ "{:,}".format(fax_total) }}</span>
+        <div class="card-note">{{ "{:,}".format(fax[0]) }} incoming · {{ "{:,}".format(fax[1]) }} outgoing</div>
+        {% else %}<span class="card-number unavailable">Not configured</span>{% endif %}
+      </div>
+    </div>
+
+    <div class="grid">
+      <section class="panel">
+        <h2>Estimated incoming routes</h2>
+        <p class="panel-subtitle">Call categories for the configured business lines.</p>
+        {% if route_parts %}
+        <div class="route-content">
+          <div class="ring" style="background: {{ gradient }}" role="img"
+               aria-label="{{ route_total }} estimated calls across the listed routes">
+            <div class="ring-center"><strong>{{ "{:,}".format(route_total) }}</strong><span>known calls</span></div>
+          </div>
+          <div class="legend">
+            {% for label, count, color in route_parts %}
+            <div class="legend-row">
+              <span class="legend-label"><span class="dot" style="background: {{ color }}"></span>{{ label }}</span>
+              <span class="legend-value">{{ "{:,}".format(count) }}<small>{{ "%.1f"|format(count * 100 / route_total if route_total else 0) }}%</small></span>
+            </div>
+            {% endfor %}
+          </div>
+        </div>
+        {% else %}
+        <p class="note">Configure the autoattendant and receptionist or previous receptionist line under
+          <a href="{{ url_for('calls', **call_history_return_args) }}">Call history → Business lines</a>.</p>
+        {% endif %}
+        {% if route_parts and not route_complete %}
+        <p class="note">This is a partial total because not all current and historical lines are configured.</p>
+        {% endif %}
+      </section>
+      <section class="panel">
+        <h2>Other activity</h2>
+        <p class="panel-subtitle">Voicemail and fax counts can overlap incoming routes.</p>
+        <div class="bar-group">
+          <div class="bar-label"><span>Calls routed to voicemail</span><strong>{{ "{:,}".format(voicemail_calls) }}</strong></div>
+          <div class="bar-track" role="img" aria-label="{{ voicemail_calls }} estimated voicemail calls">
+            <div class="bar-fill" style="width: {{ voicemail_width }}%; background: #f7c77f"></div>
+          </div>
+        </div>
+        <div class="bar-group">
+          <div class="bar-label"><span>Fax-line calls</span><strong>{% if fax_total is not none %}{{ "{:,}".format(fax_total) }}{% else %}Not configured{% endif %}</strong></div>
+          {% if fax_total is not none %}
+          <div class="bar-track" role="img" aria-label="{{ fax_total }} estimated fax-line calls">
+            <div class="bar-fill" style="width: {{ fax_width }}%; background: #cbb1fb"></div>
+          </div>
+          {% endif %}
+        </div>
+        <p class="note">Transcribed voicemails: <strong>{{ "{:,}".format(transcribed) }}</strong>.
+          Transcripts and voicemail calls are separate, overlapping counts. Calls do not confirm
+          that a message was left or a fax was delivered.</p>
+      </section>
+    </div>
+
+    <section class="panel timeline-panel">
+      <h2>Recent autoattendant calls</h2>
+      <p class="panel-subtitle">Up to 10 calls starting in the selected period. Expand a call to inspect possible legs.</p>
+      {% if timelines is none %}
+      <p class="note">Configure the autoattendant and receptionist under
+        <a href="{{ url_for('calls', **call_history_return_args) }}">Call history → Business lines</a>.</p>
+      {% elif not timelines %}
+      <p class="note">No autoattendant calls found for this period. Previous receptionist and fax calls are not listed here.</p>
+      {% else %}
+      {% for call in timelines %}
+      <details {% if loop.first %}open{% endif %}>
+        <summary>
+          {{ call.legs[0]["Start time"] }} · {{ call.legs[0]["Caller"] or "Unknown caller" }}
+          <span class="status">{% if call.ambiguous %}Ambiguous match{% elif call.legs|length > 1 %}Possible match{% else %}No matched later leg{% endif %}</span>
+        </summary>
+        <ul class="timeline">
+          {% for leg in call.legs %}
+          <li>
+            <span class="leg">{{ leg["Caller"] or "Unknown caller" }} → {{ leg["Receiving number"] or "Unknown destination" }}</span>
+            <span class="leg-time">Start: {{ leg["Start time"] }} · End: {{ leg["End time"] }}
+              {% if leg["Call transfer"] %} · Transfer: {{ leg["Call transfer"] }}{% endif %}
+              {% if leg["Redirected Call"] and leg["Redirected Call"] != "No" %} · Redirected: {{ leg["Redirected Call"] }}{% endif %}
+            </span>
+          </li>
+          {% endfor %}
+        </ul>
+        {% if call.ambiguous %}<p class="note">Multiple possible matches share this end time; uncertain legs are not assigned.</p>{% endif %}
+      </details>
+      {% endfor %}
+      {% endif %}
+      <p class="note">Transfer counts pair records by displayed end time. Timelines additionally
+        require compatible routing, ordering and an unambiguous match. None of these matches proves
+        a call route; timestamps are compared without time zones.</p>
+    </section>
+    {% if summary[0] %}
+    <p class="note">Imported CDR timestamps: {{ summary[1] }} to {{ summary[2] }}.
+      Imports may have gaps or delayed records, so these dates do not guarantee coverage.</p>
+    {% else %}
+    <p class="note">No call records have been imported. Import a Bell CSV under
+      <a href="{{ url_for('calls', **call_history_return_args) }}">Call history</a>.</p>
+    {% endif %}
+    <p class="note">The date range is inclusive. Calls are counted by the earliest CDR start time;
+      transcripts use their voicemail date or the received, email or source creation date.
+      Undated transcripts are excluded. Distinct calls can be merged when caller and end time coincide.</p>
+  </main>
+</body>
+</html>

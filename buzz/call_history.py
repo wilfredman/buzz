@@ -8,6 +8,7 @@ import re
 import sqlite3
 from collections import Counter
 from contextlib import closing
+from dataclasses import dataclass
 from pathlib import Path
 
 
@@ -18,6 +19,25 @@ FIELDS = (
     "Call transfer", "Call park", "Call pick-up", "Missed call", "Redirected Call",
 )
 BUSINESS_LINE_LABELS = ("Autoattendant", "Receptionist", "Fax")
+
+_AUTOATTENDANT_LEGS_SQL = """
+    SELECT coalesce(nullif(caller_number, ''), json_extract(data, '$."Caller"')) AS caller,
+        substr(json_extract(data, '$."End time"'), 1, 20) COLLATE NOCASE AS end_time,
+        min(start_time) AS first_start
+    FROM calls
+    WHERE json_extract(data, '$."Calling/Receiving"') = 'Receiving'
+        AND receiving_number = ? AND caller_number != receiving_number
+    GROUP BY caller, end_time
+    HAVING (? = '' OR first_start >= ?)
+        AND (? = '' OR first_start >= ?)
+        AND (? = '' OR first_start <= ?)
+"""
+
+
+@dataclass(frozen=True)
+class InferredCall:
+    legs: list[dict[str, str]]
+    ambiguous: bool
 
 
 def phone_number(value: str) -> str:
@@ -159,33 +179,25 @@ class CallHistory:
             ).fetchone()
         return total, incoming, outgoing, self.path.stat().st_size
 
-    def autoattendant_metrics(self) -> tuple[int, int] | None:
+    @staticmethod
+    def _autoattendant_settings(db: sqlite3.Connection) -> tuple[str, str, str]:
+        row = db.execute("SELECT value FROM settings WHERE key = 'business_lines'").fetchone()
+        lines = json.loads(row[0]) if row else {}
+        row = db.execute(
+            "SELECT value FROM settings WHERE key = 'historical_business_line'"
+        ).fetchone()
+        activation_date = json.loads(row[0])["activation_date"] if row else ""
+        return lines.get("Autoattendant", ""), lines.get("Receptionist", ""), activation_date
+
+    def autoattendant_metrics(
+        self, date_from: str = "", date_to: str = "",
+    ) -> tuple[int, int] | None:
         with closing(self._connect()) as db:
-            row = db.execute(
-                "SELECT value FROM settings WHERE key = 'business_lines'"
-            ).fetchone()
-            lines = json.loads(row[0]) if row else {}
-            autoattendant = lines.get("Autoattendant")
-            receptionist = lines.get("Receptionist")
+            autoattendant, receptionist, activation_date = self._autoattendant_settings(db)
             if not autoattendant or not receptionist:
                 return None
-            row = db.execute(
-                "SELECT value FROM settings WHERE key = 'historical_business_line'"
-            ).fetchone()
-            activation_date = json.loads(row[0])["activation_date"] if row else ""
             only, transferred = db.execute(
-                """WITH auto_legs AS (
-                       SELECT DISTINCT
-                           coalesce(nullif(caller_number, ''), json_extract(data, '$."Caller"'))
-                               AS caller,
-                           substr(json_extract(data, '$."End time"'), 1, 20) COLLATE NOCASE
-                               AS end_time
-                       FROM calls
-                       WHERE json_extract(data, '$."Calling/Receiving"') = 'Receiving'
-                           AND receiving_number = ?
-                           AND caller_number != receiving_number
-                           AND (? = '' OR start_time >= ?)
-                   ), auto_counts AS (
+                f"""WITH auto_legs AS ({_AUTOATTENDANT_LEGS_SQL}), auto_counts AS (
                        SELECT end_time, count(*) AS auto_calls
                        FROM auto_legs GROUP BY end_time
                    ), reception_counts AS (
@@ -199,9 +211,89 @@ class CallHistory:
                    SELECT coalesce(sum(max(auto_calls - coalesce(reception_calls, 0), 0)), 0),
                        coalesce(sum(min(auto_calls, coalesce(reception_calls, 0))), 0)
                    FROM auto_counts LEFT JOIN reception_counts USING (end_time)""",
-                (autoattendant, activation_date, activation_date, autoattendant, receptionist),
+                (
+                    autoattendant, activation_date, activation_date,
+                    date_from, date_from, date_to, f"{date_to} 23:59:59",
+                    autoattendant, receptionist,
+                ),
             ).fetchone()
         return only, transferred
+
+    def recent_autoattendant_calls(
+        self, date_from: str, date_to: str,
+    ) -> list[InferredCall] | None:
+        with closing(self._connect()) as db:
+            autoattendant, receptionist, activation_date = self._autoattendant_settings(db)
+            if not autoattendant or not receptionist:
+                return None
+            roots = db.execute(
+                f"""SELECT caller, end_time, first_start FROM ({_AUTOATTENDANT_LEGS_SQL})
+                    ORDER BY first_start DESC, caller, end_time LIMIT 10""",
+                (
+                    autoattendant, activation_date, activation_date,
+                    date_from, date_from, date_to, f"{date_to} 23:59:59",
+                ),
+            ).fetchall()
+            if not roots:
+                return []
+            placeholders = ", ".join("?" for _ in roots)
+            rows = db.execute(
+                f"""SELECT caller_number, receiving_number, start_time, data
+                    FROM calls
+                    WHERE substr(json_extract(data, '$."End time"'), 1, 20)
+                        COLLATE NOCASE IN ({placeholders})
+                    ORDER BY start_time, fingerprint, occurrence""",
+                [root[1] for root in roots],
+            ).fetchall()
+
+        by_end: dict[str, list[tuple[str, str, str, dict[str, str]]]] = {}
+        for caller, receiving, start, encoded in rows:
+            data = json.loads(encoded)
+            end = data["End time"][:20].casefold()
+            by_end.setdefault(end, []).append((caller, receiving, start, data))
+
+        timelines = []
+        for caller, end, first_start in roots:
+            candidates = by_end[end.casefold()]
+            incoming = [
+                row for row in candidates
+                if row[1] == autoattendant and row[0] != autoattendant
+                and row[3]["Calling/Receiving"] == "Receiving"
+            ]
+            root = next(
+                row for row in incoming
+                if (row[0] or row[3]["Caller"]) == caller and row[2] == first_start
+            )
+            caller_keys = {row[0] or row[3]["Caller"] for row in incoming}
+            end_time = call_timestamp(root[3]["End time"])
+
+            def follows(row: tuple[str, str, str, dict[str, str]], start: str) -> bool:
+                return start <= row[2] <= end_time.isoformat(sep=" ")
+
+            transfers = [
+                row for row in candidates
+                if row[0] == autoattendant and row[1] == receptionist
+                and row[3]["Calling/Receiving"] == "Calling" and follows(row, first_start)
+            ]
+            legs = [root[3]]
+            ambiguous = bool(transfers) and (len(caller_keys) != 1 or len(transfers) != 1)
+            if transfers and not ambiguous:
+                legs.append(transfers[0][3])
+            if not ambiguous:
+                owner = receptionist if transfers else autoattendant
+                last_start = transfers[0][2] if transfers else first_start
+                voicemail = [
+                    row for row in candidates
+                    if row[0] == owner and row[3]["Calling/Receiving"] == "Calling"
+                    and row[3]["Receiving number"].strip().casefold() == "voicemail"
+                    and follows(row, last_start)
+                ]
+                if voicemail and (len(caller_keys) != 1 or len(voicemail) != 1):
+                    ambiguous = True
+                elif voicemail:
+                    legs.append(voicemail[0][3])
+            timelines.append(InferredCall(legs=legs, ambiguous=ambiguous))
+        return timelines
 
     def historical_business_line(self) -> dict[str, str]:
         with closing(self._connect()) as db:
@@ -210,26 +302,37 @@ class CallHistory:
             ).fetchone()
             return json.loads(row[0]) if row else {}
 
-    def historical_incoming_calls(self) -> int | None:
+    def historical_incoming_calls(self, date_from: str = "", date_to: str = "") -> int | None:
         history = self.historical_business_line()
         if not history:
             return None
         with closing(self._connect()) as db:
             count, = db.execute(
                 """SELECT count(*) FROM (
-                       SELECT DISTINCT
-                           coalesce(nullif(caller_number, ''), json_extract(data, '$."Caller"')),
+                       SELECT
+                           coalesce(nullif(caller_number, ''), json_extract(data, '$."Caller"'))
+                               AS caller,
                            substr(json_extract(data, '$."End time"'), 1, 20) COLLATE NOCASE
+                               AS end_time,
+                           min(start_time) AS first_start
                        FROM calls
                        WHERE json_extract(data, '$."Calling/Receiving"') = 'Receiving'
                            AND receiving_number = ? AND caller_number != receiving_number
-                           AND start_time < ?
+                       GROUP BY caller, end_time
+                       HAVING first_start < ?
+                           AND (? = '' OR first_start >= ?)
+                           AND (? = '' OR first_start <= ?)
                    )""",
-                (history["number"], history["activation_date"]),
+                (
+                    history["number"], history["activation_date"],
+                    date_from, date_from, date_to, f"{date_to} 23:59:59",
+                ),
             ).fetchone()
         return count
 
-    def voicemail_call_metrics(self, before: str | None) -> tuple[int, int | None]:
+    def voicemail_call_metrics(
+        self, before: str | None, date_from: str = "", date_to: str = "",
+    ) -> tuple[int, int | None]:
         with closing(self._connect()) as db:
             total, historical = db.execute(
                 """SELECT count(*), count(CASE WHEN first_start < ? THEN 1 END)
@@ -241,12 +344,14 @@ class CallHistory:
                        GROUP BY
                            coalesce(nullif(caller_number, ''), json_extract(data, '$."Caller"')),
                            substr(json_extract(data, '$."End time"'), 1, 20) COLLATE NOCASE
-                   )""",
-                (before,),
+                   )
+                   WHERE (? = '' OR first_start >= ?)
+                       AND (? = '' OR first_start <= ?)""",
+                (before, date_from, date_from, date_to, f"{date_to} 23:59:59"),
             ).fetchone()
         return total, historical if before is not None else None
 
-    def fax_metrics(self) -> tuple[int, int] | None:
+    def fax_metrics(self, date_from: str = "", date_to: str = "") -> tuple[int, int] | None:
         fax = self.business_lines().get("Fax")
         if not fax:
             return None
@@ -255,7 +360,7 @@ class CallHistory:
                 """SELECT count(CASE WHEN direction = 'Receiving' THEN 1 END),
                        count(CASE WHEN direction = 'Calling' THEN 1 END)
                    FROM (
-                       SELECT DISTINCT
+                       SELECT
                            json_extract(data, '$."Calling/Receiving"') AS direction,
                            CASE WHEN receiving_number = ?
                                THEN coalesce(nullif(caller_number, ''),
@@ -264,7 +369,8 @@ class CallHistory:
                                              json_extract(data, '$."Receiving number"'))
                            END AS counterpart,
                            substr(json_extract(data, '$."End time"'), 1, 20) COLLATE NOCASE
-                               AS end_time
+                               AS end_time,
+                           min(start_time) AS first_start
                        FROM calls
                        WHERE caller_number != receiving_number AND (
                            (receiving_number = ? AND
@@ -272,8 +378,11 @@ class CallHistory:
                            OR (caller_number = ? AND
                                json_extract(data, '$."Calling/Receiving"') = 'Calling')
                        )
+                       GROUP BY direction, counterpart, end_time
+                       HAVING (? = '' OR first_start >= ?)
+                           AND (? = '' OR first_start <= ?)
                    )""",
-                (fax, fax, fax),
+                (fax, fax, fax, date_from, date_from, date_to, f"{date_to} 23:59:59"),
             ).fetchone()
         return incoming, outgoing
 

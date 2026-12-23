@@ -341,6 +341,165 @@ def test_fax_metrics_count_incoming_and_outgoing_calls(tmp_path):
     assert store.fax_metrics() == (0, 0)
 
 
+def test_period_metrics_and_timelines_use_earliest_call_start(tmp_path):
+    store = CallHistory(str(tmp_path))
+    store.save_business_lines({
+        "Autoattendant": "9055550100", "Receptionist": "9055550101", "Fax": "9055550102",
+    })
+    auto = {"Receiving number": "9055550100"}
+    transfer = {
+        "Caller": "9055550100", "Receiving number": "9055550101",
+        "Calling/Receiving": "Calling",
+    }
+    store.import_csv(_call_csv(
+        {**auto, "Start time": "2026-Dec-21 23:59:30 EST",
+         "End time": "2026-Dec-22 00:01:00 EST"},
+        {**auto, "Start time": "2026-Dec-22 00:00:00 EST",
+         "End time": "2026-Dec-22 00:01:00 EST"},
+        {**transfer, "Start time": "2026-Dec-22 00:00:10 EST",
+         "End time": "2026-Dec-22 00:01:00 EST"},
+        {"Caller": "9055550101", "Receiving number": "voicemail",
+         "Calling/Receiving": "Calling", "Start time": "2026-Dec-22 00:00:30 EST",
+         "End time": "2026-Dec-22 00:01:00 EST"},
+        {**auto, "Caller": "4165550101", "Start time": "2026-Dec-22 09:00:00 EST",
+         "End time": "2026-Dec-22 09:01:00 EST"},
+        {**auto, "Caller": "4165550102", "Start time": "2026-Dec-22 09:00:00 EST",
+         "End time": "2026-Dec-22 09:01:00 EST"},
+        {**transfer, "Start time": "2026-Dec-22 09:00:10 EST",
+         "End time": "2026-Dec-22 09:01:00 EST"},
+        {"Receiving number": "9055550102", "Start time": "2026-Dec-21 10:00:00 EST",
+         "End time": "2026-Dec-21 10:01:00 EST"},
+        {"Caller": "9055550102", "Receiving number": "4165550103",
+         "Calling/Receiving": "Calling", "Start time": "2026-Dec-22 10:00:00 EST",
+         "End time": "2026-Dec-22 10:01:00 EST"},
+    ))
+    assert store.autoattendant_metrics("2026-12-21", "2026-12-21") == (0, 1)
+    assert store.autoattendant_metrics("2026-12-22", "2026-12-22") == (1, 1)
+    assert store.fax_metrics("2026-12-21", "2026-12-21") == (1, 0)
+    assert store.fax_metrics("2026-12-22", "2026-12-22") == (0, 1)
+    assert store.voicemail_call_metrics(None, "2026-12-21", "2026-12-21") == (0, None)
+    assert store.voicemail_call_metrics(None, "2026-12-22", "2026-12-22") == (1, None)
+    previous_day = store.recent_autoattendant_calls("2026-12-21", "2026-12-21")
+    assert previous_day is not None and len(previous_day) == 1
+    assert not previous_day[0].ambiguous
+    assert [leg["Receiving number"] for leg in previous_day[0].legs] == [
+        "9055550100", "9055550101", "voicemail",
+    ]
+    next_day = store.recent_autoattendant_calls("2026-12-22", "2026-12-22")
+    assert next_day is not None and len(next_day) == 2
+    assert all(call.ambiguous and len(call.legs) == 1 for call in next_day)
+
+
+def test_historical_call_spanning_activation_is_counted_once(tmp_path):
+    store = CallHistory(str(tmp_path))
+    store.save_business_lines(
+        {"Autoattendant": "9055550100", "Receptionist": "9055550101"},
+        {"number": "9055550100", "activation_date": "2026-04-27"},
+    )
+    store.import_csv(_call_csv(
+        {"Start time": "2026-Apr-26 23:59:00 EDT", "End time": "2026-Apr-27 00:01:00 EDT"},
+        {"Start time": "2026-Apr-27 00:00:00 EDT", "End time": "2026-Apr-27 00:01:00 EDT"},
+    ))
+    assert store.historical_incoming_calls("2026-04-26", "2026-04-26") == 1
+    assert store.historical_incoming_calls("2026-04-27", "2026-04-27") == 0
+    assert store.autoattendant_metrics("2026-04-27", "2026-04-27") == (0, 0)
+
+
+def test_insights_shows_selected_period_and_preserves_navigation(tmp_path):
+    app = create_app(str(tmp_path), "admin", "secret")
+    assert app.test_client().get("/insights").status_code == 302
+    client = _logged_in(app)
+    index = client.get("/?date=2026-11-05&sort=oldest").get_data(as_text=True)
+    assert index.index(">Metrics</a>") < index.index(">Insights</a>") < index.index(">Settings</a>")
+    link = re.search(r'href="([^"]+)">Insights</a>', index)
+    assert link is not None
+    insight_url = html.unescape(link.group(1))
+    empty = client.get(insight_url).get_data(as_text=True)
+    assert "Not configured" in empty
+    assert "No call records have been imported" in empty
+
+    store = CallHistory(str(tmp_path))
+    store.save_business_lines(
+        {"Autoattendant": "9055550100", "Receptionist": "9055550101", "Fax": "9055550102"},
+        {"number": "9055550100", "activation_date": "2026-04-27"},
+    )
+    store.import_csv(_call_csv(
+        {"Start time": "2026-Dec-21 23:59:30 EST", "End time": "2026-Dec-22 00:01:00 EST"},
+        {"Caller": "9055550100", "Receiving number": "9055550101",
+         "Calling/Receiving": "Calling", "Start time": "2026-Dec-22 00:00:10 EST",
+         "End time": "2026-Dec-22 00:01:00 EST"},
+        {"Caller": "9055550101", "Receiving number": "voicemail",
+         "Calling/Receiving": "Calling", "Start time": "2026-Dec-22 00:00:30 EST",
+         "End time": "2026-Dec-22 00:01:00 EST"},
+        {"Caller": "4165550101", "Start time": "2026-Dec-22 09:00:00 EST",
+         "End time": "2026-Dec-22 09:01:00 EST"},
+        {"Receiving number": "9055550102", "Start time": "2026-Dec-21 10:00:00 EST",
+         "End time": "2026-Dec-21 10:01:00 EST"},
+        {"Caller": "9055550102", "Receiving number": "4165550103",
+         "Calling/Receiving": "Calling", "Start time": "2026-Dec-22 10:00:00 EST",
+         "End time": "2026-Dec-22 10:01:00 EST"},
+        {"Receiving number": "9055550102", "Start time": "2026-Dec-23 10:00:00 EST",
+         "End time": "2026-Dec-23 10:01:00 EST"},
+    ))
+    for name, metadata in (
+        ("included", "Voicemail date: December 21, 2026"),
+        ("excluded", "Voicemail date: December 23, 2026"),
+        ("undated", ""),
+    ):
+        (tmp_path / f"{name}.txt").write_text(
+            f"{metadata}\n\nTranscript:\nMessage.", encoding="utf-8"
+        )
+    page = client.get(
+        insight_url + "&from_date=2026-12-21&to_date=2026-12-22"
+    ).get_data(as_text=True)
+    for label, count in (
+        ("Incoming main line", 2), ("To receptionist", 1),
+        ("To voicemail", 1), ("Fax-line calls", 2),
+    ):
+        assert re.search(
+            rf'<div class="card-label">{label}</div>\s*<span class="card-number">{count}</span>',
+            page,
+        )
+    assert re.search(r'Transcribed voicemails:\s*<strong>1</strong>', page)
+    assert "9055550100 → 9055550101" in page
+    assert "9055550101 → voicemail" in page
+    assert "Possible match" in page
+    assert 'name="from_date" value="2026-12-21"' in page
+    assert 'name="to_date" value="2026-12-22"' in page
+    back = re.search(r'href="([^"]+)">← Back to messages</a>', page)
+    assert back is not None
+    back_args = parse_qs(urlsplit(html.unescape(back.group(1))).query)
+    assert back_args["date"] == ["2026-11-05"]
+    assert back_args["sort"] == ["oldest"]
+    history_link = re.search(r'href="([^"]+)">Call history</a>', page)
+    assert history_link is not None
+    history_args = parse_qs(urlsplit(html.unescape(history_link.group(1))).query)
+    assert history_args["return_date"] == ["2026-11-05"]
+    assert history_args["return_sort"] == ["oldest"]
+    history_page = client.get(html.unescape(history_link.group(1))).get_data(as_text=True)
+    assert "date=2026-11-05" in history_page
+    assert "sort=oldest" in history_page
+
+    one_day = client.get(
+        "/insights?from_date=2026-12-21&to_date=2026-12-21"
+    ).get_data(as_text=True)
+    assert re.search(r'<div class="card-label">Incoming main line</div>\s*'
+                     r'<span class="card-number">1</span>', one_day)
+    assert re.search(r'<div class="card-label">To voicemail</div>\s*'
+                     r'<span class="card-number">0</span>', one_day)
+    assert "9055550101 → voicemail" in one_day
+
+
+@pytest.mark.parametrize("query", (
+    "from_date=bad&to_date=2026-12-22",
+    "from_date=2026-12-23&to_date=2026-12-22",
+    "from_date=2026-12-21",
+))
+def test_insights_rejects_invalid_date_ranges(tmp_path, query):
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+    assert client.get(f"/insights?{query}").status_code == 400
+
+
 def test_restored_data_preserves_voicemails_followup_and_call_history(tmp_path):
     source = tmp_path / "source"
     source.mkdir()

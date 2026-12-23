@@ -563,6 +563,13 @@ class TranscriptIndex:
             ).fetchone()
         return total, before
 
+    def count_range(self, date_from: str, date_to: str) -> int:
+        with self._snapshot() as db:
+            return db.execute(
+                "SELECT count(*) FROM transcripts WHERE calendar_date >= ? AND calendar_date <= ?",
+                (date_from, date_to),
+            ).fetchone()[0]
+
     def priority_values(self) -> list[tuple[str, str]]:
         with self._snapshot() as db:
             values = [
@@ -837,6 +844,73 @@ def create_app(
             historical_incoming=call_history.historical_incoming_calls(),
             fax_metrics=call_history.fax_metrics(),
             database_size=f"{size / (1024 * 1024):,.2f} MiB ({size:,} bytes)",
+        )
+
+    @app.get("/insights")
+    def insights():
+        today = datetime.date.today()
+        if "from_date" in request.args or "to_date" in request.args:
+            date_from = request.args.get("from_date", "").strip()
+            date_to = request.args.get("to_date", "").strip()
+        else:
+            date_from = today.replace(day=1).isoformat()
+            date_to = today.isoformat()
+        try:
+            if not date_from or not date_to:
+                raise ValueError("Enter both the start and end dates.")
+            _parse_calendar_date(date_from)
+            _parse_calendar_date(date_to)
+            if date_from > date_to:
+                raise ValueError("Start date must not be after end date.")
+        except ValueError as exc:
+            return Response(str(exc), status=400)
+
+        auto = call_history.autoattendant_metrics(date_from, date_to)
+        historical = call_history.historical_incoming_calls(date_from, date_to)
+        voicemail_calls, _ = call_history.voicemail_call_metrics(None, date_from, date_to)
+        fax = call_history.fax_metrics(date_from, date_to)
+        timelines = call_history.recent_autoattendant_calls(date_from, date_to)
+        route_parts = []
+        if historical is not None:
+            route_parts.append(("Previous receptionist line", historical, "#f7c77f"))
+        if auto is not None:
+            route_parts.extend((
+                ("Autoattendant only", auto[0], "#62dbc0"),
+                ("Autoattendant → receptionist", auto[1], "#8fb7ff"),
+            ))
+        route_total = sum(part[1] for part in route_parts)
+        slices = []
+        position = 0.0
+        if route_total:
+            for _, count, color in route_parts:
+                end = position + count * 100 / route_total
+                slices.append(f"{color} {position:.4f}% {end:.4f}%")
+                position = end
+        gradient = f"conic-gradient({', '.join(slices)})" if slices else "#314652"
+        fax_total = sum(fax) if fax is not None else None
+        activity_max = max(1, voicemail_calls, fax_total or 0)
+        calendar_args = _calendar_query_args()
+        return render_template(
+            "insights.html",
+            title=main_title,
+            back_url=url_for("index", **calendar_args),
+            calendar_args=calendar_args,
+            call_history_return_args=_call_history_return_args(calendar_args),
+            date_from=date_from,
+            date_to=date_to,
+            route_parts=route_parts,
+            route_total=route_total,
+            route_complete=auto is not None and historical is not None,
+            auto=auto,
+            voicemail_calls=voicemail_calls,
+            transcribed=transcript_index.count_range(date_from, date_to),
+            fax=fax,
+            fax_total=fax_total,
+            voicemail_width=voicemail_calls * 100 / activity_max,
+            fax_width=(fax_total or 0) * 100 / activity_max,
+            gradient=gradient,
+            timelines=timelines,
+            summary=call_history.summary(),
         )
 
     @app.get("/")
