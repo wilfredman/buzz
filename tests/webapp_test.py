@@ -683,6 +683,123 @@ def test_call_history_search_and_voicemail_links(tmp_path):
     ).data
 
 
+@pytest.mark.parametrize("sort_order", ["newest", "oldest"])
+def test_call_history_suppresses_unique_incoming_call_for_voicemail(tmp_path, sort_order):
+    (tmp_path / "message.txt").write_text(
+        "Caller ID: +1 (416) 555-0101\n"
+        "Voicemail date: December 21, 2026\nVoicemail time: 09:30 AM\n\n"
+        "Transcript:\nMessage.",
+        encoding="utf-8",
+    )
+    store = CallHistory(str(tmp_path))
+    store.import_csv(_call_csv(
+        {"Caller": "4165550101", "Receiving number": "9055550101",
+         "Start time": "2026-Dec-21 09:29:45 EST", "End time": "2026-Dec-21 09:31:00 EST"},
+        {"Caller": "4165550101", "Receiving number": "9055550101",
+         "Start time": "2026-Dec-21 10:00:00 EST", "End time": "2026-Dec-21 10:01:00 EST"},
+        {"Caller": "9055550101", "Receiving number": "4165550101",
+         "Calling/Receiving": "Calling", "Start time": "2026-Dec-21 09:30:10 EST",
+         "End time": "2026-Dec-21 09:30:50 EST"},
+    ))
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+    page = client.get(
+        "/calls", query_string={"phone": "4165550101", "call_sort": sort_order}
+    ).get_data(as_text=True)
+    assert "2026-Dec-21 09:29:45 EST" not in page
+    assert "2026-Dec-21 10:00:00 EST" in page
+    assert "2026-Dec-21 09:30:10 EST" in page
+    assert page.count("<td>Voicemail</td>") == 1
+    assert len(store.search("4165550101")) == 3
+
+
+@pytest.mark.parametrize("ambiguity", ["calls", "voicemails"])
+def test_call_history_keeps_ambiguous_voicemail_calls(tmp_path, ambiguity):
+    message = (
+        "Caller ID: 4165550101\n"
+        "Voicemail date: December 21, 2026\nVoicemail time: 09:30 AM\n\n"
+        "Transcript:\nMessage."
+    )
+    (tmp_path / "message.txt").write_text(message, encoding="utf-8")
+    if ambiguity == "voicemails":
+        (tmp_path / "other.txt").write_text(message, encoding="utf-8")
+    store = CallHistory(str(tmp_path))
+    incoming = {"Caller": "4165550101", "Receiving number": "9055550101",
+                "Start time": "2026-Dec-21 09:30:20 EST",
+                "End time": "2026-Dec-21 09:31:00 EST"}
+    calls = [incoming]
+    if ambiguity == "calls":
+        calls.append({**incoming, "Start time": "2026-Dec-21 09:30:30 EST"})
+    store.import_csv(_call_csv(*calls))
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+    page = client.get("/calls?phone=4165550101").get_data(as_text=True)
+    for call in calls:
+        assert call["Start time"] in page
+
+
+def test_call_history_suppresses_transferred_call_crossing_midnight(tmp_path):
+    (tmp_path / "message.txt").write_text(
+        "Caller ID: 4165550101\n"
+        "Voicemail date: December 22, 2026\nVoicemail time: 12:00 AM\n\n"
+        "Transcript:\nMessage.",
+        encoding="utf-8",
+    )
+    store = CallHistory(str(tmp_path))
+    store.save_business_lines({"Autoattendant": "9055550100", "Receptionist": "9055550101"})
+    store.import_csv(_call_csv(
+        {"Caller": "4165550101", "Start time": "2026-Dec-21 23:59:30 EST",
+         "End time": "2026-Dec-22 00:01:00 EST"},
+        {"Caller": "4165550101", "Start time": "2026-Dec-22 00:00:15 EST",
+         "End time": "2026-Dec-22 00:01:00 EST"},
+        {"Caller": "9055550100", "Receiving number": "9055550101",
+         "Calling/Receiving": "Calling", "Start time": "2026-Dec-22 00:00:15 EST",
+         "End time": "2026-Dec-22 00:01:00 EST"},
+    ))
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+    page = client.get("/calls?phone=4165550101").get_data(as_text=True)
+    assert "<td>Call</td>" not in page
+    assert page.count("<td>Voicemail</td>") == 1
+    assert len(store.search("4165550101")) == 1
+
+
+def test_call_history_matches_call_starting_at_end_of_voicemail_minute(tmp_path):
+    (tmp_path / "message.txt").write_text(
+        "Caller ID: 4165550101\n"
+        "Voicemail date: December 21, 2026\nVoicemail time: 09:30 AM\n\n"
+        "Transcript:\nMessage.",
+        encoding="utf-8",
+    )
+    store = CallHistory(str(tmp_path))
+    store.import_csv(_call_csv({
+        "Caller": "4165550101", "Receiving number": "9055550101",
+        "Start time": "2026-Dec-21 09:30:59 EST", "End time": "2026-Dec-21 09:31:30 EST",
+    }))
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+    page = client.get("/calls?phone=4165550101").get_data(as_text=True)
+    assert "<td>Call</td>" not in page
+    assert page.count("<td>Voicemail</td>") == 1
+
+
+def test_call_history_does_not_match_voicemails_without_caller_or_recorded_time(tmp_path):
+    messages = [
+        "Caller ID: 4165550102\nExtracted phone: 4165550101\n"
+        "Voicemail date: December 21, 2026\nVoicemail time: 09:30 AM",
+        "Caller ID: 4165550101\nReceived date: 2026-12-21 09:30:00",
+        "Caller ID: 4165550101\nVoicemail date: December 21, 2026\nVoicemail time: invalid",
+    ]
+    for index, message in enumerate(messages):
+        (tmp_path / f"message-{index}.txt").write_text(
+            message + "\n\nTranscript:\nMessage.", encoding="utf-8"
+        )
+    store = CallHistory(str(tmp_path))
+    store.import_csv(_call_csv({
+        "Caller": "4165550101", "Receiving number": "9055550101",
+        "Start time": "2026-Dec-21 09:30:00 EST", "End time": "2026-Dec-21 09:31:00 EST",
+    }))
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+    page = client.get("/calls?phone=4165550101").get_data(as_text=True)
+    assert "2026-Dec-21 09:30:00 EST" in page
+
+
 @pytest.mark.parametrize("source", ["local", "gmail", "outside"])
 def test_call_history_displays_voicemail_recording_duration(tmp_path, monkeypatch, source):
     audio = tmp_path / "message-123-voicemail.wav"

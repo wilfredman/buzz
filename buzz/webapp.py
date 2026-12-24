@@ -17,7 +17,7 @@ import tempfile
 import threading
 import time
 import uuid
-from collections import deque
+from collections import Counter, deque
 from collections.abc import Generator, Iterable, Sequence
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass
@@ -1166,11 +1166,12 @@ def create_app(
         events: list[tuple[datetime.datetime, str, Any]] = []
         voicemail_matches = {}
         if number:
+            matching_records = transcript_index.direct_phone_records(number)
+            calls = _calls_without_matching_voicemails(call_history.search(number), matching_records)
             events.extend(
                 (call_timestamp(call["Start time"]), "call", call)
-                for call in call_history.search(number)
+                for call in calls
             )
-            matching_records = transcript_index.direct_phone_records(number)
             for record in matching_records:
                 sources = []
                 if phone_number(record.caller_id) == number:
@@ -1806,6 +1807,40 @@ def _called_patient_after(record: TranscriptRecord) -> datetime.datetime | None:
             received += datetime.timedelta(seconds=59)
         return received
     return None
+
+
+def _calls_without_matching_voicemails(
+    calls: list[dict[str, str]], records: list[TranscriptRecord],
+) -> list[dict[str, str]]:
+    incoming = [
+        (index, phone_number(call["Caller"]), call_timestamp(call["Start time"]),
+         call_timestamp(call["End time"]))
+        for index, call in enumerate(calls)
+        if call["Calling/Receiving"] == "Receiving"
+    ]
+    matches: list[list[int]] = []
+    for record in records:
+        caller = phone_number(record.caller_id)
+        if not caller or not record.voicemail_date or not record.voicemail_time:
+            continue
+        try:
+            minute = datetime.datetime.strptime(
+                f"{record.voicemail_date} {record.voicemail_time}", "%B %d, %Y %I:%M %p"
+            )
+        except ValueError:
+            logging.warning("Invalid voicemail date or time in transcript %s", record.filename)
+            continue
+        end_of_minute = minute + datetime.timedelta(seconds=59)
+        matches.append([
+            index for index, number, start, end in incoming
+            if number == caller and start <= end and start <= end_of_minute and end >= minute
+        ])
+    counts = Counter(index for candidates in matches for index in candidates)
+    suppressed = {
+        candidates[0] for candidates in matches
+        if len(candidates) == 1 and counts[candidates[0]] == 1
+    }
+    return [call for index, call in enumerate(calls) if index not in suppressed]
 
 
 def _record_timestamp(record: TranscriptRecord) -> datetime.datetime:

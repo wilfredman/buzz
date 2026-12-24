@@ -94,6 +94,7 @@
     <button type="submit">Apply</button>
   </form>
   <p class="notice">Possible links by phone number, not confirmed call-to-voicemail matches.
+    An incoming call is hidden when it uniquely overlaps a voicemail time for the same caller ID.
     Events are ordered by displayed wall-clock time; voicemail time zones may be unknown.
     Undated events appear last. Voicemail duration is the recording length.</p>
   {% if events %}

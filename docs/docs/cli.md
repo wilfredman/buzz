@@ -438,6 +438,9 @@ including calls without a voicemail. A leading North American country code is
 normalized. Invalid numbers show an error below the phone field so they can be
 corrected. Results are possible matches, not proof of identity or of a
 specific voicemail call. They do not automatically follow other numbers.
+In call history, an incoming call is hidden when it uniquely overlaps the
+recorded voicemail minute for the same caller ID. Ambiguous matches remain
+visible; these wall-clock matches do not prove that the call produced the voicemail.
 Voicemail entries show the recording length, rounded up to whole seconds. This
 is loaded from the local recording or its original Gmail attachment when available.
 Configure the autoattendant, receptionist, and fax
