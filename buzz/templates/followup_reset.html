@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Review completed follow-ups</title>
+  <script>
+    if (localStorage.getItem("buzz-web-theme") === "light") {
+      document.documentElement.dataset.theme = "light";
+    }
+  </script>
+  <style>
+    :root { color-scheme: light; background: #f1f7f8; color: #203348; font-family: system-ui, sans-serif; }
+    body { margin: 2rem auto; max-width: 48rem; padding: 0 1rem; }
+    a { color: #167b7e; }
+    input, button { font: inherit; padding: .5rem; }
+    html[data-theme="dark"] { color-scheme: dark; background: #101b26; color: #dce8ed; }
+    html[data-theme="dark"] a { color: #75d1c9; }
+  </style>
+</head>
+<body>
+  <p><a href="{{ url_for('settings', **calendar_args) }}">← Back to settings</a></p>
+  <h1>Review completed follow-ups</h1>
+  <p>{{ reset }} completed follow-up{{ 's' if reset != 1 else '' }} can be reset to New. {{ kept_call }} have a later
+    outgoing call with a nonzero duration, and {{ uncertain }} cannot be checked reliably.</p>
+  <p>Only caller ID is matched. Fax-line calls and zero-duration calls do not count as voice
+    calls. Matching call records do not prove a conversation took place. Results assume
+    all relevant call records have been imported; missing records can cause incorrect resets.</p>
+  <p>Notes are preserved. Changes are rechecked when you confirm; this does not change
+    automatic follow-up behavior for future calls. Back up the transcript folder and its
+    follow-up database before proceeding.</p>
+  {% if reset %}
+  <form method="post" action="{{ url_for('reset_completed_followups', **calendar_args) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="preview" value="{{ preview }}">
+    <label>Enter RESET to confirm <input name="confirm" required autocomplete="off"></label>
+    <button type="submit">Reset completed follow-ups</button>
+  </form>
+  {% endif %}
+</body>
+</html>

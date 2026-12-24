@@ -566,6 +566,14 @@ Completed messages are not changed automatically. A later manual
 status change is preserved for the same call, though a newer matching call can
 update a New or In progress message again.
 
+For a one-time review, open **Settings → Review follow-ups**. After importing all
+relevant call records, preview and confirm a reset of Completed messages without a
+later outgoing call with a nonzero duration. Configured fax-line calls do not
+count. Missing caller IDs or timestamps, uncertain call durations, and calls in
+the voicemail's recorded minute are left Completed for review. Notes are kept.
+Incomplete call imports may cause incorrect resets, and a nonzero duration does
+not prove a conversation. This does not change future automatic follow-up rules.
+
 Voicemail date and time are used when available; otherwise the received or
 email timestamp is used. Timestamps are compared as displayed, without time
 zone conversion. A voicemail time is only precise to the minute, so calls in

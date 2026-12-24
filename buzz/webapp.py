@@ -451,6 +451,88 @@ class TranscriptIndex:
                 (key, row[0]),
             )
 
+    def reset_completed_without_voice_calls(
+        self, expected_preview: str | None = None,
+    ) -> tuple[int, int, int, str]:
+        with self._snapshot() as db:
+            databases = {row[1] for row in db.execute("PRAGMA database_list")}
+            if "call_history" not in databases or not db.execute(
+                "SELECT 1 FROM call_history.calls LIMIT 1"
+            ).fetchone():
+                raise ValueError("Import call records before reviewing follow-ups.")
+            row = db.execute(
+                "SELECT value FROM call_history.settings WHERE key = 'business_lines'"
+            ).fetchone()
+            lines = json.loads(row[0]) if row else {}
+            business_numbers = {phone_number(value) for value in lines.values()}
+            fax = phone_number(lines.get("Fax", ""))
+            groups: dict[str, list[TranscriptRecord]] = {}
+            for key, data in db.execute(
+                """SELECT followup_key(t.path, t.data), t.data FROM transcripts t
+                   JOIN followup.states s ON s.key = followup_key(t.path, t.data)
+                   WHERE s.status = 'completed'"""
+            ):
+                groups.setdefault(key, []).append(TranscriptRecord(**json.loads(data)))
+
+            eligible: dict[str, str] = {}
+            kept_call = uncertain = 0
+            for key, records in groups.items():
+                has_call = unknown = False
+                latest = ""
+                for record in records:
+                    number = phone_number(record.caller_id)
+                    window = _voicemail_received_window(record)
+                    if not number or number in business_numbers or window is None:
+                        unknown = True
+                        continue
+                    earliest, latest_time = window
+                    for start, caller, duration in db.execute(
+                        """SELECT start_time, caller_number,
+                                  json_extract(data, '$."Call duration"')
+                           FROM call_history.calls
+                           WHERE receiving_number = ? AND caller_number != receiving_number
+                               AND json_extract(data, '$."Calling/Receiving"') = 'Calling'
+                               AND start_time >= ?""",
+                        (number, earliest.isoformat(sep=" ")),
+                    ):
+                        latest = max(latest, start)
+                        if fax and caller == fax:
+                            continue
+                        if not isinstance(duration, str) or not re.fullmatch(
+                            r"\d+:[0-5]\d:[0-5]\d", duration
+                        ):
+                            unknown = True
+                        elif any(char in "123456789" for char in duration):
+                            if start > latest_time.isoformat(sep=" "):
+                                has_call = True
+                            else:
+                                unknown = True
+                if has_call:
+                    kept_call += 1
+                elif unknown:
+                    uncertain += 1
+                else:
+                    eligible[key] = latest
+            preview = hashlib.sha256(
+                json.dumps(sorted(eligible), ensure_ascii=False).encode("utf-8")
+            ).hexdigest()
+            if expected_preview is not None:
+                if not hmac.compare_digest(preview.encode(), expected_preview.encode()):
+                    raise ValueError("Follow-ups changed. Review the reset again.")
+                for key, latest in eligible.items():
+                    db.execute(
+                        "UPDATE followup.states SET status = 'new' WHERE key = ?",
+                        (key,),
+                    )
+                    if latest:
+                        db.execute(
+                            """INSERT INTO followup.called_patient_calls (key, last_start)
+                               VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET
+                                   last_start = max(last_start, excluded.last_start)""",
+                            (key, latest),
+                        )
+            return len(eligible), kept_call, uncertain, preview
+
     @staticmethod
     def _filters(
         query: str, date: str, phone: str, gmail_id: str = "",
@@ -883,6 +965,31 @@ def create_app(
             raise WebAppError(f"Could not save backup locations: {exc}") from exc
         flash("Backup locations saved.")
         return redirect(url_for("settings", **_calendar_query_args()))
+
+    @app.route("/settings/followup-reset", methods=["GET", "POST"])
+    def reset_completed_followups():
+        if request.method == "POST":
+            expected = _action_token(app, "global", "reset-completed-followup")
+            if not hmac.compare_digest(request.form.get("csrf_token", "").encode(), expected.encode()):
+                abort(400)
+            if request.form.get("confirm") != "RESET":
+                abort(400, description="Enter RESET to confirm.")
+        try:
+            reset, kept_call, uncertain, preview = transcript_index.reset_completed_without_voice_calls(
+                expected_preview=request.form.get("preview", "") if request.method == "POST" else None
+            )
+        except ValueError as exc:
+            return Response(str(exc), status=400)
+        if request.method == "POST":
+            flash(f"Reset {reset} completed follow-ups to New.")
+            return redirect(url_for("settings", **_calendar_query_args()))
+        return render_template(
+            "followup_reset.html",
+            reset=reset, kept_call=kept_call, uncertain=uncertain,
+            preview=preview,
+            csrf_token=_action_token(app, "global", "reset-completed-followup"),
+            calendar_args=_calendar_query_args(),
+        )
 
     @app.get("/metrics")
     def metrics():
@@ -1783,7 +1890,9 @@ def _group_caller_records(
     return groups
 
 
-def _called_patient_after(record: TranscriptRecord) -> datetime.datetime | None:
+def _voicemail_received_window(
+    record: TranscriptRecord,
+) -> tuple[datetime.datetime, datetime.datetime] | None:
     if record.voicemail_time:
         voicemail_date = _voicemail_date(record)
         if voicemail_date is not None:
@@ -1792,9 +1901,8 @@ def _called_patient_after(record: TranscriptRecord) -> datetime.datetime | None:
             except ValueError:
                 logging.warning("Invalid voicemail time in transcript %s", record.filename)
             else:
-                return datetime.datetime.combine(
-                    voicemail_date, voicemail_time
-                ) + datetime.timedelta(seconds=59)
+                start = datetime.datetime.combine(voicemail_date, voicemail_time)
+                return start, start + datetime.timedelta(seconds=59)
     for value in (record.received_date, record.email_date):
         if not re.match(r"^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}", value):
             continue
@@ -1804,9 +1912,14 @@ def _called_patient_after(record: TranscriptRecord) -> datetime.datetime | None:
             logging.warning("Invalid received date in transcript %s", record.filename)
             continue
         if not re.match(r"^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}", value):
-            received += datetime.timedelta(seconds=59)
-        return received
+            return received, received + datetime.timedelta(seconds=59)
+        return received, received
     return None
+
+
+def _called_patient_after(record: TranscriptRecord) -> datetime.datetime | None:
+    window = _voicemail_received_window(record)
+    return window[1] if window else None
 
 
 def _calls_without_matching_voicemails(

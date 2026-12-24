@@ -2309,6 +2309,177 @@ def test_followup_initializes_existing_as_completed_and_new_arrivals_as_new(tmp_
     } == statuses
 
 
+def test_reset_completed_followups_without_later_voice_calls(tmp_path):
+    for name, metadata in (
+        ("zero", "Caller ID: 4165550101\nVoicemail date: December 21, 2026\nVoicemail time: 9:00 AM"),
+        ("answered", "Caller ID: 4165550102\nVoicemail date: December 21, 2026\nVoicemail time: 9:00 AM"),
+        ("same-minute", "Caller ID: 4165550103\nVoicemail date: December 21, 2026\nVoicemail time: 9:00 AM"),
+        ("invalid-duration", "Caller ID: 4165550104\nVoicemail date: December 21, 2026\nVoicemail time: 9:00 AM"),
+        ("fax", "Caller ID: 4165550105\nVoicemail date: December 21, 2026\nVoicemail time: 9:00 AM"),
+        ("no-call", "Caller ID: 4165550106\nVoicemail date: December 21, 2026\nVoicemail time: 9:00 AM"),
+        ("no-caller", "Voicemail date: December 21, 2026\nVoicemail time: 9:00 AM"),
+        ("no-time", "Caller ID: 4165550107"),
+    ):
+        (tmp_path / f"{name}.txt").write_text(
+            f"{metadata}\n\nTranscript:\nMessage.", encoding="utf-8"
+        )
+    store = CallHistory(str(tmp_path))
+    store.save_business_lines({"Autoattendant": "9055550100", "Fax": "9055550102"})
+    outgoing = {
+        "Caller": "9055550100", "Calling/Receiving": "Calling",
+        "Start time": "2026-Dec-21 09:02:00 EST", "End time": "2026-Dec-21 09:03:00 EST",
+    }
+    store.import_csv(_call_csv(
+        {**outgoing, "Receiving number": "4165550101", "Call duration": "00:00:00"},
+        {**outgoing, "Receiving number": "4165550102", "Call duration": "00:00:10"},
+        {**outgoing, "Receiving number": "4165550103",
+         "Start time": "2026-Dec-21 09:00:30 EST", "Call duration": "00:00:10"},
+        {**outgoing, "Receiving number": "4165550104", "Call duration": ""},
+        {**outgoing, "Caller": "9055550102", "Receiving number": "4165550105"},
+    ))
+    app = create_app(str(tmp_path), "admin", "secret")
+    client = _logged_in(app)
+    record_id = parse_transcript(tmp_path / "zero.txt").record_id
+    assert client.post(f"/transcript/{record_id}/followup", data={
+        "status": "completed", "note": "Keep this note.",
+        "followup_token": webapp._action_token(app, record_id, "followup"),
+    }).status_code == 302
+    with sqlite3.connect(tmp_path / ".buzz-followup.sqlite3") as db:
+        db.execute(
+            "INSERT INTO called_patient_calls (key, last_start) VALUES (?, ?)",
+            (json.dumps(["path", "zero.txt"]), "2026-12-21 09:01:00"),
+        )
+    assert app.test_client().get("/settings/followup-reset").status_code == 302
+    settings = client.get("/settings?date=2026-12-21").get_data(as_text=True)
+    assert 'href="/settings/followup-reset?date=2026-12-21">Review follow-ups</a>' in settings
+    preview = client.get("/settings/followup-reset").get_data(as_text=True)
+    assert "3 completed follow-ups can be reset" in preview
+    assert all(row["followup_status"] == "completed" for row in client.get("/api/transcripts").json)
+    url = "/settings/followup-reset"
+    assert client.post(url, data={"csrf_token": "wrong", "confirm": "RESET"}).status_code == 400
+    token = webapp._action_token(app, "global", "reset-completed-followup")
+    assert client.post(url, data={"csrf_token": token}).status_code == 400
+    match = re.search(r'name="preview" value="([^"]+)"', preview)
+    assert match is not None
+    data = {"csrf_token": token, "confirm": "RESET", "preview": match.group(1)}
+    response = client.post(url, data=data, follow_redirects=True)
+    assert b"Reset 3 completed follow-ups" in response.data
+    statuses = {
+        row["filename"]: row["followup_status"]
+        for row in client.get("/api/transcripts").json
+    }
+    assert statuses == {
+        "zero.txt": "new", "fax.txt": "new", "no-call.txt": "new",
+        "answered.txt": "completed", "same-minute.txt": "completed",
+        "invalid-duration.txt": "completed", "no-caller.txt": "completed",
+        "no-time.txt": "completed",
+    }
+    assert b"Keep this note." in client.get(f"/transcript/{record_id}").data
+    restarted = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+    assert {
+        row["filename"]: row["followup_status"]
+        for row in restarted.get("/api/transcripts").json
+    } == statuses
+    assert client.post(url, data=data).status_code == 400
+    store.import_csv(_call_csv({
+        **outgoing, "Receiving number": "4165550101",
+        "Start time": "2026-Dec-21 09:05:00 EST",
+        "End time": "2026-Dec-21 09:06:00 EST", "Call duration": "00:00:00",
+    }))
+    assert {
+        row["filename"]: row["followup_status"]
+        for row in client.get("/api/transcripts").json
+    }["zero.txt"] == "called_patient"
+    assert client.post(f"/transcript/{record_id}/followup", data={
+        "status": "completed", "followup_token": webapp._action_token(app, record_id, "followup"),
+    }).status_code == 302
+    assert {
+        row["filename"]: row["followup_status"]
+        for row in client.get("/api/transcripts").json
+    }["zero.txt"] == "completed"
+
+
+def test_followup_reset_rejects_stale_preview(tmp_path):
+    for number in ("4165550101", "4165550102"):
+        (tmp_path / f"{number}.txt").write_text(
+            f"Caller ID: {number}\nVoicemail date: December 21, 2026\n"
+            "Voicemail time: 9:00 AM\n\nTranscript:\nMessage.", encoding="utf-8"
+        )
+    store = CallHistory(str(tmp_path))
+    store.import_csv(_call_csv({"Calling/Receiving": "Calling", "Call duration": "00:00:00"}))
+    app = create_app(str(tmp_path), "admin", "secret")
+    client = _logged_in(app)
+    page = client.get("/settings/followup-reset").get_data(as_text=True)
+    match = re.search(r'name="preview" value="([^"]+)"', page)
+    assert match is not None
+    record = parse_transcript(tmp_path / "4165550101.txt")
+    assert client.post(f"/transcript/{record.record_id}/followup", data={
+        "status": "in_progress", "followup_token": webapp._action_token(app, record.record_id, "followup"),
+    }).status_code == 302
+    response = client.post("/settings/followup-reset", data={
+        "csrf_token": webapp._action_token(app, "global", "reset-completed-followup"),
+        "preview": match.group(1), "confirm": "RESET",
+    })
+    assert response.status_code == 400
+    assert b"Follow-ups changed" in response.data
+    assert {row["followup_status"] for row in client.get("/api/transcripts").json} == {
+        "in_progress", "completed",
+    }
+
+
+def test_followup_reset_requires_imported_call_records(tmp_path):
+    (tmp_path / "message.txt").write_text(
+        "Caller ID: 4165550101\nVoicemail date: December 21, 2026\n"
+        "Voicemail time: 9:00 AM\n\nTranscript:\nMessage.", encoding="utf-8"
+    )
+    app = create_app(str(tmp_path), "admin", "secret")
+    client = _logged_in(app)
+    response = client.get("/settings/followup-reset")
+    assert response.status_code == 400
+    assert b"Import call records" in response.data
+    assert client.get("/api/transcripts").json[0]["followup_status"] == "completed"
+    CallHistory(str(tmp_path)).metrics()
+    assert client.get("/settings/followup-reset").status_code == 400
+
+
+def test_followup_reset_uses_precise_received_time_and_preserves_shared_state(tmp_path):
+    for name, metadata in (
+        ("before", "Caller ID: 4165550101\nReceived date: 2026-12-21 09:00:30"),
+        ("same", "Caller ID: 4165550102\nReceived date: 2026-12-21 09:00:30"),
+        ("after", "Caller ID: 4165550103\nReceived date: 2026-12-21 09:00:30"),
+        ("duplicate-a", "Gmail message ID: ABC123\nSource file: ABC123-voice.wav\n"
+                        "Caller ID: 4165550104\nReceived date: 2026-12-21 09:00:30"),
+        ("duplicate-b", "Gmail message ID: ABC123\nSource file: ABC123-voice.wav\n"),
+    ):
+        (tmp_path / f"{name}.txt").write_text(
+            f"{metadata}\n\nTranscript:\nMessage.", encoding="utf-8"
+        )
+    store = CallHistory(str(tmp_path))
+    outgoing = {
+        "Caller": "9055550100", "Calling/Receiving": "Calling",
+        "End time": "2026-Dec-21 09:01:00 EST",
+    }
+    store.import_csv(_call_csv(
+        {**outgoing, "Receiving number": "4165550101", "Start time": "2026-Dec-21 09:00:15 EST"},
+        {**outgoing, "Receiving number": "4165550102", "Start time": "2026-Dec-21 09:00:30 EST"},
+        {**outgoing, "Receiving number": "4165550103", "Start time": "2026-Dec-21 09:00:31 EST"},
+    ))
+    app = create_app(str(tmp_path), "admin", "secret")
+    client = _logged_in(app)
+    page = client.get("/settings/followup-reset").get_data(as_text=True)
+    assert "1 completed follow-up can be reset" in page
+    preview = re.search(r'name="preview" value="([^"]+)"', page)
+    assert preview is not None
+    assert client.post("/settings/followup-reset", data={
+        "csrf_token": webapp._action_token(app, "global", "reset-completed-followup"),
+        "preview": preview.group(1), "confirm": "RESET",
+    }).status_code == 302
+    assert {row["filename"]: row["followup_status"] for row in client.get("/api/transcripts").json} == {
+        "before.txt": "new", "same.txt": "completed", "after.txt": "completed",
+        "duplicate-a.txt": "completed", "duplicate-b.txt": "completed",
+    }
+
+
 def test_outgoing_calls_automatically_mark_new_and_in_progress_matching_caller_ids(tmp_path):
     app = create_app(str(tmp_path), "admin", "secret")
     client = _logged_in(app)

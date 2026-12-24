@@ -159,6 +159,11 @@
         <p id="save-status" role="status" aria-live="polite"></p>
       </form>
       <div class="backup-settings">
+        <h2>Review completed follow-ups</h2>
+        <p class="intro">Review completed messages without a later voice call and reset them to New.</p>
+        <a href="{{ url_for('reset_completed_followups', **calendar_args) }}">Review follow-ups</a>
+      </div>
+      <div class="backup-settings">
         <h2>Backup and restore locations</h2>
         <dl>
           <dt>Transcript folder (backup source)</dt><dd>{{ transcript_directory }}</dd>
