@@ -163,17 +163,84 @@ class CallHistory:
         if not number:
             raise ValueError("Enter a valid phone number.")
         with closing(self._connect()) as db:
-            row = db.execute(
-                "SELECT value FROM settings WHERE key = 'business_lines'"
-            ).fetchone()
-            autoattendant = json.loads(row[0]).get("Autoattendant", "") if row else ""
+            autoattendant, receptionist, activation_date = self._autoattendant_settings(db)
             rows = db.execute(
-                "SELECT data FROM calls WHERE (caller_number = ? OR receiving_number = ?) "
+                "SELECT fingerprint, occurrence, data FROM calls "
+                "WHERE (caller_number = ? OR receiving_number = ?) "
                 "AND (? = '' OR receiving_number != ?) "
                 "ORDER BY start_time, fingerprint, occurrence",
                 (number, number, autoattendant, autoattendant),
+            ).fetchall()
+            if not autoattendant or not receptionist or number == autoattendant:
+                return [json.loads(row[2]) for row in rows]
+            candidates = db.execute(
+                """SELECT fingerprint, occurrence, caller_number, receiving_number,
+                          start_time, data
+                   FROM calls
+                   WHERE substr(json_extract(data, '$."End time"'), 1, 20)
+                       COLLATE NOCASE IN (
+                           SELECT substr(json_extract(data, '$."End time"'), 1, 20)
+                           FROM calls
+                           WHERE (caller_number = ? OR receiving_number = ?)
+                               AND ((receiving_number = ? AND
+                                     json_extract(data, '$."Calling/Receiving"') = 'Receiving')
+                                   OR (caller_number = ? AND receiving_number = ? AND
+                                       json_extract(data, '$."Calling/Receiving"') = 'Calling'))
+                       )
+                   ORDER BY start_time, fingerprint, occurrence""",
+                (number, number, autoattendant, autoattendant, receptionist),
+            ).fetchall()
+
+        by_end: dict[str, list[tuple[str, int, str, str, str, dict[str, str]]]] = {}
+        for fingerprint, occurrence, caller, receiving, start, encoded in candidates:
+            data = json.loads(encoded)
+            end = data["End time"][:20].casefold()
+            by_end.setdefault(end, []).append(
+                (fingerprint, occurrence, caller, receiving, start, data)
             )
-            return [json.loads(row[0]) for row in rows]
+
+        replaced: set[tuple[str, int]] = set()
+        inferred = []
+        for group in by_end.values():
+            incoming = [
+                row for row in group
+                if row[3] == autoattendant and row[2] != autoattendant
+                and row[5]["Calling/Receiving"] == "Receiving"
+            ]
+            callers = {row[2] or row[5]["Caller"] for row in incoming}
+            transfers = [
+                row for row in group
+                if row[2] == autoattendant and row[3] == receptionist
+                and row[5]["Calling/Receiving"] == "Calling"
+            ]
+            if len(callers) != 1 or len(transfers) != 1:
+                continue
+            root = incoming[0]
+            transfer = transfers[0]
+            caller = root[2]
+            end = call_timestamp(root[5]["End time"]).isoformat(sep=" ")
+            if (
+                not caller or caller in (autoattendant, receptionist)
+                or number not in (caller, receptionist)
+                or (activation_date and root[4][:10] < activation_date)
+                or not root[4] <= transfer[4] <= end
+            ):
+                continue
+            call = dict(root[5])
+            call["Receiving number"] = transfer[5]["Receiving number"]
+            call["_inferred_transfer"] = "1"
+            inferred.append(call)
+            replaced.add((transfer[0], transfer[1]))
+            replaced.update(
+                (row[0], row[1]) for row in group
+                if row[2] == caller and row[3] == receptionist
+                and row[5]["Calling/Receiving"] == "Receiving"
+                and root[4] <= row[4] <= end
+            )
+        result = [json.loads(data) for fingerprint, occurrence, data in rows
+                  if (fingerprint, occurrence) not in replaced]
+        result.extend(inferred)
+        return sorted(result, key=lambda call: call_timestamp(call["Start time"]))
 
     def summary(self) -> tuple[int, str, str, str]:
         with closing(self._connect()) as db:

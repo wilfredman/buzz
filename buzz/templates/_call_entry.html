@@ -7,6 +7,7 @@
   <td>{{ call["Call duration"] }}</td>
   <td>
     {{ call["Internal/External"] }}
+    {% if call.get("_inferred_transfer") %} · Possible transfer via autoattendant{% endif %}
     {% if call["Call type"] %} · Type: {{ call["Call type"] }}{% endif %}
     · Missed: {{ call["Missed call"] }} · Redirected: {{ call["Redirected Call"] }}
     {% if call["Call transfer"] %} · Transfer: {{ call["Call transfer"] }}{% endif %}

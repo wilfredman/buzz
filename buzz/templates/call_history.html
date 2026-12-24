@@ -45,7 +45,8 @@
       <button type="submit">Search</button>
     </form>
     <p class="notice">Only the entered number is matched. Shared numbers may belong to different people;
-      transcript-detected numbers are best effort. Calls received by the configured autoattendant are hidden.</p>
+      transcript-detected numbers are best effort. Autoattendant legs are hidden; possible transfers
+      to reception are combined using their end times.</p>
     {% if summary[0] %}
     <p class="notice">{{ summary[0] }} imported calls; call timestamps range from {{ summary[1] }} to {{ summary[2] }}.
       Last import: {{ summary[3] }}. Totals include hidden calls, and these dates do not guarantee complete coverage.</p>
@@ -94,7 +95,7 @@
   </form>
   <p class="notice">Possible links by phone number, not confirmed call-to-voicemail matches.
     Events are ordered by displayed wall-clock time; voicemail time zones may be unknown.
-    Undated events appear last.</p>
+    Undated events appear last. Voicemail duration is the recording length.</p>
   {% if events %}
   <div class="call-table-pane" role="region" aria-label="Call history results" tabindex="0">
     <table class="call-table" aria-label="Call history">
@@ -110,8 +111,8 @@
       <td>Voicemail</td>
       <td>{{ event.caller_id or "Not provided" }}</td>
       <td>—</td>
-      <td>—</td>
-      <td>—</td>
+      <td>Receiving</td>
+      <td data-duration-url="{{ url_for('transcript_duration', record_id=event.record_id) }}">Unavailable</td>
       <td>Matched by {{ voicemail_matches[event.record_id] }} (possible match).
         Transcript phone: {{ event.extracted_phone or "Not detected" }}.
         <a href="{{ url_for('transcript_detail', record_id=event.record_id, call_sort=call_sort_order, call_history_phone=phone, call_history_sort=call_sort_order, **call_history_return_args) }}">View transcript</a></td>
@@ -121,6 +122,19 @@
       </tbody>
     </table>
   </div>
+  <script>
+    document.querySelectorAll("[data-duration-url]").forEach(async (cell) => {
+      cell.textContent = "Loading…";
+      try {
+        const response = await fetch(cell.dataset.durationUrl);
+        if (!response.ok) throw new Error("Recording duration unavailable");
+        const result = await response.json();
+        cell.textContent = result.duration;
+      } catch {
+        cell.textContent = "Unavailable";
+      }
+    });
+  </script>
   {% else %}
   <p>No matching calls or voicemails. Imported records may be incomplete.</p>
   {% endif %}

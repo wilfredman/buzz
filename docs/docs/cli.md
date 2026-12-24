@@ -437,14 +437,19 @@ Connect call records and voicemail caller IDs or transcript-detected numbers,
 including calls without a voicemail. A leading North American country code is
 normalized. Invalid numbers show an error below the phone field so they can be
 corrected. Results are possible matches, not proof of identity or of a
-specific voicemail call. They do not automatically follow other numbers or
-infer transfer legs. Configure the autoattendant, receptionist, and fax
+specific voicemail call. They do not automatically follow other numbers.
+Voicemail entries show the recording length, rounded up to whole seconds. This
+is loaded from the local recording or its original Gmail attachment when available.
+Configure the autoattendant, receptionist, and fax
 numbers under **Business lines** before using voicemail-to-call links; business
 numbers are not used as the caller for those links. Each voicemail's detail
 page shows calls matching its caller ID and any distinct transcript-detected
-number separately, with links to their full timelines. Calls received by the
-configured autoattendant are hidden from both views, including transferred
-calls. Imported records are retained, and the import totals include hidden
+number separately, with links to their full timelines. Autoattendant legs are
+hidden from both views. When an incoming caller and a transfer to reception
+have the same displayed end time and the match is unambiguous, they appear as
+one possible transfer from the caller to reception. The first incoming start
+time and duration are shown; a shared end time does not prove the route.
+Imported records are retained, and the import totals include hidden
 calls. The call-history button below each message's details button searches
 that message's Caller ID; it is unavailable without a usable external Caller
 ID or configured business lines.

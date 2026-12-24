@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import sqlite3
+import wave
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import parse_qs, urlsplit
 
@@ -647,11 +648,15 @@ def test_call_history_search_and_voicemail_links(tmp_path):
     assert b"4165550101" in response.data
     assert b"4165550102" not in response.data
     assert b"Voicemail" in response.data
+    assert re.search(
+        r"<td>Voicemail</td>\s*<td>[^<]*</td>\s*<td>—</td>\s*<td>Receiving</td>",
+        response.get_data(as_text=True),
+    )
     assert b"Matched by Caller ID (possible match)" in response.data
     assert b"Matched by transcript phone (possible match)" in client.get(
         "/calls?phone=4165550103"
     ).data
-    assert client.get("/calls?phone=4165550102").data.count(b"Voicemail") == 1
+    assert client.get("/calls?phone=4165550102").data.count(b"<td>Voicemail</td>") == 1
     assert client.get("/calls?phone=4165550104").data.count(b"No matching calls") == 1
     assert client.get("/calls?phone=not-a-number").status_code == 400
 
@@ -676,6 +681,76 @@ def test_call_history_search_and_voicemail_links(tmp_path):
     assert b"View full call history" in restarted_client.get(
         f"/transcript/{record.record_id}"
     ).data
+
+
+@pytest.mark.parametrize("source", ["local", "gmail", "outside"])
+def test_call_history_displays_voicemail_recording_duration(tmp_path, monkeypatch, source):
+    audio = tmp_path / "message-123-voicemail.wav"
+    with wave.open(str(audio), "wb") as output:
+        output.setnchannels(1)
+        output.setsampwidth(2)
+        output.setframerate(8000)
+        output.writeframes(b"\0\0" * 10000)
+    transcript_directory = tmp_path
+    if source in ("gmail", "outside"):
+        contents = audio.read_bytes()
+        if source == "gmail":
+            audio.unlink()
+        else:
+            transcript_directory = tmp_path / "transcripts"
+            transcript_directory.mkdir()
+        monkeypatch.setattr(webapp, "create_gmail_service", lambda **kwargs: object())
+        monkeypatch.setattr(
+            webapp, "get_message_attachment",
+            lambda service, message_id, filename: contents,
+        )
+    (transcript_directory / "message.txt").write_text(
+        f"Source file: {audio}\nGmail message ID: message-123\n"
+        "Caller ID: 4165550101\n\nTranscript:\nMessage.",
+        encoding="utf-8",
+    )
+    app = create_app(str(transcript_directory), "admin", "secret")
+    client = _logged_in(app)
+    page = client.get("/calls?phone=4165550101").get_data(as_text=True)
+    match = re.search(r'<td>Receiving</td>\s*<td data-duration-url="([^"]+)">', page)
+    assert match is not None
+    assert app.test_client().get(html.unescape(match.group(1))).status_code == 302
+    response = client.get(html.unescape(match.group(1)))
+    assert response.status_code == 200
+    assert response.json == {"duration": "00:00:02"}
+
+
+def test_call_history_shows_unavailable_when_voicemail_audio_cannot_be_read(tmp_path, monkeypatch):
+    audio = tmp_path / "message-456-voicemail.wav"
+    (tmp_path / "message.txt").write_text(
+        f"Source file: {audio}\nGmail message ID: message-456\n"
+        "Caller ID: 4165550101\n\nTranscript:\nMessage.",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(webapp, "create_gmail_service", lambda **kwargs: object())
+    monkeypatch.setattr(
+        webapp, "get_message_attachment",
+        lambda service, message_id, filename: None,
+    )
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+    page = client.get("/calls?phone=4165550101").get_data(as_text=True)
+    match = re.search(r'<td>Receiving</td>\s*<td data-duration-url="([^"]+)">', page)
+    assert match is not None
+    assert client.get(html.unescape(match.group(1))).status_code == 404
+
+
+def test_call_history_reports_unavailable_audio_probe(tmp_path, monkeypatch, caplog):
+    audio = tmp_path / "voicemail.wav"
+    audio.write_bytes(b"recording")
+    (tmp_path / "message.txt").write_text(
+        f"Source file: {audio}\nCaller ID: 4165550101\n\nTranscript:\nMessage.",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(webapp, "find_ffprobe", lambda: str(tmp_path / "missing-ffprobe"))
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+    record = parse_transcript(tmp_path / "message.txt")
+    assert client.get(f"/transcript/{record.record_id}/duration").status_code == 502
+    assert "Could not read voicemail recording duration" in caplog.text
 
 
 @pytest.mark.parametrize("sort_order", ["newest", "oldest"])
@@ -880,6 +955,101 @@ def test_message_call_history_button_uses_only_valid_external_caller_id(tmp_path
     business = message_row("business.txt", page)
     assert 'aria-label="Call history unavailable: Caller ID is a configured business line."' in business
     assert 'href="/calls?phone=9055550100"' not in business
+
+
+def test_call_history_combines_autoattendant_transfer_legs(tmp_path):
+    transcript = tmp_path / "message.txt"
+    transcript.write_text("Caller ID: 4165550101\n\nTranscript:\nMessage.", encoding="utf-8")
+    store = CallHistory(str(tmp_path))
+    store.save_business_lines({"Autoattendant": "9055550100", "Receptionist": "9055550101"})
+    store.import_csv(_call_csv(
+        {"Caller": "4165550101", "Start time": "2026-Dec-21 09:00:00 EST",
+         "End time": "2026-Dec-21 09:01:25 EST", "Call duration": "00:01:25"},
+        {"Caller": "+1 (416) 555-0101", "Start time": "2026-Dec-21 09:00:39 EST",
+         "End time": "2026-Dec-21 09:01:25 EST", "Call duration": "00:00:46"},
+        {"Caller": "9055550100", "Receiving number": "9055550101",
+         "Calling/Receiving": "Calling", "Start time": "2026-Dec-21 09:00:39 EST",
+         "End time": "2026-Dec-21 09:01:25 EST", "Call duration": "00:00:46"},
+    ))
+    calls = store.search("4165550101")
+    assert len(calls) == 1
+    assert calls[0]["Caller"] == "4165550101"
+    assert calls[0]["Receiving number"] == "9055550101"
+    assert calls[0]["Start time"] == "2026-Dec-21 09:00:00 EST"
+    assert calls[0]["Call duration"] == "00:01:25"
+    assert store.search("9055550101") == calls
+    assert store.summary()[0] == 3
+
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+    record = parse_transcript(transcript)
+    for page in (
+        client.get("/calls?phone=4165550101").get_data(as_text=True),
+        client.get(f"/transcript/{record.record_id}").get_data(as_text=True),
+    ):
+        table = re.search(r'<table class="call-table".*?</table>', page, re.S)
+        assert table is not None
+        assert table.group().count("<td>Call</td>") == 1
+        assert "4165550101" in table.group()
+        assert "9055550101" in table.group()
+        assert "00:01:25" in table.group()
+        assert "Possible transfer via autoattendant" in table.group()
+
+
+def test_call_history_does_not_infer_ambiguous_or_mismatched_transfers(tmp_path):
+    store = CallHistory(str(tmp_path))
+    store.save_business_lines({"Autoattendant": "9055550100", "Receptionist": "9055550101"})
+    incoming = {"Caller": "4165550101"}
+    transfer = {"Caller": "9055550100", "Receiving number": "9055550101",
+                "Calling/Receiving": "Calling"}
+    store.import_csv(_call_csv(
+        {**incoming, "End time": "2026-Dec-21 09:01:00 EST"},
+        {**incoming, "Caller": "4165550102", "End time": "2026-Dec-21 09:01:00 EST"},
+        {**transfer, "End time": "2026-Dec-21 09:01:00 EST"},
+        {**incoming, "Start time": "2026-Dec-21 10:00:00 EST",
+         "End time": "2026-Dec-21 10:01:00 EST"},
+        {**transfer, "Start time": "2026-Dec-21 10:00:30 EST",
+         "End time": "2026-Dec-21 10:01:01 EST"},
+        {**incoming, "Start time": "2026-Dec-21 11:00:30 EST",
+         "End time": "2026-Dec-21 11:01:00 EST"},
+        {**transfer, "Start time": "2026-Dec-21 11:00:00 EST",
+         "End time": "2026-Dec-21 11:01:00 EST"},
+        {**incoming, "Start time": "2026-Dec-21 12:00:00 EST",
+         "End time": "2026-Dec-21 12:01:00 EST"},
+        {**transfer, "Start time": "2026-Dec-21 12:00:30 EST",
+         "End time": "2026-Dec-21 12:01:00 EST"},
+        {**transfer, "Start time": "2026-Dec-21 12:00:45 EST",
+         "End time": "2026-Dec-21 12:01:00 EST"},
+    ))
+    assert store.search("4165550101") == []
+    assert len(store.search("9055550101")) == 5
+
+
+def test_call_history_transfer_deduplicates_reception_leg_and_respects_activation(tmp_path):
+    store = CallHistory(str(tmp_path))
+    store.save_business_lines(
+        {"Autoattendant": "9055550100", "Receptionist": "9055550101"},
+        {"number": "9055550100", "activation_date": "2026-12-21"},
+    )
+    incoming = {"Caller": "4165550101"}
+    transfer = {"Caller": "9055550100", "Receiving number": "9055550101",
+                "Calling/Receiving": "Calling"}
+    reception = {"Caller": "4165550101", "Receiving number": "9055550101"}
+    store.import_csv(_call_csv(
+        incoming, {**transfer, "Start time": "2026-Dec-21 09:00:30 EST"},
+        {**reception, "Start time": "2026-Dec-21 09:00:30 EST"},
+        {**incoming, "Start time": "2026-Dec-20 09:00:00 EST",
+         "End time": "2026-Dec-20 09:01:00 EST"},
+        {**transfer, "Start time": "2026-Dec-20 09:00:30 EST",
+         "End time": "2026-Dec-20 09:01:00 EST"},
+    ))
+    calls = store.search("4165550101")
+    assert len(calls) == 1
+    assert calls[0]["Start time"] == "2026-Dec-21 09:00:00 EST"
+    assert calls[0]["Receiving number"] == "9055550101"
+    reception_calls = store.search("9055550101")
+    assert len(reception_calls) == 2
+    assert reception_calls[0]["Caller"] == "9055550100"
+    assert reception_calls[1] == calls[0]
 
 
 def test_call_history_hides_records_received_by_configured_autoattendant(tmp_path):

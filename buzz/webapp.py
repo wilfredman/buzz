@@ -6,11 +6,14 @@ import hmac
 import io
 import json
 import logging
+import math
 import mimetypes
 import os
 import re
 import secrets
 import sqlite3
+import subprocess
+import tempfile
 import threading
 import time
 import uuid
@@ -18,6 +21,7 @@ from collections import deque
 from collections.abc import Generator, Iterable, Sequence
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -30,8 +34,10 @@ from waitress import serve
 
 from buzz.backup import BackupLocations
 from buzz.call_history import BUSINESS_LINE_LABELS, CallHistory, call_timestamp, phone_number
+from buzz.ffmpeg_utils import audio_stream_duration, find_ffprobe
 from buzz.gmail import GmailError, create_gmail_service, get_message_attachment
 from buzz.headless import current_memory_usage
+from buzz.pip_utils import subprocess_hide_window_kwargs
 from buzz.store.keyring_store import get_secret
 from buzz.transcript_text import (
     extract_voicemail_names, parse_transcript_text, transcript_paths,
@@ -40,6 +46,10 @@ from buzz.transcriber.transcriber import SUPPORTED_EXTENSIONS
 
 
 class WebAppError(RuntimeError):
+    pass
+
+
+class _VoicemailAttachmentNotFound(Exception):
     pass
 
 
@@ -1334,6 +1344,45 @@ def create_app(
         response.headers["X-Content-Type-Options"] = "nosniff"
         return response
 
+    @lru_cache(maxsize=256)
+    def gmail_recording_duration(message_id: str, filename: str) -> str:
+        service = create_gmail_service(allow_interactive=False)
+        data = get_message_attachment(service, message_id, filename)
+        if data is None:
+            raise _VoicemailAttachmentNotFound("Gmail attachment not found")
+        with tempfile.TemporaryDirectory(prefix="buzz-voicemail-duration-") as directory:
+            path = Path(directory) / filename
+            path.write_bytes(data)
+            return _recording_duration(path)
+
+    @app.get("/transcript/<record_id>/duration")
+    def transcript_duration(record_id: str):
+        record = transcript_index.get(record_id)
+        if record is None:
+            return abort(404, description="Voicemail recording is unavailable.")
+        try:
+            try:
+                path = _source_audio_path(app.config["SOURCE_DIRECTORY"], record.source_file)
+            except WebAppError:
+                if not record.gmail_attachment_filename:
+                    raise
+                app.logger.warning("Local voicemail recording is not accessible; trying Gmail")
+                path = None
+            if path is not None:
+                duration = _recording_duration(path)
+            elif record.gmail_attachment_filename:
+                duration = gmail_recording_duration(
+                    record.gmail_message_id, record.gmail_attachment_filename
+                )
+            else:
+                return abort(404, description="Voicemail recording is unavailable.")
+        except _VoicemailAttachmentNotFound:
+            return abort(404, description="Voicemail recording is unavailable.")
+        except (GmailError, OSError, WebAppError, subprocess.SubprocessError, ValueError, TypeError):
+            app.logger.warning("Could not read voicemail recording duration", exc_info=True)
+            return abort(502, description="Could not read voicemail recording duration.")
+        return jsonify(duration=duration)
+
     @app.post("/transcript/<record_id>/delete")
     def delete_transcript(record_id: str):
         record = transcript_index.get(record_id)
@@ -1664,6 +1713,23 @@ def _source_audio_path(directory: str, source_file: str) -> Path | None:
     if path.suffix.lower() not in SUPPORTED_EXTENSIONS:
         raise WebAppError("Source file is not a supported audio/video file")
     return path
+
+
+def _recording_duration(path: Path) -> str:
+    result = subprocess.run(
+        [
+            find_ffprobe(), "-v", "error", "-show_entries",
+            "stream=codec_type,duration:stream_tags=DURATION:format=duration",
+            "-of", "json", str(path),
+        ],
+        capture_output=True, check=True, timeout=30, **subprocess_hide_window_kwargs(),
+    )
+    seconds = audio_stream_duration(json.loads(result.stdout))
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise ValueError("Recording duration is unavailable")
+    hours, remainder = divmod(math.ceil(seconds), 3600)
+    minutes, seconds = divmod(remainder, 60)
+    return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
 
 
 def _sort_records(

@@ -51,7 +51,7 @@
   <h2>Related calls</h2>
   {% if related_call_groups %}
   <p>Possible matches by phone number. Shared numbers may belong to different people.
-    Calls received by the configured autoattendant are hidden.</p>
+    Autoattendant legs are hidden; possible transfers to reception are combined using their end times.</p>
   <form method="get" action="{{ url_for('transcript_detail', record_id=record.record_id) }}">
     {% for key, value in calendar_args.items() %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
     {% if call_history_phone %}
