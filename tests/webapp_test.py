@@ -178,6 +178,76 @@ def test_voicemail_call_metrics_are_separate_from_transcripts(tmp_path):
     assert "a message was left" in page
 
 
+def test_insights_estimates_missed_calls_and_voicemail_routes(tmp_path):
+    store = CallHistory(str(tmp_path))
+    store.save_business_lines(
+        {"Autoattendant": "9055550100", "Receptionist": "9055550101"},
+        {"number": "9055550102", "activation_date": "2026-04-27"},
+    )
+    store.import_csv(_call_csv(
+        {"Receiving number": "9055550102", "Missed call": "Yes",
+         "Start time": "2026-Feb-02 09:00:00 EST", "End time": "2026-Feb-02 09:01:00 EST"},
+        {"Caller": "9055550102", "Receiving number": "voicemail", "Calling/Receiving": "Calling",
+         "Start time": "2026-Feb-02 09:00:00 EST", "End time": "2026-Feb-02 09:02:00 EST"},
+        {"Receiving number": "9055550100", "Start time": "2026-Dec-21 09:00:00 EST",
+         "End time": "2026-Dec-21 09:02:00 EST"},
+        {"Caller": "9055550100", "Receiving number": "voicemail", "Calling/Receiving": "Calling",
+         "Start time": "2026-Dec-21 09:01:00 EST", "End time": "2026-Dec-21 09:02:00 EST"},
+        {"Receiving number": "9055550101", "Missed call": "Yes",
+         "Start time": "2026-Dec-21 10:00:00 EST", "End time": "2026-Dec-21 10:01:00 EST"},
+        {"Receiving number": "9055550101", "Missed call": "Yes",
+         "Start time": "2026-Dec-21 10:00:30 EST", "End time": "2026-Dec-21 10:01:00 EST"},
+        {"Caller": "9055550101", "Receiving number": "voicemail", "Calling/Receiving": "Calling",
+         "Start time": "2026-Dec-21 10:00:00 EST", "End time": "2026-Dec-21 10:02:00 EST"},
+        {"Caller": "9055550101", "Receiving number": "voicemail", "Calling/Receiving": "Calling",
+         "Start time": "2026-Dec-21 11:00:00 EST", "End time": "2026-Dec-21 11:02:00 EST"},
+        {"Caller": "4165550101", "Receiving number": "9055550101",
+         "Start time": "2026-Dec-21 12:00:00 EST", "End time": "2026-Dec-21 12:01:00 EST"},
+        {"Caller": "4165550102", "Receiving number": "9055550101",
+         "Start time": "2026-Dec-21 12:00:00 EST", "End time": "2026-Dec-21 12:01:00 EST"},
+        {"Caller": "9055550101", "Receiving number": "voicemail", "Calling/Receiving": "Calling",
+         "Start time": "2026-Dec-21 12:00:00 EST", "End time": "2026-Dec-21 12:02:00 EST"},
+        {"Receiving number": "9055550101", "Missed call": "Yes",
+         "Start time": "2026-Dec-21 13:00:00 EST", "End time": "2026-Dec-21 13:01:00 EST"},
+        {"Caller": "9055550101", "Receiving number": "voicemail", "Calling/Receiving": "Calling",
+         "Start time": "2026-Dec-21 13:00:00 EST", "End time": "2026-Dec-21 13:02:00 EST"},
+        {"Caller": "9055550101", "Receiving number": "voicemail", "Calling/Receiving": "Calling",
+         "Start time": "2026-Dec-21 13:00:00 EST", "End time": "2026-Dec-21 13:03:00 EST"},
+        {"Receiving number": "9055550101", "Missed call": "Yes",
+         "Start time": "2026-Dec-21 23:59:00 EST", "End time": "2026-Dec-22 00:02:00 EST"},
+        {"Caller": "9055550101", "Receiving number": "voicemail", "Calling/Receiving": "Calling",
+         "Start time": "2026-Dec-22 00:00:00 EST", "End time": "2026-Dec-22 00:02:00 EST"},
+    ))
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+
+    def counts(page):
+        labels = ("Missed calls", "Autoattendant → voicemail", "Receptionist → voicemail",
+                  "Missed calls → voicemail", "Unclassified voicemail calls")
+        return {
+            label: re.search(rf">{label}</span>\s*<strong>([^<]+)</strong>", page).group(1)
+            for label in labels
+        }
+
+    assert counts(client.get(
+        "/insights?from_date=2026-02-02&to_date=2026-02-02"
+    ).get_data(as_text=True)) == dict(zip(
+        ("Missed calls", "Autoattendant → voicemail", "Receptionist → voicemail",
+         "Missed calls → voicemail", "Unclassified voicemail calls"),
+        ("1", "0", "1", "1", "0"),
+    ))
+    page = client.get("/insights?from_date=2026-12-21&to_date=2026-12-21").get_data(as_text=True)
+    assert list(counts(page).values()) == ["3", "1", "1", "1", "4"]
+    assert "may include voicemail access" in page
+    next_day = client.get(
+        "/insights?from_date=2026-12-22&to_date=2026-12-22"
+    ).get_data(as_text=True)
+    assert list(counts(next_day).values()) == ["0", "0", "1", "1", "0"]
+    store.save_business_lines({"Fax": "9055550103"}, {})
+    page = client.get("/insights?from_date=2026-12-21&to_date=2026-12-21").get_data(as_text=True)
+    assert list(counts(page).values()) == ["3", "Not configured", "Not configured",
+                                            "Not configured", "6"]
+
+
 def test_autoattendant_metrics_estimate_transfers_by_end_time(tmp_path):
     store = CallHistory(str(tmp_path))
     client = _logged_in(create_app(str(tmp_path), "admin", "secret"))

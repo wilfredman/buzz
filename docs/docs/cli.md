@@ -475,8 +475,23 @@ Use **Insights** beside Metrics for visual call-route, voicemail, fax and
 transcript counts over an inclusive date range; it defaults to the current
 month through today. Voicemail-call estimates count CDRs addressed
 to voicemail, grouping records with the same caller and displayed end time.
-They depend on imported CDR coverage and do not prove a message was left. The
+They include possible voicemail access, depend on imported CDR coverage and do
+not prove a message was left. The
 voicemail-call and transcript counts are separate and must not be added.
+Insights also estimates missed incoming calls and voicemail routes from the
+autoattendant and receptionist, including how many matched routes were missed.
+Incoming records are grouped by caller, receiving line and displayed end time;
+the CDR missed-call flag marks a missed group. A voicemail leg is matched to an
+incoming record for the same line using a shared displayed start time, or a
+shared end time with compatible ordering. Only unambiguous one-to-one matches
+are classified. Missed-to-voicemail counts overlap route counts; unmatched and
+ambiguous voicemail calls are unclassified and may include message retrieval or
+missing records. Missed-to-voicemail counts are partial if relevant business
+lines are not configured. Missed calls use the incoming record group's earliest
+start date; voicemail routes use the voicemail group's earliest start date, so
+linked legs can fall in different periods. Configure the previous receptionist number and activation date
+to classify calls to the historical line before activation. These matches are
+estimates and timestamps are compared without time zones.
 With both the autoattendant and receptionist numbers configured, Insights estimates
 autoattendant-only calls and calls transferred to the receptionist. Incoming
 records to the autoattendant with the same caller and displayed end time are

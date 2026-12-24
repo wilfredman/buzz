@@ -127,7 +127,7 @@
       <div class="card">
         <div class="card-label">To voicemail</div>
         <span class="card-number">{{ "{:,}".format(voicemail_calls) }}</span>
-        <div class="card-note">Estimated calls routed to voicemail</div>
+        <div class="card-note">Calls addressed to voicemail, including possible message access</div>
       </div>
       <div class="card">
         <div class="card-label">Fax-line calls</div>
@@ -168,7 +168,7 @@
         <h2>Other activity</h2>
         <p class="panel-subtitle">Voicemail and fax counts can overlap incoming routes.</p>
         <div class="bar-group">
-          <div class="bar-label"><span>Calls routed to voicemail</span><strong>{{ "{:,}".format(voicemail_calls) }}</strong></div>
+          <div class="bar-label"><span>Calls to voicemail</span><strong>{{ "{:,}".format(voicemail_calls) }}</strong></div>
           <div class="bar-track" role="img" aria-label="{{ voicemail_calls }} estimated voicemail calls">
             <div class="bar-fill" style="width: {{ voicemail_width }}%; background: #f7c77f"></div>
           </div>
@@ -186,6 +186,29 @@
           that a message was left or a fax was delivered.</p>
       </section>
     </div>
+
+    <section class="panel timeline-panel">
+      <h2>Missed calls and voicemail routes</h2>
+      <div class="legend">
+        {% for label, count in [
+          ("Missed calls", voicemail_routes.missed),
+          ("Autoattendant → voicemail", voicemail_routes.autoattendant),
+          ("Receptionist → voicemail", voicemail_routes.receptionist),
+          ("Missed calls → voicemail", voicemail_routes.missed_to_voicemail),
+          ("Unclassified voicemail calls", voicemail_routes.unclassified)
+        ] %}
+        <div class="legend-row"><span>{{ label }}</span>
+          <strong>{% if count is none %}Not configured{% else %}{{ "{:,}".format(count) }}{% endif %}</strong></div>
+        {% endfor %}
+      </div>
+      <p class="note">Estimates match incoming records to voicemail by line and displayed start or
+        end time. Missed calls use the CDR missed-call flag; missed calls to voicemail also count
+        under their route. Unclassified calls may include voicemail access, missing records or
+        ambiguous matches. Matches do not prove a route; incomplete imports can affect all counts.
+        Configure business lines for route counts; missed-to-voicemail counts are partial when
+        only some relevant lines are configured. Missed calls use the incoming record's date;
+        voicemail routes use the voicemail record's date, which can differ.</p>
+    </section>
 
     <section class="panel timeline-panel">
       <h2>Recent autoattendant calls</h2>

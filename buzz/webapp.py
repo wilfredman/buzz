@@ -907,6 +907,7 @@ def create_app(
         auto = call_history.autoattendant_metrics(date_from, date_to)
         historical = call_history.historical_incoming_calls(date_from, date_to)
         voicemail_calls, _ = call_history.voicemail_call_metrics(None, date_from, date_to)
+        voicemail_routes = call_history.voicemail_route_metrics(date_from, date_to)
         fax = call_history.fax_metrics(date_from, date_to)
         timelines = call_history.recent_autoattendant_calls(date_from, date_to)
         route_parts = []
@@ -942,6 +943,7 @@ def create_app(
             route_complete=auto is not None and historical is not None,
             auto=auto,
             voicemail_calls=voicemail_calls,
+            voicemail_routes=voicemail_routes,
             transcribed=transcript_index.count_range(date_from, date_to),
             fax=fax,
             fax_total=fax_total,

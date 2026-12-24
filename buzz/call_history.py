@@ -40,6 +40,23 @@ class InferredCall:
     ambiguous: bool
 
 
+@dataclass
+class _CallGroup:
+    start: str
+    starts: set[str]
+    end: str
+    missed: bool
+
+
+@dataclass(frozen=True)
+class VoicemailRouteMetrics:
+    missed: int
+    autoattendant: int | None
+    receptionist: int | None
+    missed_to_voicemail: int | None
+    unclassified: int
+
+
 def phone_number(value: str) -> str:
     value = value.strip()
     if not re.fullmatch(r"\+?[0-9\s().-]+", value):
@@ -343,6 +360,100 @@ class CallHistory:
                 (before, date_from, date_from, date_to, f"{date_to} 23:59:59"),
             ).fetchone()
         return total, historical if before is not None else None
+
+    def voicemail_route_metrics(self, date_from: str, date_to: str) -> VoicemailRouteMetrics:
+        with closing(self._connect()) as db:
+            autoattendant, receptionist, activation_date = self._autoattendant_settings(db)
+            row = db.execute(
+                "SELECT value FROM settings WHERE key = 'historical_business_line'"
+            ).fetchone()
+            historical = json.loads(row[0])["number"] if row else ""
+            rows = db.execute(
+                """SELECT caller_number, receiving_number, start_time, data FROM calls
+                   WHERE json_extract(data, '$."Calling/Receiving"') = 'Receiving'
+                       OR (json_extract(data, '$."Calling/Receiving"') = 'Calling'
+                           AND lower(trim(json_extract(data, '$."Receiving number"'))) = 'voicemail')"""
+            )
+            incoming: dict[tuple[str, str, str], _CallGroup] = {}
+            voicemail: dict[tuple[str, str, str], _CallGroup] = {}
+            for caller, receiving, start, encoded in rows:
+                data = json.loads(encoded)
+                end = call_timestamp(data["End time"]).isoformat(sep=" ")
+                caller = caller or data["Caller"]
+                if data["Calling/Receiving"] == "Receiving":
+                    key = (caller, receiving or data["Receiving number"], end)
+                    groups = incoming
+                else:
+                    key = (caller, "", end)
+                    groups = voicemail
+                group = groups.get(key)
+                if group is None:
+                    groups[key] = _CallGroup(start, {start}, end, data["Missed call"].casefold() == "yes")
+                else:
+                    group.start = min(group.start, start)
+                    group.starts.add(start)
+                    group.missed |= data["Missed call"].casefold() == "yes"
+
+        def in_range(start: str) -> bool:
+            return (not date_from or start[:10] >= date_from) and (
+                not date_to or start[:10] <= date_to
+            )
+
+        starts: dict[tuple[str, str], set[tuple[str, str, str]]] = {}
+        ends: dict[tuple[str, str], set[tuple[str, str, str]]] = {}
+        for key, group in incoming.items():
+            for start in group.starts:
+                starts.setdefault((key[1], start), set()).add(key)
+            ends.setdefault((key[1], group.end), set()).add(key)
+
+        candidates: dict[tuple[str, str, str], set[tuple[str, str, str]]] = {}
+        owners: dict[tuple[str, str, str], str] = {}
+        for key, group in voicemail.items():
+            caller = key[0]
+            before_activation = bool(activation_date and group.start[:10] < activation_date)
+            if before_activation and historical and caller == historical:
+                owners[key] = "receptionist"
+            elif caller == receptionist and receptionist:
+                owners[key] = "receptionist"
+            elif caller == autoattendant and autoattendant and not before_activation:
+                owners[key] = "autoattendant"
+            else:
+                continue
+            matches = set()
+            for start in group.starts:
+                matches.update(starts.get((caller, start), set()))
+            matches.update(
+                candidate for candidate in ends.get((caller, group.end), set())
+                if incoming[candidate].start <= group.start <= incoming[candidate].end
+            )
+            candidates[key] = matches
+
+        match_counts: Counter[tuple[str, str, str]] = Counter(
+            candidate for matches in candidates.values() for candidate in matches
+        )
+        auto_count = reception_count = missed_to_voicemail = unclassified = 0
+        for key, group in voicemail.items():
+            if not in_range(group.start):
+                continue
+            matches = candidates.get(key, set())
+            if len(matches) != 1 or match_counts[next(iter(matches))] != 1:
+                unclassified += 1
+                continue
+            match = incoming[next(iter(matches))]
+            if owners[key] == "autoattendant":
+                auto_count += 1
+            else:
+                reception_count += 1
+            missed_to_voicemail += int(match.missed)
+
+        configured = bool(autoattendant or receptionist or historical)
+        return VoicemailRouteMetrics(
+            missed=sum(group.missed and in_range(group.start) for group in incoming.values()),
+            autoattendant=auto_count if autoattendant else None,
+            receptionist=reception_count if receptionist or historical else None,
+            missed_to_voicemail=missed_to_voicemail if configured else None,
+            unclassified=unclassified,
+        )
 
     def fax_metrics(self, date_from: str = "", date_to: str = "") -> tuple[int, int] | None:
         fax = self.business_lines().get("Fax")
