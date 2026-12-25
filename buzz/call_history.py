@@ -490,6 +490,8 @@ class CallHistory:
             historical_durations: dict[tuple[str, str, str], set[str]] = {}
             for caller, receiving, start, encoded in rows:
                 data = json.loads(encoded)
+                if data["Calling/Receiving"] == "Receiving" and caller and caller == receiving:
+                    continue
                 end = call_timestamp(data["End time"]).isoformat(sep=" ")
                 caller = caller or data["Caller"]
                 if data["Calling/Receiving"] == "Receiving" or (

@@ -408,6 +408,50 @@ def test_historical_missed_calls_ignore_ambiguous_voicemail_and_self_calls(tmp_p
     assert store.historical_incoming_calls("2026-04-26", "2026-04-26") == 2
 
 
+def test_voicemail_access_self_calls_do_not_distort_insights(tmp_path):
+    store = CallHistory(str(tmp_path))
+    store.save_business_lines(
+        {"Autoattendant": "9055550100", "Receptionist": "9055550101"},
+        {"number": "9055550100", "activation_date": "2026-04-27"},
+    )
+    store.import_csv(_call_csv(
+        {"Start time": "2026-Jan-05 09:52:36 EST", "End time": "2026-Jan-05 09:52:43 EST",
+         "Call duration": "00:00:07"},
+        {"Caller": "9055550100", "Receiving number": "voicemail", "Calling/Receiving": "Calling",
+         "Start time": "2026-Jan-05 09:52:36 EST", "End time": "2026-Jan-05 09:52:38 EST"},
+        {"Caller": "+1 (905) 555-0100", "Receiving number": "9055550100",
+         "Calling/Receiving": "Calling", "Start time": "2026-Jan-05 10:00:00 EST",
+         "End time": "2026-Jan-05 10:00:08 EST"},
+        {"Caller": "9055550100", "Receiving number": "+1 (905) 555-0100",
+         "Start time": "2026-Jan-05 10:00:00 EST", "End time": "2026-Jan-05 10:00:08 EST"},
+        {"Start time": "2026-Dec-21 09:00:00 EST", "End time": "2026-Dec-21 09:01:00 EST"},
+        {"Caller": "9055550100", "Receiving number": "voicemail", "Calling/Receiving": "Calling",
+         "Start time": "2026-Dec-21 09:00:00 EST", "End time": "2026-Dec-21 09:01:00 EST"},
+        {"Caller": "9055550100", "Receiving number": "9055550100",
+         "Calling/Receiving": "Calling", "Start time": "2026-Dec-21 09:00:00 EST",
+         "End time": "2026-Dec-21 09:00:08 EST"},
+        {"Caller": "9055550100", "Receiving number": "9055550100",
+         "Start time": "2026-Dec-21 09:00:00 EST", "End time": "2026-Dec-21 09:00:08 EST"},
+    ))
+    assert store.historical_incoming_calls() == 1
+    assert store.autoattendant_metrics() == (1, 0)
+    assert store.voicemail_call_metrics("2026-04-27") == (2, 1)
+    routes = store.voicemail_route_metrics("", "")
+    assert (routes.missed, routes.receptionist, routes.autoattendant, routes.unclassified) == (
+        1, 1, 1, 0,
+    )
+    daily = store.daily_call_metrics("2026-01-05", "2026-12-21")
+    assert daily.historical == {"2026-01-05": 1}
+    assert daily.autoattendant == {"2026-12-21": 1}
+    assert daily.voicemail == {"2026-01-05": 1, "2026-12-21": 1}
+    assert store.metrics()[0] == 8
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+    page = client.get("/insights?from_date=2026-12-21&to_date=2026-12-21").get_data(as_text=True)
+    assert re.search(r'<tr><th scope="row">2026-12-21</th>\s*'
+                     r'<td>1</td>\s*<td>1</td>\s*<td>1</td>\s*<td>0</td>', page)
+    assert re.search(r'Autoattendant → voicemail</span>\s*<strong>1\s*</strong>', page)
+
+
 def test_insights_shows_missed_call_percentages_and_separate_route_slice(tmp_path):
     store = CallHistory(str(tmp_path))
     store.save_business_lines(

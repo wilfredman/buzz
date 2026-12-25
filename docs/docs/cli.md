@@ -497,6 +497,11 @@ to voicemail, grouping records with the same caller and displayed end time.
 They include possible voicemail access, depend on imported CDR coverage and do
 not prove a message was left. The
 voicemail-call and transcript counts are separate and must not be added.
+Self-calls where the caller and receiving number are the same, such as the
+two records for accessing voicemail shown in Bell reports, are excluded from
+incoming-call estimates and voicemail-route matching. They remain in the
+imported CDR record count. Access calls recorded as calls to voicemail may still
+be included in voicemail-call estimates.
 Insights also estimates missed incoming calls and voicemail routes from the
 autoattendant and receptionist, including how many matched routes were missed.
 Missed calls include calls to the previous receptionist line before activation

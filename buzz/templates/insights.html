@@ -300,7 +300,8 @@
         zero-duration receptionist leg. Direct current receptionist calls are excluded.
         Counts may be partial if historical or current lines are not configured. The CDR
         missed-call flag is not used. Missing durations alone do not establish a missed call. Matches use displayed times
-        and may be ambiguous; incomplete imports can affect all counts. Unclassified calls may
+        and may be ambiguous; incomplete imports can affect all counts. Calls from a line to
+        itself are excluded from incoming and route estimates. Unclassified calls may
         include voicemail access, missing records or ambiguous matches. Missed calls use the
         incoming record's date; voicemail routes use the voicemail record's date, which can differ.</p>
     </section>
