@@ -60,6 +60,7 @@
     .dot { flex: 0 0 10px; width: 10px; height: 10px; border-radius: 50%; }
     .legend-value { text-align: right; white-space: nowrap; font-size: .9rem; font-weight: 700; }
     .legend-value small { display: block; color: var(--muted); font-size: .72rem; font-weight: 400; }
+    .legend-row strong small { display: block; color: var(--muted); font-size: .72rem; font-weight: 400; }
     .bar-group { margin-top: 22px; }
     .bar-label { display: flex; justify-content: space-between; gap: 12px; font-size: .84rem; margin-bottom: 7px; }
     .bar-track { height: 9px; border-radius: 99px; overflow: hidden; background: var(--track); }
@@ -163,6 +164,12 @@
         {% if route_parts and not route_complete %}
         <p class="note">This is a partial total because not all current and historical lines are configured.</p>
         {% endif %}
+        {% if missed_chart_available %}
+        <p class="note">Missed calls are a subset of receptionist transfers; the remaining transfers
+          are not necessarily confirmed as answered.</p>
+        {% elif auto is not none %}
+        <p class="note">Missed calls cannot be shown separately because the estimates could not be reconciled.</p>
+        {% endif %}
       </section>
       <section class="panel">
         <h2>Other activity</h2>
@@ -198,7 +205,16 @@
           ("Unclassified voicemail calls", voicemail_routes.unclassified)
         ] %}
         <div class="legend-row"><span>{{ label }}</span>
-          <strong>{% if count is none %}Not configured{% else %}{{ "{:,}".format(count) }}{% endif %}</strong></div>
+          <strong>{% if count is none %}Not configured{% else %}{{ "{:,}".format(count) }}{% endif %}
+            {% if label == "Missed calls" and count is not none and missed_chart_available %}
+            <small>
+              {% if route_total %}{{ "%.1f"|format(count * 100 / route_total) }}%{% else %}N/A{% endif %}
+              of known incoming calls ·
+              {% if auto[1] %}{{ "%.1f"|format(count * 100 / auto[1]) }}%{% else %}N/A{% endif %}
+              of receptionist transfers
+            </small>
+            {% endif %}
+          </strong></div>
         {% endfor %}
       </div>
       <p class="note">Missed calls are estimated autoattendant calls transferred to the receptionist

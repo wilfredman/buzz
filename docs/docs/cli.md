@@ -494,6 +494,11 @@ are excluded; the CDR missed-call flag is not used. Both the autoattendant and
 receptionist numbers must be configured. An unavailable duration alone does
 not establish a missed call. Incoming records are grouped by caller,
 receiving line and displayed end time, and transfers are matched by end time.
+The incoming-routes chart separates missed calls from the remaining receptionist
+transfers without double-counting; the remaining transfers are not necessarily
+confirmed as answered. Missed-call percentages use known incoming calls and
+receptionist transfers as denominators. A percentage is unavailable when its
+denominator is zero.
 A voicemail leg is matched to an incoming or transfer record for the same line
 using a shared displayed start time, or a shared end time with compatible
 ordering. Only unambiguous one-to-one matches

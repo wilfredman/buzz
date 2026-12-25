@@ -1028,13 +1028,22 @@ def create_app(
         fax = call_history.fax_metrics(date_from, date_to)
         timelines = call_history.recent_autoattendant_calls(date_from, date_to)
         route_parts = []
+        missed = voicemail_routes.missed
+        missed_chart_available = (
+            auto is not None and missed is not None and 0 <= missed <= auto[1]
+        )
         if historical is not None:
             route_parts.append(("Previous receptionist line", historical, "#f7c77f"))
         if auto is not None:
-            route_parts.extend((
-                ("Autoattendant only", auto[0], "#62dbc0"),
-                ("Autoattendant → receptionist", auto[1], "#8fb7ff"),
-            ))
+            route_parts.append(("Autoattendant only", auto[0], "#62dbc0"))
+            if missed is not None and missed_chart_available:
+                route_parts.extend((
+                    ("Autoattendant → receptionist (not identified as missed)",
+                     auto[1] - missed, "#8fb7ff"),
+                    ("Missed calls", missed, "#f18f9b"),
+                ))
+            else:
+                route_parts.append(("Autoattendant → receptionist", auto[1], "#8fb7ff"))
         route_total = sum(part[1] for part in route_parts)
         slices = []
         position = 0.0
@@ -1058,6 +1067,7 @@ def create_app(
             route_parts=route_parts,
             route_total=route_total,
             route_complete=auto is not None and historical is not None,
+            missed_chart_available=missed_chart_available,
             auto=auto,
             voicemail_calls=voicemail_calls,
             voicemail_routes=voicemail_routes,

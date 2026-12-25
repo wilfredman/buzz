@@ -225,7 +225,7 @@ def test_insights_estimates_missed_calls_and_voicemail_routes(tmp_path):
         labels = ("Missed calls", "Autoattendant → voicemail", "Receptionist → voicemail",
                   "Missed calls → voicemail", "Unclassified voicemail calls")
         return {
-            label: re.search(rf">{label}</span>\s*<strong>([^<]+)</strong>", page).group(1)
+            label: re.search(rf">{label}</span>\s*<strong>([^<]+)", page).group(1).strip()
             for label in labels
         }
 
@@ -321,6 +321,81 @@ def test_missed_calls_skip_ambiguous_transfers_and_use_each_leg_date(tmp_path):
     assert store.voicemail_route_metrics("", "").unclassified == 1
 
 
+def test_insights_shows_missed_call_percentages_and_separate_route_slice(tmp_path):
+    store = CallHistory(str(tmp_path))
+    store.save_business_lines(
+        {"Autoattendant": "9055550100", "Receptionist": "9055550101"},
+        {"number": "9055550102", "activation_date": "2026-12-20"},
+    )
+    root = {"Caller": "4165550100", "Receiving number": "9055550100"}
+    transfer = {"Caller": "9055550100", "Receiving number": "9055550101",
+                "Calling/Receiving": "Calling"}
+    store.import_csv(_call_csv(
+        {"Receiving number": "9055550102", "Start time": "2026-Dec-19 09:00:00 EST",
+         "End time": "2026-Dec-19 09:01:00 EST"},
+        root,
+        {**transfer, "Start time": "2026-Dec-21 09:00:20 EST",
+         "Call duration": "00:00:00"},
+        {**root, "Start time": "2026-Dec-21 10:00:00 EST",
+         "End time": "2026-Dec-21 10:01:00 EST"},
+        {**transfer, "Start time": "2026-Dec-21 10:00:20 EST",
+         "End time": "2026-Dec-21 10:01:00 EST"},
+        {"Caller": "9055550101", "Receiving number": "voicemail", "Calling/Receiving": "Calling",
+         "Start time": "2026-Dec-21 10:00:20 EST", "End time": "2026-Dec-21 10:01:00 EST"},
+        {**root, "Start time": "2026-Dec-21 11:00:00 EST",
+         "End time": "2026-Dec-21 11:01:00 EST"},
+        {**transfer, "Start time": "2026-Dec-21 11:00:20 EST",
+         "End time": "2026-Dec-21 11:01:00 EST"},
+        {**root, "Start time": "2026-Dec-21 12:00:00 EST",
+         "End time": "2026-Dec-21 12:01:00 EST"},
+    ))
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+    page = client.get("/insights?from_date=2026-12-19&to_date=2026-12-21").get_data(as_text=True)
+    assert 'aria-label="5 estimated calls across the listed routes"' in page
+    assert re.search(r'Missed calls</span>\s*<span class="legend-value">2'
+                     r'<small>40\.0%</small>', page)
+    assert re.search(r'receptionist \(not identified as missed\)</span>\s*'
+                     r'<span class="legend-value">1<small>20\.0%</small>', page)
+    assert re.search(r'Missed calls</span>\s*<strong>2\s*<small>\s*40\.0%'
+                     r'\s+of known incoming calls ·\s*66\.7%\s+of receptionist transfers', page)
+    assert 'background: conic-gradient(#f7c77f 0.0000% 20.0000%, ' in page
+    assert '#f18f9b 60.0000% 100.0000%)' in page
+    assert re.search(r'<div class="card-label">To receptionist</div>\s*'
+                     r'<span class="card-number">3</span>', page)
+
+    empty = client.get("/insights?from_date=2026-12-22&to_date=2026-12-22").get_data(as_text=True)
+    assert re.search(r'Missed calls</span>\s*<strong>0\s*<small>\s*N/A'
+                     r'\s+of known incoming calls ·\s*N/A\s+of receptionist transfers', empty)
+    no_transfers = client.get(
+        "/insights?from_date=2026-12-19&to_date=2026-12-19"
+    ).get_data(as_text=True)
+    assert re.search(r'Missed calls</span>\s*<strong>0\s*<small>\s*0\.0%'
+                     r'\s+of known incoming calls ·\s*N/A\s+of receptionist transfers', no_transfers)
+    store.save_business_lines({"Fax": "9055550103"}, {})
+    unconfigured = client.get(
+        "/insights?from_date=2026-12-19&to_date=2026-12-21"
+    ).get_data(as_text=True)
+    assert re.search(r'Missed calls</span>\s*<strong>Not configured\s*</strong>', unconfigured)
+
+
+def test_insights_does_not_create_negative_slice_for_inconsistent_estimates(tmp_path, monkeypatch):
+    store = CallHistory(str(tmp_path))
+    store.save_business_lines({"Autoattendant": "9055550100", "Receptionist": "9055550101"})
+    store.import_csv(_call_csv(
+        {},
+        {"Caller": "9055550100", "Receiving number": "9055550101",
+         "Calling/Receiving": "Calling", "Call duration": "00:00:00"},
+    ))
+    monkeypatch.setattr(CallHistory, "autoattendant_metrics", lambda *args: (1, 0))
+    page = _logged_in(create_app(str(tmp_path), "admin", "secret")).get(
+        "/insights?from_date=2026-12-21&to_date=2026-12-21"
+    ).get_data(as_text=True)
+    assert "estimates could not be reconciled" in page
+    assert re.search(r'Autoattendant → receptionist</span>\s*'
+                     r'<span class="legend-value">0', page)
+    assert "of receptionist transfers" not in page
+
+
 def test_autoattendant_metrics_estimate_transfers_by_end_time(tmp_path):
     store = CallHistory(str(tmp_path))
     client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
@@ -358,7 +433,8 @@ def test_autoattendant_metrics_estimate_transfers_by_end_time(tmp_path):
     assert store.autoattendant_metrics() == (3, 1)
     page = client.get("/insights?from_date=2026-12-21&to_date=2026-12-21").get_data(as_text=True)
     assert re.search(r'Autoattendant only</span>\s*<span class="legend-value">3', page)
-    assert re.search(r'Autoattendant → receptionist</span>\s*<span class="legend-value">1', page)
+    assert re.search(r'Autoattendant → receptionist \(not identified as missed\)</span>\s*'
+                     r'<span class="legend-value">1', page)
     assert "None of these matches proves a call route" in " ".join(page.split())
 
 
@@ -405,7 +481,8 @@ def test_historical_receptionist_metrics_use_activation_date(tmp_path):
     page = client.get("/insights?from_date=2026-04-26&to_date=2026-04-27").get_data(as_text=True)
     assert re.search(r'Previous receptionist line</span>\s*<span class="legend-value">2', page)
     assert re.search(r'Autoattendant only</span>\s*<span class="legend-value">1', page)
-    assert re.search(r'Autoattendant → receptionist</span>\s*<span class="legend-value">1', page)
+    assert re.search(r'Autoattendant → receptionist \(not identified as missed\)</span>\s*'
+                     r'<span class="legend-value">1', page)
     assert re.search(r'<div class="card-label">Incoming main line</div>\s*'
                      r'<span class="card-number">4</span>', page)
     settings = client.get("/calls").get_data(as_text=True)
