@@ -33,7 +33,9 @@ from platformdirs import user_cache_dir
 from waitress import serve
 
 from buzz.backup import BackupLocations
-from buzz.call_history import BUSINESS_LINE_LABELS, CallHistory, call_timestamp, phone_number
+from buzz.call_history import (
+    BUSINESS_LINE_LABELS, CallHistory, DailyCallMetrics, call_timestamp, phone_number,
+)
 from buzz.ffmpeg_utils import audio_stream_duration, find_ffprobe
 from buzz.gmail import GmailError, create_gmail_service, get_message_attachment
 from buzz.headless import current_memory_usage
@@ -51,6 +53,90 @@ class WebAppError(RuntimeError):
 
 class _VoicemailAttachmentNotFound(Exception):
     pass
+
+
+@dataclass(frozen=True)
+class _CallTrendRow:
+    period: str
+    incoming: int | None
+    voicemail: int
+    autoattendant: int | None
+    missed: int | None
+
+
+@dataclass(frozen=True)
+class _CallTrend:
+    rows: list[_CallTrendRow]
+    series: list[tuple[str, str, str, list[tuple[str, str, str, int]]]]
+    maximum: int
+    labels: list[tuple[float, str]]
+    partial: bool
+
+
+def _call_activity_trend(
+    daily: DailyCallMetrics, missed: dict[str, int] | None,
+    start: datetime.date, end: datetime.date, grouping: str,
+) -> _CallTrend:
+    if grouping == "daily":
+        periods = [(start + datetime.timedelta(days=i)).isoformat()
+                   for i in range((end - start).days + 1)]
+    else:
+        first = start.year * 12 + start.month - 1
+        last = end.year * 12 + end.month - 1
+        periods = [f"{i // 12:04d}-{i % 12 + 1:02d}" for i in range(first, last + 1)]
+
+    def grouped(counts: dict[str, int] | None) -> Counter[str] | None:
+        if counts is None:
+            return None
+        result: Counter[str] = Counter()
+        for day, count in counts.items():
+            result[day if grouping == "daily" else day[:7]] += count
+        return result
+
+    auto = grouped(daily.autoattendant)
+    historical = grouped(daily.historical)
+    voicemail = grouped(daily.voicemail)
+    missed_counts = grouped(missed)
+    assert voicemail is not None
+    rows = [
+        _CallTrendRow(
+            period,
+            ((auto[period] if auto is not None else 0)
+             + (historical[period] if historical is not None else 0))
+            if auto is not None or historical is not None else None,
+            voicemail[period],
+            auto[period] if auto is not None else None,
+            missed_counts[period] if missed_counts is not None else None,
+        )
+        for period in periods
+    ]
+    definitions = (
+        ("Known incoming", "#8fb7ff", "", [row.incoming for row in rows]),
+        ("Voicemail", "#f7c77f", "8 4", [row.voicemail for row in rows]),
+        ("Autoattendant", "#62dbc0", "3 4", [row.autoattendant for row in rows]),
+        ("Missed calls", "#f18f9b", "10 4 2 4", [row.missed for row in rows]),
+    )
+    maximum = max(
+        1, *(value for row in rows for value in
+             (row.incoming, row.voicemail, row.autoattendant, row.missed) if value is not None)
+    )
+    series = []
+    for label, color, dash, values in definitions:
+        points = []
+        if values[0] is not None:
+            for index, value in enumerate(values):
+                assert value is not None
+                x = 55 + (900 * index / (len(rows) - 1) if len(rows) > 1 else 450)
+                y = 220 - value * 200 / maximum
+                points.append((f"{x:.2f}", f"{y:.2f}", rows[index].period, value))
+        series.append((label, color, dash, points))
+    labels = sorted({round(i * (len(rows) - 1) / 4) for i in range(5)})
+    return _CallTrend(
+        rows, series, maximum,
+        [(55 + (900 * i / (len(rows) - 1) if len(rows) > 1 else 450), rows[i].period)
+         for i in labels],
+        auto is None or historical is None,
+    )
 
 
 FOLLOWUP_STATUSES = ("new", "in_progress", "called_patient", "completed")
@@ -1011,13 +1097,16 @@ def create_app(
         else:
             date_from = today.replace(day=1).isoformat()
             date_to = today.isoformat()
+        grouping = request.args.get("group_by", "daily")
         try:
             if not date_from or not date_to:
                 raise ValueError("Enter both the start and end dates.")
-            _parse_calendar_date(date_from)
-            _parse_calendar_date(date_to)
+            start = _parse_calendar_date(date_from)
+            end = _parse_calendar_date(date_to)
             if date_from > date_to:
                 raise ValueError("Start date must not be after end date.")
+            if grouping not in ("daily", "monthly"):
+                raise ValueError("Select daily or monthly grouping.")
         except ValueError as exc:
             return Response(str(exc), status=400)
 
@@ -1025,6 +1114,13 @@ def create_app(
         historical = call_history.historical_incoming_calls(date_from, date_to)
         voicemail_calls, _ = call_history.voicemail_call_metrics(None, date_from, date_to)
         voicemail_routes = call_history.voicemail_route_metrics(date_from, date_to)
+        period_count = ((end - start).days + 1 if grouping == "daily" else
+                        (end.year - start.year) * 12 + end.month - start.month + 1)
+        trend_limit = 3660 if grouping == "daily" else 1200
+        trend = None
+        if period_count <= trend_limit:
+            daily = call_history.daily_call_metrics(date_from, date_to)
+            trend = _call_activity_trend(daily, voicemail_routes.missed_by_day, start, end, grouping)
         fax = call_history.fax_metrics(date_from, date_to)
         timelines = call_history.recent_autoattendant_calls(date_from, date_to)
         route_parts = []
@@ -1064,6 +1160,9 @@ def create_app(
             call_history_return_args=_call_history_return_args(calendar_args),
             date_from=date_from,
             date_to=date_to,
+            grouping=grouping,
+            trend=trend,
+            trend_limit=trend_limit,
             route_parts=route_parts,
             route_total=route_total,
             route_complete=auto is not None and historical is not None,

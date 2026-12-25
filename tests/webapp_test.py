@@ -396,6 +396,97 @@ def test_insights_does_not_create_negative_slice_for_inconsistent_estimates(tmp_
     assert "of receptionist transfers" not in page
 
 
+def test_insights_daily_and_monthly_call_trends_match_existing_counts(tmp_path):
+    store = CallHistory(str(tmp_path))
+    store.save_business_lines(
+        {"Autoattendant": "9055550100", "Receptionist": "9055550101"},
+        {"number": "9055550102", "activation_date": "2026-12-20"},
+    )
+    root = {"Caller": "4165550100", "Receiving number": "9055550100",
+            "Start time": "2026-Dec-21 23:59:00 EST",
+            "End time": "2026-Dec-22 00:01:00 EST"}
+    transfer = {"Caller": "9055550100", "Receiving number": "9055550101",
+                "Calling/Receiving": "Calling", "Start time": "2026-Dec-22 00:00:00 EST",
+                "End time": "2026-Dec-22 00:01:00 EST"}
+    voicemail = {"Caller": "9055550101", "Receiving number": "voicemail",
+                 "Calling/Receiving": "Calling", "Start time": "2026-Dec-22 00:00:00 EST",
+                 "End time": "2026-Dec-22 00:01:00 EST"}
+    store.import_csv(_call_csv(
+        voicemail, root, transfer, root, voicemail,
+        {"Receiving number": "9055550102", "Start time": "2026-Dec-19 09:00:00 EST",
+         "End time": "2026-Dec-19 09:01:00 EST"},
+        {"Start time": "2027-Jan-01 09:00:00 EST", "End time": "2027-Jan-01 09:01:00 EST"},
+        {"Start time": "2027-Jan-02 09:00:00 EST", "End time": "2027-Jan-02 09:01:00 EST"},
+    ))
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+    url = "/insights?from_date=2026-12-19&to_date=2027-01-01"
+
+    def rows(page):
+        section = page.split("<h2>Incoming call trends</h2>", 1)[1].split("</section>", 1)[0]
+        return {
+            period: re.findall(r"<td>([^<]+)</td>", columns)
+            for period, columns in re.findall(
+                r'<tr><th scope="row">([^<]+)</th>(.*?)</tr>', section, re.S
+            )
+        }
+
+    daily = client.get(url).get_data(as_text=True)
+    assert 'value="daily" aria-pressed="true"' in daily
+    daily_rows = rows(daily)
+    assert len(daily_rows) == 14
+    assert daily_rows["2026-12-19"] == ["1", "0", "0", "0"]
+    assert daily_rows["2026-12-21"] == ["1", "0", "1", "1"]
+    assert daily_rows["2026-12-22"] == ["0", "1", "0", "0"]
+    assert daily_rows["2026-12-23"] == ["0", "0", "0", "0"]
+    assert daily_rows["2027-01-01"] == ["1", "0", "1", "0"]
+    assert "2027-01-02" not in daily_rows
+    assert 'aria-label="Daily call trends; exact values are in the table below"' in daily
+    monthly = client.get(url + "&group_by=monthly").get_data(as_text=True)
+    assert 'value="monthly" aria-pressed="true"' in monthly
+    assert rows(monthly) == {
+        "2026-12": ["2", "1", "1", "1"],
+        "2027-01": ["1", "0", "1", "0"],
+    }
+    daily_metrics = store.daily_call_metrics("2026-12-19", "2027-01-01")
+    assert sum(daily_metrics.autoattendant.values()) == sum(store.autoattendant_metrics(
+        "2026-12-19", "2027-01-01"
+    ))
+    assert sum(daily_metrics.historical.values()) == store.historical_incoming_calls(
+        "2026-12-19", "2027-01-01"
+    )
+    assert sum(daily_metrics.voicemail.values()) == store.voicemail_call_metrics(
+        None, "2026-12-19", "2027-01-01"
+    )[0]
+    assert store.voicemail_route_metrics("2026-12-19", "2027-01-01").missed_by_day == {
+        "2026-12-21": 1,
+    }
+
+    store.save_business_lines({"Fax": "9055550103"}, {})
+    unavailable = rows(client.get(url + "&group_by=monthly").get_data(as_text=True))
+    assert unavailable["2026-12"] == ["Not configured", "1", "Not configured", "Not configured"]
+
+
+def test_insights_trend_limits_and_invalid_grouping(tmp_path):
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+    start = datetime.date(2010, 1, 1)
+    last_day = start + datetime.timedelta(days=3659)
+    daily_limit = client.get(
+        f"/insights?from_date={start.isoformat()}&to_date={last_day.isoformat()}"
+    ).get_data(as_text=True)
+    assert daily_limit.count('<tr><th scope="row">') == 3660
+    monthly_limit = client.get(
+        "/insights?from_date=1900-01-01&to_date=1999-12-31&group_by=monthly"
+    ).get_data(as_text=True)
+    assert monthly_limit.count('<tr><th scope="row">') == 1200
+    url = "/insights?from_date=1900-01-01&to_date=2026-12-31"
+    daily = client.get(url).get_data(as_text=True)
+    assert "exceeds 3,660 days" in daily
+    assert "select Monthly" in daily
+    monthly = client.get(url + "&group_by=monthly").get_data(as_text=True)
+    assert "exceeds 1,200 months" in monthly
+    assert client.get(url + "&group_by=yearly").status_code == 400
+
+
 def test_autoattendant_metrics_estimate_transfers_by_end_time(tmp_path):
     store = CallHistory(str(tmp_path))
     client = _logged_in(create_app(str(tmp_path), "admin", "secret"))

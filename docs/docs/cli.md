@@ -481,7 +481,17 @@ or audio files.
 
 Use **Insights** beside Metrics for visual call-route, voicemail, fax and
 transcript counts over an inclusive date range; it defaults to the current
-month through today. Voicemail-call estimates count CDRs addressed
+month through today. The incoming call trends graph switches between daily and
+monthly counts for known incoming calls, voicemail calls, all calls reaching the
+autoattendant (including transfers), and missed calls. The series overlap and
+must not be added. Monthly buckets include only the selected dates. Zero means
+no matching imported records, not guaranteed call coverage; unconfigured series
+are unavailable rather than zero. The autoattendant and missed-call series
+require both current business lines. Known incoming counts are partial when
+current or historical lines are not configured. The daily graph supports up to
+3,660 days and the monthly graph up to 1,200 months; select a shorter range if
+needed. Use **Show trend data** for exact values.
+Voicemail-call estimates count CDRs addressed
 to voicemail, grouping records with the same caller and displayed end time.
 They include possible voicemail access, depend on imported CDR coverage and do
 not prove a message was left. The

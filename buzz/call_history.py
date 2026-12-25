@@ -33,6 +33,28 @@ _AUTOATTENDANT_LEGS_SQL = """
         AND (? = '' OR first_start <= ?)
 """
 
+_HISTORICAL_LEGS_SQL = """
+    SELECT coalesce(nullif(caller_number, ''), json_extract(data, '$."Caller"')) AS caller,
+        substr(json_extract(data, '$."End time"'), 1, 20) COLLATE NOCASE AS end_time,
+        min(start_time) AS first_start
+    FROM calls
+    WHERE json_extract(data, '$."Calling/Receiving"') = 'Receiving'
+        AND receiving_number = ? AND caller_number != receiving_number
+    GROUP BY caller, end_time
+    HAVING first_start < ?
+        AND (? = '' OR first_start >= ?)
+        AND (? = '' OR first_start <= ?)
+"""
+
+_VOICEMAIL_LEGS_SQL = """
+    SELECT min(start_time) AS first_start
+    FROM calls
+    WHERE json_extract(data, '$."Calling/Receiving"') = 'Calling'
+        AND lower(trim(json_extract(data, '$."Receiving number"'))) = 'voicemail'
+    GROUP BY coalesce(nullif(caller_number, ''), json_extract(data, '$."Caller"')),
+        substr(json_extract(data, '$."End time"'), 1, 20) COLLATE NOCASE
+"""
+
 
 @dataclass(frozen=True)
 class InferredCall:
@@ -50,10 +72,18 @@ class _CallGroup:
 @dataclass(frozen=True)
 class VoicemailRouteMetrics:
     missed: int | None
+    missed_by_day: dict[str, int] | None
     autoattendant: int | None
     receptionist: int | None
     missed_to_voicemail: int | None
     unclassified: int
+
+
+@dataclass(frozen=True)
+class DailyCallMetrics:
+    autoattendant: dict[str, int] | None
+    historical: dict[str, int] | None
+    voicemail: dict[str, int]
 
 
 def phone_number(value: str) -> str:
@@ -384,21 +414,7 @@ class CallHistory:
             return None
         with closing(self._connect()) as db:
             count, = db.execute(
-                """SELECT count(*) FROM (
-                       SELECT
-                           coalesce(nullif(caller_number, ''), json_extract(data, '$."Caller"'))
-                               AS caller,
-                           substr(json_extract(data, '$."End time"'), 1, 20) COLLATE NOCASE
-                               AS end_time,
-                           min(start_time) AS first_start
-                       FROM calls
-                       WHERE json_extract(data, '$."Calling/Receiving"') = 'Receiving'
-                           AND receiving_number = ? AND caller_number != receiving_number
-                       GROUP BY caller, end_time
-                       HAVING first_start < ?
-                           AND (? = '' OR first_start >= ?)
-                           AND (? = '' OR first_start <= ?)
-                   )""",
+                f"SELECT count(*) FROM ({_HISTORICAL_LEGS_SQL})",
                 (
                     history["number"], history["activation_date"],
                     date_from, date_from, date_to, f"{date_to} 23:59:59",
@@ -411,21 +427,44 @@ class CallHistory:
     ) -> tuple[int, int | None]:
         with closing(self._connect()) as db:
             total, historical = db.execute(
-                """SELECT count(*), count(CASE WHEN first_start < ? THEN 1 END)
-                   FROM (
-                       SELECT min(start_time) AS first_start
-                       FROM calls
-                       WHERE json_extract(data, '$."Calling/Receiving"') = 'Calling'
-                           AND lower(trim(json_extract(data, '$."Receiving number"'))) = 'voicemail'
-                       GROUP BY
-                           coalesce(nullif(caller_number, ''), json_extract(data, '$."Caller"')),
-                           substr(json_extract(data, '$."End time"'), 1, 20) COLLATE NOCASE
-                   )
+                f"""SELECT count(*), count(CASE WHEN first_start < ? THEN 1 END)
+                   FROM ({_VOICEMAIL_LEGS_SQL})
                    WHERE (? = '' OR first_start >= ?)
                        AND (? = '' OR first_start <= ?)""",
                 (before, date_from, date_from, date_to, f"{date_to} 23:59:59"),
             ).fetchone()
         return total, historical if before is not None else None
+
+    def daily_call_metrics(self, date_from: str, date_to: str) -> DailyCallMetrics:
+        with closing(self._connect()) as db:
+            autoattendant, receptionist, activation_date = self._autoattendant_settings(db)
+            row = db.execute(
+                "SELECT value FROM settings WHERE key = 'historical_business_line'"
+            ).fetchone()
+            history = json.loads(row[0]) if row else None
+            bounds = (date_from, date_from, date_to, f"{date_to} 23:59:59")
+            auto = None
+            if autoattendant and receptionist:
+                auto = dict(db.execute(
+                    f"""SELECT substr(first_start, 1, 10), count(*)
+                        FROM ({_AUTOATTENDANT_LEGS_SQL}) GROUP BY 1""",
+                    (autoattendant, activation_date, activation_date, *bounds),
+                ))
+            historical = None
+            if history:
+                historical = dict(db.execute(
+                    f"""SELECT substr(first_start, 1, 10), count(*)
+                        FROM ({_HISTORICAL_LEGS_SQL}) GROUP BY 1""",
+                    (history["number"], history["activation_date"], *bounds),
+                ))
+            voicemail = dict(db.execute(
+                f"""SELECT substr(first_start, 1, 10), count(*)
+                    FROM ({_VOICEMAIL_LEGS_SQL})
+                    WHERE (? = '' OR first_start >= ?) AND (? = '' OR first_start <= ?)
+                    GROUP BY 1""",
+                bounds,
+            ))
+        return DailyCallMetrics(auto, historical, voicemail)
 
     def voicemail_route_metrics(self, date_from: str, date_to: str) -> VoicemailRouteMetrics:
         with closing(self._connect()) as db:
@@ -543,9 +582,14 @@ class CallHistory:
                 reception_count += 1
             missed_to_voicemail += int(root is not None and owners[key] == "receptionist")
 
+        missed_by_day = (
+            Counter(incoming[root].start[:10] for root in missed_roots
+                    if in_range(incoming[root].start))
+            if autoattendant and receptionist else None
+        )
         return VoicemailRouteMetrics(
-            missed=(sum(in_range(incoming[root].start) for root in missed_roots)
-                    if autoattendant and receptionist else None),
+            missed=sum(missed_by_day.values()) if missed_by_day is not None else None,
+            missed_by_day=missed_by_day,
             autoattendant=auto_count if autoattendant else None,
             receptionist=reception_count if receptionist or historical else None,
             missed_to_voicemail=missed_to_voicemail if autoattendant and receptionist else None,

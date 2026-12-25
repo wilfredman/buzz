@@ -66,6 +66,17 @@
     .bar-track { height: 9px; border-radius: 99px; overflow: hidden; background: var(--track); }
     .bar-fill { height: 100%; border-radius: inherit; }
     .timeline-panel { margin-top: 14px; }
+    .trend-controls { margin: 14px 0; gap: 8px; }
+    .trend-controls button[aria-pressed="true"] { border-color: var(--link); color: var(--link); }
+    .trend-legend { display: flex; flex-wrap: wrap; gap: 10px 24px; color: var(--muted); font-size: .84rem; }
+    .trend-swatch { display: inline-block; width: 22px; vertical-align: middle; border-top: 3px solid; margin-right: 6px; }
+    .trend-chart { overflow-x: auto; margin-top: 12px; }
+    .trend-chart svg { display: block; width: 100%; min-width: 720px; }
+    .trend-chart text { fill: var(--muted); font-size: 15px; }
+    .trend-table { overflow-x: auto; }
+    .trend-table table { width: 100%; border-collapse: collapse; font-size: .84rem; }
+    .trend-table th, .trend-table td { text-align: right; padding: 8px; border-bottom: 1px solid var(--border); }
+    .trend-table th:first-child { text-align: left; }
     details { border-top: 1px solid var(--border); padding: 12px 0; }
     details:first-of-type { margin-top: 20px; }
     summary { cursor: pointer; line-height: 1.5; }
@@ -102,6 +113,7 @@
     <p class="subtitle">Explore estimated call routes, voicemail and fax activity.</p>
     <form method="get">
       {% for key, value in calendar_args.items() %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+      <input type="hidden" name="group_by" value="{{ grouping }}">
       <label for="insights-from">From date
         <input id="insights-from" type="date" name="from_date" value="{{ date_from }}" required>
       </label>
@@ -137,6 +149,70 @@
         {% else %}<span class="card-number unavailable">Not configured</span>{% endif %}
       </div>
     </div>
+
+    <section class="panel timeline-panel">
+      <h2>Incoming call trends</h2>
+      <p class="panel-subtitle">Compare estimated calls over the selected date range.</p>
+      <form class="trend-controls" method="get">
+        {% for key, value in calendar_args.items() %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+        <input type="hidden" name="from_date" value="{{ date_from }}">
+        <input type="hidden" name="to_date" value="{{ date_to }}">
+        <button type="submit" name="group_by" value="daily" aria-pressed="{{ 'true' if grouping == 'daily' else 'false' }}">Daily</button>
+        <button type="submit" name="group_by" value="monthly" aria-pressed="{{ 'true' if grouping == 'monthly' else 'false' }}">Monthly</button>
+      </form>
+      {% if trend is none %}
+      <p class="note">This range exceeds {{ "{:,}".format(trend_limit) }} {{ 'days' if grouping == 'daily' else 'months' }}.
+        Choose a shorter date range{% if grouping == 'daily' %} or select Monthly{% endif %}.</p>
+      {% else %}
+      <div class="trend-legend">
+        {% for label, color, dash, points in trend.series %}
+        <span><span class="trend-swatch" style="border-color: {{ color }}; border-top-style: {{ 'dashed' if dash else 'solid' }}"></span>{{ label }}{% if not points %} (not configured){% endif %}</span>
+        {% endfor %}
+      </div>
+      <div class="trend-chart">
+        <svg viewBox="0 0 1000 260" role="img" aria-label="{{ grouping|capitalize }} call trends; exact values are in the table below">
+          <line x1="55" y1="20" x2="955" y2="20" stroke="var(--border)" />
+          <line x1="55" y1="220" x2="955" y2="220" stroke="var(--border)" />
+          <text x="48" y="25" text-anchor="end">{{ trend.maximum }}</text>
+          <text x="48" y="225" text-anchor="end">0</text>
+          {% for x, label in trend.labels %}
+          <text x="{{ x }}" y="247" text-anchor="middle">{{ label }}</text>
+          {% endfor %}
+          {% for label, color, dash, points in trend.series if points %}
+          {% set stroke_width = 8 - loop.index0 * 1.5 %}
+          <polyline fill="none" stroke="{{ color }}" stroke-width="{{ stroke_width }}" stroke-dasharray="{{ dash }}"
+                    points="{% for x, y, period, value in points %}{{ x }},{{ y }} {% endfor %}" />
+          {% if points|length <= 100 %}
+          {% for x, y, period, value in points %}
+          <circle cx="{{ x }}" cy="{{ y }}" r="{{ stroke_width - 1 }}" fill="{{ color }}"><title>{{ period }} · {{ label }}: {{ value }}</title></circle>
+          {% endfor %}
+          {% endif %}
+          {% endfor %}
+        </svg>
+      </div>
+      <details>
+        <summary>Show trend data</summary>
+        <div class="trend-table">
+          <table>
+            <thead><tr><th scope="col">Period</th><th scope="col">Known incoming</th><th scope="col">Voicemail</th><th scope="col">Autoattendant</th><th scope="col">Missed calls</th></tr></thead>
+            <tbody>{% for row in trend.rows %}
+              <tr><th scope="row">{{ row.period }}</th>
+                {% for value in (row.incoming, row.voicemail, row.autoattendant, row.missed) %}
+                <td>{% if value is none %}Not configured{% else %}{{ "{:,}".format(value) }}{% endif %}</td>
+                {% endfor %}
+              </tr>{% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </details>
+      <p class="note">Series overlap and must not be added. Voicemail counts include possible message
+        access and use the voicemail record's date; other series use the incoming call's date.
+        Autoattendant includes calls transferred to reception. Autoattendant and missed-call
+        series require both current lines. Zero means no matching imported records, not necessarily
+        no calls. Monthly values cover only the selected dates.
+        {% if trend.partial %}Known incoming calls are partial because not all current and historical lines are configured.{% endif %}</p>
+      {% endif %}
+    </section>
 
     <div class="grid">
       <section class="panel">
