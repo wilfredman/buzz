@@ -73,7 +73,7 @@ sudo snap install buzz
 
 Install [ffmpeg](https://www.ffmpeg.org/download.html)
 
-Ensure you use Python 3.12 environment.
+Ensure you use a Python 3.13 environment.
 
 Install Buzz
 

@@ -8,7 +8,11 @@
 #define AppSourceDir "dist\Buzz"
 #endif
 #ifndef CaddySourceDir
+#if GetEnv("CADDY_SOURCE_DIR") != ""
+#define CaddySourceDir GetEnv("CADDY_SOURCE_DIR")
+#else
 #define CaddySourceDir GetEnv("USERPROFILE") + "\Downloads\caddy-temp"
+#endif
 #endif
 #define OutputDir "dist"
 #define AppRegKey "Software\Buzz"

@@ -167,13 +167,18 @@ The Windows installer bundles Caddy for 64-bit Intel/AMD Windows and configures
 certificate on the new computer. Verify HTTPS before use and do not bypass
 certificate warnings. Other architectures need a compatible Caddy build.
 
-To build the installer, `CaddySourceDir` must point to a Caddy distribution
-containing `caddy.exe` and its `LICENSE`; it defaults to
+To build the installer, provide a Caddy distribution containing `caddy.exe`
+and its `LICENSE`. Set `CADDY_SOURCE_DIR` to its directory, or pass
+`CaddySourceDir` to Inno Setup. If neither is set, the installer build uses
 `%USERPROFILE%\Downloads\caddy-temp`. For example:
 
 ```powershell
 & "C:\path\to\ISCC.exe" /DCaddySourceDir="C:\path\to\caddy" installer.iss
 ```
+
+The CI and manual build workflows download a pinned, SHA-256-verified Caddy
+release and smoke-test the Windows installer and installed command-line app.
+The manual workflow uploads unsigned development builds as workflow artifacts.
 
 On Windows,
 BitLocker Drive Encryption is available in Pro, Enterprise, and Education

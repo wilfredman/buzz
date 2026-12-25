@@ -31,7 +31,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v7
         with:
-          python-version: "3.12"
+          python-version: "3.13"
 
       - name: Install Vulkan SDK (Linux)
         if: startsWith(matrix.os, 'ubuntu-')
@@ -135,7 +135,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v7
         with:
-          python-version: "3.12"
+          python-version: "3.13"
 
       - name: Install Vulkan SDK (Linux)
         if: startsWith(matrix.os, 'ubuntu-')
@@ -179,6 +179,14 @@ jobs:
           args: install innosetup --yes
         if: runner.os == 'Windows'
 
+      - name: Prepare Caddy
+        if: runner.os == 'Windows'
+        uses: ./.github/actions/setup-caddy
+
+      - name: Add msbuild to PATH
+        uses: microsoft/setup-msbuild@v3
+        if: runner.os == 'Windows'
+
       - name: Install apt dependencies
         run: |
           sudo apt-get update
@@ -215,10 +223,6 @@ jobs:
             uv pip install msvc-runtime
           fi
         shell: bash
-
-      - name: Add msbuild to PATH
-        uses: microsoft/setup-msbuild@v3
-        if: runner.os == 'Windows'
 
       - uses: ruby/setup-ruby@v1
         with:
@@ -290,6 +294,11 @@ jobs:
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         shell: bash
+
+      - name: Smoke test Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: uv run --no-sync pwsh -NoProfile -File ./scripts/smoke-test-windows-installer.ps1
 
       - uses: actions/upload-artifact@v7
         with:
