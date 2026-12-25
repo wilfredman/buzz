@@ -684,8 +684,9 @@ class CallHistory:
             and (not activation_date or group.start[:10] >= activation_date)
         }
         transfers = {
-            key for key in outgoing
+            key for key, group in outgoing.items()
             if autoattendant and receptionist and key[:2] == (autoattendant, receptionist)
+            and (not activation_date or group.start[:10] >= activation_date)
         }
         roots_by_end: dict[str, set[tuple[str, str, str]]] = {}
         roots_by_caller_end: dict[tuple[str, str], set[tuple[str, str, str]]] = {}
@@ -771,7 +772,9 @@ class CallHistory:
                 unmatched_voicemails += sum(in_range(voicemail[key].start) for key, _ in matches)
 
         counts = {
-            "Outgoing": 0,
+            "Outgoing · receptionist": 0,
+            "Outgoing · fax line": 0,
+            "Outgoing · other or unconfigured": 0,
             "Autoattendant only": 0,
             "Autoattendant → voicemail": 0,
             "Receptionist · positive duration": 0,
@@ -783,9 +786,19 @@ class CallHistory:
             "Incoming · previous receptionist line": 0,
             "Incoming · other or unconfigured": 0,
         }
-        counts["Outgoing"] = sum(
-            in_range(group.start) for key, group in outgoing.items() if key not in transfers
-        )
+        for key, group in outgoing.items():
+            if key in transfers or not in_range(group.start):
+                continue
+            if (history and key[0] == history["number"]
+                    and group.start[:10] < activation_date) or (
+                receptionist and key[0] == receptionist
+            ):
+                label = "Outgoing · receptionist"
+            elif lines.get("Fax") and key[0] == lines["Fax"]:
+                label = "Outgoing · fax line"
+            else:
+                label = "Outgoing · other or unconfigured"
+            counts[label] += 1
         for root, group in incoming.items():
             if root in duplicate_incoming or not in_range(group.start):
                 continue

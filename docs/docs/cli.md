@@ -481,25 +481,31 @@ or audio files.
 
 Use **Insights** beside Metrics for visual call-route, voicemail, fax and
 transcript counts over an inclusive date range; it defaults to the current
-month through today. The **All calls** pie separates outgoing calls from
-incoming autoattendant-only calls, autoattendant voicemail, receptionist
-transfers with a positive duration, missed transfers without matched voicemail,
-and receptionist voicemail. Uncertain routes and receptionist outcomes, fax
-calls, previous-line calls and other incoming calls have separate slices.
+month through today. The **Incoming calls** pie separates autoattendant-only
+calls, autoattendant voicemail, receptionist transfers with a positive
+duration, missed transfers without matched voicemail, receptionist voicemail
+and uncertain receptionist outcomes. The incoming total also includes unknown
+routes, fax, previous-line and other incoming calls, which are listed under
+**Other statistics and trends** rather than in the pie. Pie percentages use
+only the displayed routes.
+The **Outgoing calls** pie separates calls from the receptionist and fax
+lines. Calls from the previous receptionist number before activation are
+included with receptionist calls; outgoing calls from other or unconfigured
+lines appear under **Other statistics and trends**.
 Voicemail slices are part of incoming calls, not additional calls. Positive
 duration does not confirm that the receptionist answered; missing or conflicting
 durations and ambiguous matches are shown as unknown. Unmatched transfer and
-voicemail legs are reported separately and excluded from the pie because they
+voicemail legs are reported separately and excluded from the pies because they
 cannot reliably be counted as independent calls.
 Outgoing records with the same caller, recipient and displayed end time count
 once; known autoattendant-to-receptionist transfers, voicemail legs and
 self-calls are excluded. Unconfigured lines may prevent transfer identification.
-Unmatched legs use the leg's own start date. The pie uses the
+Unmatched legs use the leg's own start date. The pies use the
 earliest incoming or outgoing leg's date, even if a later leg occurs on another
 day. Line configuration, incomplete imports, ambiguous matches and grouping
 can affect these estimates.
 Expand **Other statistics and trends** for the remaining statistics; their
-grouping and matching rules can differ from the pie. The incoming call trends
+grouping and matching rules can differ from the pies. The incoming call trends
 graph switches between daily and
 monthly counts for known incoming calls, voicemail calls, all calls reaching the
 autoattendant (including transfers), and missed calls. The series overlap and

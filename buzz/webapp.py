@@ -1116,34 +1116,44 @@ def create_app(
         voicemail_routes = call_history.voicemail_route_metrics(date_from, date_to)
         distribution = call_history.call_distribution(date_from, date_to)
         distribution_colors = {
-            "Outgoing": "#8fb7ff",
+            "Outgoing · receptionist": "#8fb7ff",
+            "Outgoing · fax line": "#cbb1fb",
             "Autoattendant only": "#62dbc0",
             "Autoattendant → voicemail": "#3fae91",
             "Receptionist · positive duration": "#a9c7ff",
             "Receptionist · missed without matched voicemail": "#f18f9b",
             "Receptionist → voicemail": "#e36c83",
             "Receptionist · outcome unknown": "#d2b4ff",
-            "Incoming · route unknown": "#af96d2",
-            "Incoming · fax line": "#cbb1fb",
-            "Incoming · previous receptionist line": "#f7c77f",
-            "Incoming · other or unconfigured": "#a7bbc6",
         }
-        distribution_parts = [
-            (label, count, distribution_colors[label])
-            for label, count in distribution.counts.items()
-        ]
-        distribution_total = sum(distribution.counts.values())
-        distribution_slices = []
-        position = 0.0
-        if distribution_total:
-            for _, count, color in distribution_parts:
-                end_position = position + count * 100 / distribution_total
-                distribution_slices.append(f"{color} {position:.4f}% {end_position:.4f}%")
-                position = end_position
-        distribution_gradient = (
-            f"conic-gradient({', '.join(distribution_slices)})"
-            if distribution_slices else "#314652"
+        incoming_labels = (
+            "Autoattendant only", "Autoattendant → voicemail", "Receptionist · positive duration",
+            "Receptionist · missed without matched voicemail", "Receptionist → voicemail",
+            "Receptionist · outcome unknown",
         )
+        outgoing_labels = ("Outgoing · receptionist", "Outgoing · fax line")
+        other_incoming_labels = (
+            "Incoming · route unknown", "Incoming · fax line",
+            "Incoming · previous receptionist line", "Incoming · other or unconfigured",
+        )
+
+        def chart(labels: tuple[str, ...]) -> tuple[list[tuple[str, int, str]], int, str]:
+            parts = [(label, distribution.counts[label], distribution_colors[label])
+                     for label in labels]
+            total = sum(count for _, count, _ in parts)
+            slices = []
+            position = 0.0
+            if total:
+                for _, count, color in parts:
+                    end_position = position + count * 100 / total
+                    slices.append(f"{color} {position:.4f}% {end_position:.4f}%")
+                    position = end_position
+            return parts, total, f"conic-gradient({', '.join(slices)})" if slices else "#314652"
+
+        incoming_parts, incoming_chart_total, incoming_gradient = chart(incoming_labels)
+        outgoing_parts, outgoing_chart_total, outgoing_gradient = chart(outgoing_labels)
+        other_incoming_parts = [(label, distribution.counts[label]) for label in other_incoming_labels]
+        incoming_total = incoming_chart_total + sum(count for _, count in other_incoming_parts)
+        receptionist_configured = bool(call_history.business_lines().get("Receptionist"))
         period_count = ((end - start).days + 1 if grouping == "daily" else
                         (end.year - start.year) * 12 + end.month - start.month + 1)
         trend_limit = 3660 if grouping == "daily" else 1200
@@ -1207,9 +1217,15 @@ def create_app(
             missed_chart_available=missed_chart_available,
             receptionist_outcomes_available=receptionist_outcomes_available,
             distribution=distribution,
-            distribution_parts=distribution_parts,
-            distribution_total=distribution_total,
-            distribution_gradient=distribution_gradient,
+            incoming_parts=incoming_parts,
+            incoming_chart_total=incoming_chart_total,
+            incoming_total=incoming_total,
+            incoming_gradient=incoming_gradient,
+            outgoing_parts=outgoing_parts,
+            outgoing_chart_total=outgoing_chart_total,
+            outgoing_gradient=outgoing_gradient,
+            other_incoming_parts=other_incoming_parts,
+            receptionist_configured=receptionist_configured,
             auto=auto,
             historical=historical,
             voicemail_calls=voicemail_calls,

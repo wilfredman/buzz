@@ -86,6 +86,9 @@
     }
     .leg { font-size: .9rem; font-weight: 700; overflow-wrap: anywhere; }
     .leg-time { display: block; margin-top: 4px; color: var(--muted); font-size: .78rem; }
+    @media (max-width: 1000px) {
+      .charts-grid { grid-template-columns: 1fr; }
+    }
     @media (max-width: 800px) {
       .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .grid { grid-template-columns: 1fr; }
@@ -119,48 +122,74 @@
       <button type="submit">Show insights</button>
     </form>
 
-    <section class="panel timeline-panel">
-      <h2>All calls</h2>
-      <p class="panel-subtitle">{{ "{:,}".format(distribution_total) }} estimated calls:
-        {{ "{:,}".format(distribution_total - distribution.counts["Outgoing"]) }} incoming ·
-        {{ "{:,}".format(distribution.counts["Outgoing"]) }} outgoing</p>
-      {% if auto is not none %}
-      <p class="panel-subtitle">Autoattendant, not transferred:
-        {{ "{:,}".format(distribution.counts["Autoattendant only"] + distribution.counts["Autoattendant → voicemail"]) }} ·
-        Receptionist, positive duration: {{ "{:,}".format(distribution.counts["Receptionist · positive duration"]) }} ·
-        Missed receptionist transfers: {{ "{:,}".format(distribution.counts["Receptionist · missed without matched voicemail"] + distribution.counts["Receptionist → voicemail"]) }}</p>
-      {% endif %}
-      <div class="route-content">
-        <div class="pie" style="background: {{ distribution_gradient }}" role="img"
-             aria-label="{{ distribution_total }} estimated calls across incoming and outgoing routes"></div>
-        <div class="legend">
-          {% for label, count, color in distribution_parts %}
-          <div class="legend-row">
-            <span class="legend-label"><span class="dot" style="background: {{ color }}"></span>{{ label }}</span>
-            <span class="legend-value">{% if (label.startswith("Autoattendant") or label.startswith("Receptionist")) and auto is none
-              or label == "Incoming · fax line" and fax is none
-              or label == "Incoming · previous receptionist line" and historical is none %}
-              Not configured{% else %}{{ "{:,}".format(count) }}<small>{{ "%.1f"|format(count * 100 / distribution_total if distribution_total else 0) }}%</small>{% endif %}</span>
+    <div class="grid charts-grid">
+      <section class="panel">
+        <h2>Incoming calls</h2>
+        <p class="panel-subtitle">Total incoming calls: <strong>{{ "{:,}".format(incoming_total) }}</strong></p>
+        {% if auto is not none %}
+        <p class="panel-subtitle">Autoattendant, not transferred:
+          {{ "{:,}".format(distribution.counts["Autoattendant only"] + distribution.counts["Autoattendant → voicemail"]) }} ·
+          Receptionist, positive duration: {{ "{:,}".format(distribution.counts["Receptionist · positive duration"]) }} ·
+          Missed receptionist transfers: {{ "{:,}".format(distribution.counts["Receptionist · missed without matched voicemail"] + distribution.counts["Receptionist → voicemail"]) }}</p>
+        {% endif %}
+        <div class="route-content">
+          <div class="pie" style="background: {{ incoming_gradient }}" role="img"
+               aria-label="{{ incoming_chart_total }} displayed incoming calls in the pie chart"></div>
+          <div class="legend">
+            {% for label, count, color in incoming_parts %}
+            <div class="legend-row">
+              <span class="legend-label"><span class="dot" style="background: {{ color }}"></span>{{ label }}</span>
+              <span class="legend-value">{% if auto is none %}Not configured{% else %}{{ "{:,}".format(count) }}<small>{{ "%.1f"|format(count * 100 / incoming_chart_total if incoming_chart_total else 0) }}%</small>{% endif %}</span>
+            </div>
+            {% endfor %}
           </div>
-          {% endfor %}
         </div>
-      </div>
-      <p class="note">All slices are mutually exclusive estimates. Autoattendant and receptionist
-        categories are incoming; voicemail slices are not additional calls. A positive duration does not confirm
-        that the receptionist answered. Missing, conflicting or ambiguous records may leave the
-        route or outcome unknown. Calls are assigned to the date of their earliest incoming or
-        outgoing leg. Known autoattendant-to-receptionist transfers and voicemail legs are not
-        counted as outgoing calls; unconfigured lines may prevent transfer identification.
-        Unmatched transfers: {{ distribution.unmatched_transfers }}; unmatched or ambiguous
-        voicemail legs: {{ distribution.unmatched_voicemails }}. These legs are excluded because
-        they cannot reliably be counted as separate calls, and use the leg's start date. Configure the business lines to classify
-        incoming routes. Self-calls are excluded. Incomplete imports and matching by displayed
-        times can affect all counts.</p>
-    </section>
+        <p class="note">Pie percentages cover the displayed routes only. The total also includes
+          incoming categories listed in <a href="#other-statistics">Other statistics and trends</a>.</p>
+      </section>
+      <section class="panel">
+        <h2>Outgoing calls</h2>
+        <p class="panel-subtitle">Known receptionist and fax calls: <strong>{{ "{:,}".format(outgoing_chart_total) }}</strong></p>
+        <div class="route-content">
+          <div class="pie" style="background: {{ outgoing_gradient }}" role="img"
+               aria-label="{{ outgoing_chart_total }} receptionist and fax outgoing calls in the pie chart"></div>
+          <div class="legend">
+            {% for label, count, color in outgoing_parts %}
+            <div class="legend-row">
+              <span class="legend-label"><span class="dot" style="background: {{ color }}"></span>{{ label }}</span>
+              <span class="legend-value">{% if label == "Outgoing · receptionist" and not receptionist_configured and historical is none
+                or label == "Outgoing · fax line" and fax is none %}Not configured{% else %}{{ "{:,}".format(count) }}<small>{{ "%.1f"|format(count * 100 / outgoing_chart_total if outgoing_chart_total else 0) }}%{% if label == "Outgoing · receptionist" and not receptionist_configured %} · partial{% endif %}</small>{% endif %}</span>
+            </div>
+            {% endfor %}
+          </div>
+        </div>
+        <p class="note">Other or unconfigured outgoing calls are listed in
+          <a href="#other-statistics">Other statistics and trends</a>.</p>
+      </section>
+    </div>
+    <p class="note">Slices are mutually exclusive estimates; voicemail slices are not additional calls.
+      A positive duration does not confirm that the receptionist answered. Missing, conflicting or
+      ambiguous records may leave the route or outcome unknown. Calls use the earliest incoming or
+      outgoing leg's date. Known autoattendant-to-receptionist transfers during the autoattendant
+      period and voicemail legs are not counted as outgoing calls; unconfigured lines may prevent
+      transfer identification.
+      Unmatched transfers: {{ distribution.unmatched_transfers }}; unmatched or ambiguous voicemail
+      legs: {{ distribution.unmatched_voicemails }}. These legs are excluded because they cannot
+      reliably be counted as separate calls, and use the leg's start date. Configure the business
+      lines to classify routes. Self-calls are excluded. Incomplete imports and matching by displayed
+      times can affect all counts.</p>
 
     <details class="panel timeline-panel">
       <summary>Other statistics and trends</summary>
-    <p class="note">These statistics use different grouping or matching rules and may differ from the pie.</p>
+    <h2 id="other-statistics">Other call categories</h2>
+    <div class="legend">
+      {% for label, count in other_incoming_parts %}
+      <div class="legend-row"><span>{{ label }}</span><strong>{% if label == "Incoming · fax line" and fax is none
+        or label == "Incoming · previous receptionist line" and historical is none %}Not configured{% else %}{{ "{:,}".format(count) }}<small>{{ "%.1f"|format(count * 100 / incoming_total if incoming_total else 0) }}% of total incoming</small>{% endif %}</strong></div>
+      {% endfor %}
+      <div class="legend-row"><span>Outgoing · other or unconfigured</span><strong>{{ "{:,}".format(distribution.counts["Outgoing · other or unconfigured"]) }}</strong></div>
+    </div>
+    <p class="note">The remaining statistics use different grouping or matching rules and may differ from the pies.</p>
     <div class="cards">
       <div class="card">
         <div class="card-label">{% if route_complete %}Incoming main line{% else %}Known incoming calls{% endif %}</div>

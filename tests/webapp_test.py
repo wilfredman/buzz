@@ -291,6 +291,12 @@ def test_call_distribution_counts_each_route_once(tmp_path):
         {"Caller": "9055550103", "Receiving number": "4165550103",
          "Calling/Receiving": "Receiving", "Start time": "2026-Dec-21 18:00:00 EST",
          "End time": "2026-Dec-21 18:01:00 EST"},
+        {"Caller": "9055550102", "Receiving number": "4165550103",
+         "Calling/Receiving": "Calling", "Start time": "2026-Dec-19 18:00:00 EST",
+         "End time": "2026-Dec-19 18:01:00 EST"},
+        {"Caller": "9055550102", "Receiving number": "4165550103",
+         "Calling/Receiving": "Calling", "Start time": "2026-Dec-21 18:10:00 EST",
+         "End time": "2026-Dec-21 18:11:00 EST"},
         {**root, "Start time": "2026-Dec-21 19:00:00 EST",
          "End time": "2026-Dec-21 19:01:00 EST"},
         {**transfer, "Start time": "2026-Dec-21 19:00:10 EST",
@@ -301,7 +307,9 @@ def test_call_distribution_counts_each_route_once(tmp_path):
     store.import_csv(_call_csv(*records))
     result = store.call_distribution("2026-12-19", "2026-12-21")
     assert result.counts == {
-        "Outgoing": 2,
+        "Outgoing · receptionist": 2,
+        "Outgoing · fax line": 1,
+        "Outgoing · other or unconfigured": 1,
         "Autoattendant only": 1,
         "Autoattendant → voicemail": 1,
         "Receptionist · positive duration": 1,
@@ -314,6 +322,46 @@ def test_call_distribution_counts_each_route_once(tmp_path):
         "Incoming · other or unconfigured": 1,
     }
     assert result.unmatched_transfers == result.unmatched_voicemails == 0
+    page = _logged_in(create_app(str(tmp_path), "admin", "secret")).get(
+        "/insights?from_date=2026-12-19&to_date=2026-12-21"
+    ).get_data(as_text=True)
+    incoming_panel = page.split("<h2>Incoming calls</h2>", 1)[1].split("</section>", 1)[0]
+    assert re.search(r'Total incoming calls:\s*<strong>10</strong>', incoming_panel)
+    assert 'aria-label="7 displayed incoming calls in the pie chart"' in incoming_panel
+    assert re.search(r'Receptionist → voicemail</span>\s*'
+                     r'<span class="legend-value">1<small>14\.3%', incoming_panel)
+    for label in ("Incoming · route unknown", "Incoming · fax line",
+                  "Incoming · previous receptionist line", "Incoming · other or unconfigured"):
+        assert label not in incoming_panel
+        assert label in page.split('<h2 id="other-statistics">', 1)[1]
+    assert re.search(r'Incoming · fax line</span>\s*<strong>1<small>10\.0% of total incoming', page)
+    outgoing_panel = page.split("<h2>Outgoing calls</h2>", 1)[1].split("</section>", 1)[0]
+    assert re.search(r'Outgoing · receptionist</span>\s*'
+                     r'<span class="legend-value">2<small>66\.7%', outgoing_panel)
+    assert re.search(r'Outgoing · fax line</span>\s*'
+                     r'<span class="legend-value">1<small>33\.3%', outgoing_panel)
+    assert "Outgoing · other or unconfigured" not in outgoing_panel
+    assert re.search(r'Outgoing · other or unconfigured</span>\s*<strong>1', page)
+
+
+def test_call_distribution_counts_previous_line_outgoing_before_activation(tmp_path):
+    store = CallHistory(str(tmp_path))
+    store.save_business_lines(
+        {"Autoattendant": "9055550100", "Receptionist": "9055550101"},
+        {"number": "9055550100", "activation_date": "2026-12-20"},
+    )
+    store.import_csv(_call_csv(
+        {"Caller": "9055550100", "Receiving number": "9055550101",
+         "Calling/Receiving": "Calling", "Start time": "2026-Dec-19 09:00:00 EST",
+         "End time": "2026-Dec-19 09:01:00 EST"},
+        {"Caller": "9055550100", "Receiving number": "9055550101",
+         "Calling/Receiving": "Calling", "Start time": "2026-Dec-21 09:00:00 EST",
+         "End time": "2026-Dec-21 09:01:00 EST"},
+    ))
+    result = store.call_distribution("2026-12-19", "2026-12-21")
+    assert result.counts["Outgoing · receptionist"] == 1
+    assert result.counts["Outgoing · other or unconfigured"] == 0
+    assert result.unmatched_transfers == 1
 
 
 def test_call_distribution_leaves_ambiguous_voicemail_outcomes_unknown(tmp_path):
@@ -365,9 +413,15 @@ def test_call_distribution_uses_incoming_date_and_does_not_guess_ambiguous_route
 
     client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
     page = client.get("/insights?from_date=2026-12-21&to_date=2026-12-21").get_data(as_text=True)
-    assert '<h2>All calls</h2>' in page
-    assert 'aria-label="3 estimated calls across incoming and outgoing routes"' in page
-    assert re.search(r'Receptionist → voicemail</span>\s*<span class="legend-value">1', page)
+    assert '<h2>Incoming calls</h2>' in page
+    assert '<h2>Outgoing calls</h2>' in page
+    assert re.search(r'Total incoming calls:\s*<strong>3</strong>', page)
+    assert 'aria-label="1 displayed incoming call' in page
+    incoming_panel = page.split("<h2>Incoming calls</h2>", 1)[1].split("</section>", 1)[0]
+    assert "Incoming · route unknown" not in incoming_panel
+    assert re.search(r'Incoming · route unknown</span>\s*<strong>2', page)
+    assert re.search(r'Receptionist → voicemail</span>\s*'
+                     r'<span class="legend-value">1<small>100\.0%', incoming_panel)
     assert "Missed receptionist transfers: 1" in " ".join(page.split())
     assert "positive duration does not confirm" in " ".join(page.split())
 
@@ -378,7 +432,29 @@ def test_call_distribution_marks_unconfigured_routes(tmp_path):
     client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
     page = client.get("/insights?from_date=2026-12-21&to_date=2026-12-21").get_data(as_text=True)
     assert re.search(r'Autoattendant only</span>\s*<span class="legend-value">\s*Not configured', page)
-    assert re.search(r'Incoming · other or unconfigured</span>\s*<span class="legend-value">1', page)
+    assert re.search(r'Incoming · other or unconfigured</span>\s*<strong>1', page)
+    assert re.search(r'Outgoing · receptionist</span>\s*'
+                     r'<span class="legend-value">Not configured', page)
+    assert re.search(r'Outgoing · fax line</span>\s*'
+                     r'<span class="legend-value">Not configured', page)
+
+
+def test_outgoing_chart_marks_previous_line_only_as_partial(tmp_path):
+    store = CallHistory(str(tmp_path))
+    store.save_business_lines(
+        {"Fax": "9055550103"},
+        {"number": "9055550102", "activation_date": "2026-12-20"},
+    )
+    store.import_csv(_call_csv(
+        {"Caller": "9055550102", "Receiving number": "4165550103",
+         "Calling/Receiving": "Calling", "Start time": "2026-Dec-19 18:00:00 EST",
+         "End time": "2026-Dec-19 18:01:00 EST"},
+    ))
+    page = _logged_in(create_app(str(tmp_path), "admin", "secret")).get(
+        "/insights?from_date=2026-12-19&to_date=2026-12-21"
+    ).get_data(as_text=True)
+    assert re.search(r'Outgoing · receptionist</span>\s*'
+                     r'<span class="legend-value">1<small>100\.0% · partial', page)
 
 
 def test_insights_receptionist_transfer_outcomes_use_incoming_date(tmp_path):
@@ -663,7 +739,7 @@ def test_insights_shows_missed_call_percentages_and_separate_route_slice(tmp_pat
     ))
     client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
     page = client.get("/insights?from_date=2026-12-19&to_date=2026-12-21").get_data(as_text=True)
-    assert 'aria-label="5 estimated calls across incoming and outgoing routes"' in page
+    assert 'aria-label="4 displayed incoming calls in the pie chart"' in page
     assert re.search(r'Missed calls</span>\s*<span class="legend-value">2'
                      r'<small>40\.0%</small>', page)
     assert re.search(r'receptionist \(not identified as missed\)</span>\s*'
@@ -671,7 +747,7 @@ def test_insights_shows_missed_call_percentages_and_separate_route_slice(tmp_pat
     assert re.search(r'Missed calls</span>\s*<strong>2\s*<small>\s*40\.0%'
                      r'\s+of known incoming calls ·\s*66\.7%\s+of receptionist transfers', page)
     assert re.search(r'Receptionist → voicemail</span>\s*'
-                     r'<span class="legend-value">1<small>20\.0%</small>', page)
+                     r'<span class="legend-value">1<small>25\.0%</small>', page)
     assert 'background: conic-gradient(' in page
     assert re.search(r'<div class="card-label">To receptionist</div>\s*'
                      r'<span class="card-number">3</span>', page)
