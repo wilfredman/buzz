@@ -234,7 +234,7 @@ def test_insights_estimates_missed_calls_and_voicemail_routes(tmp_path):
     ).get_data(as_text=True)) == dict(zip(
         ("Missed calls", "Autoattendant → voicemail", "Receptionist → voicemail",
          "Missed calls → voicemail", "Unclassified voicemail calls"),
-        ("0", "0", "1", "0", "0"),
+        ("1", "0", "1", "1", "0"),
     ))
     page = client.get("/insights?from_date=2026-12-21&to_date=2026-12-21").get_data(as_text=True)
     assert list(counts(page).values()) == ["0", "1", "1", "0", "4"]
@@ -319,6 +319,93 @@ def test_missed_calls_skip_ambiguous_transfers_and_use_each_leg_date(tmp_path):
         "Caller": "9055550100", "Receiving number": "unknown", "Calling/Receiving": "Calling",
     }))
     assert store.voicemail_route_metrics("", "").unclassified == 1
+
+
+def test_historical_receptionist_missed_calls_include_zero_duration_and_voicemail(tmp_path):
+    store = CallHistory(str(tmp_path))
+    store.save_business_lines(
+        {"Autoattendant": "9055550100", "Receptionist": "9055550101"},
+        {"number": "9055550100", "activation_date": "2026-04-27"},
+    )
+    store.import_csv(_call_csv(
+        {"Start time": "2026-Apr-26 10:00:00 EDT", "End time": "2026-Apr-26 10:01:00 EDT",
+         "Call duration": "00:00:00"},
+        {"Start time": "2026-Apr-26 10:00:30 EDT", "End time": "2026-Apr-26 10:01:00 EDT",
+         "Call duration": "00:00:00"},
+        {"Start time": "2026-Apr-26 11:00:00 EDT", "End time": "2026-Apr-26 11:01:00 EDT"},
+        {"Caller": "9055550100", "Receiving number": "voicemail", "Calling/Receiving": "Calling",
+         "Start time": "2026-Apr-26 11:00:00 EDT", "End time": "2026-Apr-26 11:01:00 EDT"},
+        {"Start time": "2026-Apr-26 12:00:00 EDT", "End time": "2026-Apr-26 12:01:00 EDT",
+         "Missed call": "Yes"},
+        {"Start time": "2026-Apr-26 13:00:00 EDT", "End time": "2026-Apr-26 13:01:00 EDT",
+         "Call duration": ""},
+        {"Start time": "2026-Apr-26 14:00:00 EDT", "End time": "2026-Apr-26 14:01:00 EDT",
+         "Call duration": "00:00:00"},
+        {"Start time": "2026-Apr-26 14:00:30 EDT", "End time": "2026-Apr-26 14:01:00 EDT"},
+        {"Start time": "2026-Apr-26 23:59:00 EDT", "End time": "2026-Apr-27 00:01:00 EDT",
+         "Call duration": "00:00:00"},
+        {"Caller": "9055550100", "Receiving number": "voicemail", "Calling/Receiving": "Calling",
+         "Start time": "2026-Apr-27 00:00:00 EDT", "End time": "2026-Apr-27 00:01:00 EDT"},
+        {"Start time": "2026-Apr-27 10:00:00 EDT", "End time": "2026-Apr-27 10:01:00 EDT",
+         "Call duration": "00:00:00"},
+        {"Start time": "2026-Apr-27 11:00:00 EDT", "End time": "2026-Apr-27 11:01:00 EDT"},
+        {"Caller": "9055550100", "Receiving number": "9055550101", "Calling/Receiving": "Calling",
+         "Start time": "2026-Apr-27 11:00:10 EDT", "End time": "2026-Apr-27 11:01:00 EDT",
+         "Call duration": "00:00:00"},
+    ))
+    earlier = store.voicemail_route_metrics("2026-04-26", "2026-04-26")
+    later = store.voicemail_route_metrics("2026-04-27", "2026-04-27")
+    assert earlier.missed == 3
+    assert earlier.missed_to_voicemail == 1
+    assert earlier.missed_by_day == {"2026-04-26": 3}
+    assert later.missed == 1
+    assert later.missed_to_voicemail == 1
+    assert later.receptionist == 1
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+    page = client.get("/insights?from_date=2026-04-26&to_date=2026-04-27").get_data(as_text=True)
+    assert re.search(r'Missed calls</span>\s*<span class="legend-value">4<small>50\.0%', page)
+    assert re.search(r'Missed calls</span>\s*<strong>4\s*<small>\s*50\.0%'
+                     r'\s+of known incoming calls ·\s*100\.0%\s+of receptionist transfers', page)
+    assert re.search(r'<tr><th scope="row">2026-04-26</th>\s*'
+                     r'<td>6</td>\s*<td>1</td>\s*<td>0</td>\s*<td>3</td>', page)
+    assert re.search(r'<tr><th scope="row">2026-04-27</th>\s*'
+                     r'<td>2</td>\s*<td>1</td>\s*<td>2</td>\s*<td>1</td>', page)
+    store.save_business_lines({"Fax": "9055550103"})
+    assert store.voicemail_route_metrics("2026-04-26", "2026-04-26").missed == 3
+    historical_only = client.get(
+        "/insights?from_date=2026-04-26&to_date=2026-04-26"
+    ).get_data(as_text=True)
+    assert re.search(r'Missed calls</span>\s*<span class="legend-value">3<small>50\.0%',
+                     historical_only)
+    assert re.search(r'Missed calls</span>\s*<strong>3\s*<small>\s*50\.0%'
+                     r'\s+of known incoming calls ·\s*receptionist transfers not configured',
+                     historical_only)
+    assert re.search(r'<tr><th scope="row">2026-04-26</th>\s*'
+                     r'<td>6</td>\s*<td>1</td>\s*<td>Not configured</td>\s*<td>3</td>',
+                     historical_only)
+
+
+def test_historical_missed_calls_ignore_ambiguous_voicemail_and_self_calls(tmp_path):
+    store = CallHistory(str(tmp_path))
+    store.save_business_lines(
+        {"Fax": "9055550103"},
+        {"number": "9055550100", "activation_date": "2026-04-27"},
+    )
+    store.import_csv(_call_csv(
+        {"Start time": "2026-Apr-26 10:00:00 EDT", "End time": "2026-Apr-26 10:01:00 EDT",
+         "Call duration": "00:00:00"},
+        {"Caller": "4165550102", "Start time": "2026-Apr-26 10:00:00 EDT",
+         "End time": "2026-Apr-26 10:01:00 EDT"},
+        {"Caller": "9055550100", "Receiving number": "voicemail", "Calling/Receiving": "Calling",
+         "Start time": "2026-Apr-26 10:00:00 EDT", "End time": "2026-Apr-26 10:01:00 EDT"},
+        {"Caller": "9055550100", "Start time": "2026-Apr-26 11:00:00 EDT",
+         "End time": "2026-Apr-26 11:01:00 EDT", "Call duration": "00:00:00"},
+    ))
+    metrics = store.voicemail_route_metrics("2026-04-26", "2026-04-26")
+    assert metrics.missed == 1
+    assert metrics.missed_to_voicemail == 0
+    assert metrics.unclassified == 1
+    assert store.historical_incoming_calls("2026-04-26", "2026-04-26") == 2
 
 
 def test_insights_shows_missed_call_percentages_and_separate_route_slice(tmp_path):
@@ -570,7 +657,8 @@ def test_historical_receptionist_metrics_use_activation_date(tmp_path):
     assert store.historical_incoming_calls() == 2
     assert store.autoattendant_metrics() == (1, 1)
     page = client.get("/insights?from_date=2026-04-26&to_date=2026-04-27").get_data(as_text=True)
-    assert re.search(r'Previous receptionist line</span>\s*<span class="legend-value">2', page)
+    assert re.search(r'Previous receptionist line \(not identified as missed\)</span>\s*'
+                     r'<span class="legend-value">2', page)
     assert re.search(r'Autoattendant only</span>\s*<span class="legend-value">1', page)
     assert re.search(r'Autoattendant → receptionist \(not identified as missed\)</span>\s*'
                      r'<span class="legend-value">1', page)

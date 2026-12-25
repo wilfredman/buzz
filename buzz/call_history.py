@@ -73,6 +73,8 @@ class _CallGroup:
 class VoicemailRouteMetrics:
     missed: int | None
     missed_by_day: dict[str, int] | None
+    missed_historical: int | None
+    missed_transferred: int | None
     autoattendant: int | None
     receptionist: int | None
     missed_to_voicemail: int | None
@@ -485,6 +487,7 @@ class CallHistory:
             incoming: dict[tuple[str, str, str], _CallGroup] = {}
             voicemail: dict[tuple[str, str, str], _CallGroup] = {}
             transfers: dict[tuple[str, str, str], set[str]] = {}
+            historical_durations: dict[tuple[str, str, str], set[str]] = {}
             for caller, receiving, start, encoded in rows:
                 data = json.loads(encoded)
                 end = call_timestamp(data["End time"]).isoformat(sep=" ")
@@ -496,6 +499,8 @@ class CallHistory:
                     groups = incoming
                     if data["Calling/Receiving"] == "Calling":
                         transfers.setdefault(key, set()).add(data["Call duration"])
+                    elif historical and receiving == historical and caller != historical:
+                        historical_durations.setdefault(key, set()).add(data["Call duration"])
                 else:
                     key = (caller, "", end)
                     groups = voicemail
@@ -534,17 +539,10 @@ class CallHistory:
         }
 
         candidates: dict[tuple[str, str, str], set[tuple[str, str, str]]] = {}
-        owners: dict[tuple[str, str, str], str] = {}
+        owners: dict[tuple[tuple[str, str, str], tuple[str, str, str]], str] = {}
         for key, group in voicemail.items():
             caller = key[0]
-            before_activation = bool(activation_date and group.start[:10] < activation_date)
-            if before_activation and historical and caller == historical:
-                owners[key] = "receptionist"
-            elif caller == receptionist and receptionist:
-                owners[key] = "receptionist"
-            elif caller == autoattendant and autoattendant and not before_activation:
-                owners[key] = "autoattendant"
-            else:
+            if not caller or caller not in (historical, receptionist, autoattendant):
                 continue
             matches = set()
             for start in group.starts:
@@ -553,15 +551,33 @@ class CallHistory:
                 candidate for candidate in ends.get((caller, group.end), set())
                 if incoming[candidate].start <= group.start <= incoming[candidate].end
             )
-            candidates[key] = matches
+            for candidate in matches:
+                before_activation = bool(
+                    activation_date and incoming[candidate].start[:10] < activation_date
+                )
+                if caller == historical and candidate in historical_durations and before_activation:
+                    owners[key, candidate] = "receptionist"
+                elif caller == receptionist and receptionist:
+                    owners[key, candidate] = "receptionist"
+                elif caller == autoattendant and autoattendant and not before_activation:
+                    owners[key, candidate] = "autoattendant"
+            candidates[key] = {candidate for candidate in matches if (key, candidate) in owners}
 
         match_counts: Counter[tuple[str, str, str]] = Counter(
             candidate for matches in candidates.values() for candidate in matches
         )
-        missed_roots = {
+        missed_transferred_roots = {
             roots_by_transfer[key] for key, durations in transfers.items()
             if key in roots_by_transfer
             and all(re.fullmatch(r"0+:00:00", duration) for duration in durations)
+        }
+        historical_roots = {
+            key for key in historical_durations
+            if incoming[key].start[:10] < activation_date
+        }
+        missed_historical_roots = {
+            key for key in historical_roots
+            if all(re.fullmatch(r"0+:00:00", duration) for duration in historical_durations[key])
         }
         auto_count = reception_count = missed_to_voicemail = unclassified = 0
         for key, group in voicemail.items():
@@ -572,27 +588,37 @@ class CallHistory:
                 continue
             match_key = next(iter(matches))
             root = roots_by_transfer.get(match_key)
-            if root is not None and owners[key] == "receptionist":
-                missed_roots.add(root)
+            owner = owners[key, match_key]
+            historical_match = match_key in historical_roots and owner == "receptionist"
+            if historical_match:
+                missed_historical_roots.add(match_key)
+            if root is not None and owner == "receptionist":
+                missed_transferred_roots.add(root)
             if not in_range(group.start):
                 continue
-            if owners[key] == "autoattendant":
+            if owner == "autoattendant":
                 auto_count += 1
             else:
                 reception_count += 1
-            missed_to_voicemail += int(root is not None and owners[key] == "receptionist")
+            missed_to_voicemail += int(historical_match or (root is not None and owner == "receptionist"))
 
+        missed_roots = missed_historical_roots | missed_transferred_roots
+        configured = bool(historical or (autoattendant and receptionist))
         missed_by_day = (
             Counter(incoming[root].start[:10] for root in missed_roots
                     if in_range(incoming[root].start))
-            if autoattendant and receptionist else None
+            if configured else None
         )
         return VoicemailRouteMetrics(
             missed=sum(missed_by_day.values()) if missed_by_day is not None else None,
             missed_by_day=missed_by_day,
+            missed_historical=(sum(in_range(incoming[root].start) for root in missed_historical_roots)
+                               if historical else None),
+            missed_transferred=(sum(in_range(incoming[root].start) for root in missed_transferred_roots)
+                                if autoattendant and receptionist else None),
             autoattendant=auto_count if autoattendant else None,
             receptionist=reception_count if receptionist or historical else None,
-            missed_to_voicemail=missed_to_voicemail if autoattendant and receptionist else None,
+            missed_to_voicemail=missed_to_voicemail if configured else None,
             unclassified=unclassified,
         )
 

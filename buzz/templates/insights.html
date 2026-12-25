@@ -207,9 +207,10 @@
       </details>
       <p class="note">Series overlap and must not be added. Voicemail counts include possible message
         access and use the voicemail record's date; other series use the incoming call's date.
-        Autoattendant includes calls transferred to reception. Autoattendant and missed-call
-        series require both current lines. Zero means no matching imported records, not necessarily
-        no calls. Monthly values cover only the selected dates.
+        Autoattendant includes calls transferred to reception and requires both current lines.
+        Missed-call counts may be partial when historical or current lines are not configured.
+        Zero means no matching imported records, not necessarily no calls. Monthly values cover
+        only the selected dates.
         {% if trend.partial %}Known incoming calls are partial because not all current and historical lines are configured.{% endif %}</p>
       {% endif %}
     </section>
@@ -241,8 +242,8 @@
         <p class="note">This is a partial total because not all current and historical lines are configured.</p>
         {% endif %}
         {% if missed_chart_available %}
-        <p class="note">Missed calls are a subset of receptionist transfers; the remaining transfers
-          are not necessarily confirmed as answered.</p>
+        <p class="note">Missed calls are separated from previous-line calls and receptionist transfers;
+          the remaining calls are not necessarily confirmed as answered.</p>
         {% elif auto is not none %}
         <p class="note">Missed calls cannot be shown separately because the estimates could not be reconciled.</p>
         {% endif %}
@@ -286,17 +287,19 @@
             <small>
               {% if route_total %}{{ "%.1f"|format(count * 100 / route_total) }}%{% else %}N/A{% endif %}
               of known incoming calls ·
-              {% if auto[1] %}{{ "%.1f"|format(count * 100 / auto[1]) }}%{% else %}N/A{% endif %}
-              of receptionist transfers
+              {% if auto is none %}receptionist transfers not configured
+              {% else %}{% if auto[1] %}{{ "%.1f"|format(voicemail_routes.missed_transferred * 100 / auto[1]) }}%{% else %}N/A{% endif %}
+              of receptionist transfers missed{% endif %}
             </small>
             {% endif %}
           </strong></div>
         {% endfor %}
       </div>
-      <p class="note">Missed calls are estimated autoattendant calls transferred to the receptionist
-        that reach voicemail or have a zero-duration receptionist leg. Direct receptionist calls
-        are excluded. The CDR missed-call flag is not used. Configure both lines to count missed
-        calls. Missing durations alone do not establish a missed call. Matches use displayed times
+      <p class="note">Missed calls include previous receptionist-line calls before activation and
+        autoattendant calls transferred to the receptionist that reach voicemail or have a
+        zero-duration receptionist leg. Direct current receptionist calls are excluded.
+        Counts may be partial if historical or current lines are not configured. The CDR
+        missed-call flag is not used. Missing durations alone do not establish a missed call. Matches use displayed times
         and may be ambiguous; incomplete imports can affect all counts. Unclassified calls may
         include voicemail access, missing records or ambiguous matches. Missed calls use the
         incoming record's date; voicemail routes use the voicemail record's date, which can differ.</p>

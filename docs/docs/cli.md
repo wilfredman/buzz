@@ -486,8 +486,9 @@ monthly counts for known incoming calls, voicemail calls, all calls reaching the
 autoattendant (including transfers), and missed calls. The series overlap and
 must not be added. Monthly buckets include only the selected dates. Zero means
 no matching imported records, not guaranteed call coverage; unconfigured series
-are unavailable rather than zero. The autoattendant and missed-call series
-require both current business lines. Known incoming counts are partial when
+are unavailable rather than zero. The autoattendant series requires both
+current business lines; missed-call counts may be partial when current or
+historical lines are not configured. Known incoming counts are partial when
 current or historical lines are not configured. The daily graph supports up to
 3,660 days and the monthly graph up to 1,200 months; select a shorter range if
 needed. Use **Show trend data** for exact values.
@@ -498,17 +499,19 @@ not prove a message was left. The
 voicemail-call and transcript counts are separate and must not be added.
 Insights also estimates missed incoming calls and voicemail routes from the
 autoattendant and receptionist, including how many matched routes were missed.
-Missed calls are autoattendant calls transferred to the receptionist that reach
-voicemail or have a zero-duration receptionist leg. Direct receptionist calls
-are excluded; the CDR missed-call flag is not used. Both the autoattendant and
-receptionist numbers must be configured. An unavailable duration alone does
-not establish a missed call. Incoming records are grouped by caller,
+Missed calls include calls to the previous receptionist line before activation
+and autoattendant calls transferred to the receptionist that reach voicemail
+or have a zero-duration receptionist leg. Direct current receptionist calls
+are excluded; the CDR missed-call flag is not used. Configure the previous
+line and activation date for historical counts, and both current lines for
+transferred calls. An unavailable or conflicting duration alone does not
+establish a missed call. Incoming records are grouped by caller,
 receiving line and displayed end time, and transfers are matched by end time.
-The incoming-routes chart separates missed calls from the remaining receptionist
-transfers without double-counting; the remaining transfers are not necessarily
-confirmed as answered. Missed-call percentages use known incoming calls and
-receptionist transfers as denominators. A percentage is unavailable when its
-denominator is zero.
+The incoming-routes chart separates missed calls from previous-line calls and
+receptionist transfers without double-counting; remaining calls are not
+necessarily confirmed as answered. The missed-call percentages use known
+incoming calls and, for transferred missed calls, receptionist transfers as
+denominators. A percentage is unavailable when its denominator is zero.
 A voicemail leg is matched to an incoming or transfer record for the same line
 using a shared displayed start time, or a shared end time with compatible
 ordering. Only unambiguous one-to-one matches

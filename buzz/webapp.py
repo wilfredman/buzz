@@ -1125,21 +1125,33 @@ def create_app(
         timelines = call_history.recent_autoattendant_calls(date_from, date_to)
         route_parts = []
         missed = voicemail_routes.missed
+        missed_historical = voicemail_routes.missed_historical
+        missed_transferred = voicemail_routes.missed_transferred
         missed_chart_available = (
-            auto is not None and missed is not None and 0 <= missed <= auto[1]
+            missed is not None
+            and ((historical is None and missed_historical is None)
+                 or (historical is not None and missed_historical is not None
+                     and 0 <= missed_historical <= historical))
+            and ((auto is None and missed_transferred is None)
+                 or (auto is not None and missed_transferred is not None
+                     and 0 <= missed_transferred <= auto[1]))
+            and missed == (missed_historical or 0) + (missed_transferred or 0)
         )
         if historical is not None:
-            route_parts.append(("Previous receptionist line", historical, "#f7c77f"))
+            if missed_chart_available and missed_historical is not None:
+                route_parts.append(("Previous receptionist line (not identified as missed)",
+                                    historical - missed_historical, "#f7c77f"))
+            else:
+                route_parts.append(("Previous receptionist line", historical, "#f7c77f"))
         if auto is not None:
             route_parts.append(("Autoattendant only", auto[0], "#62dbc0"))
-            if missed is not None and missed_chart_available:
-                route_parts.extend((
-                    ("Autoattendant → receptionist (not identified as missed)",
-                     auto[1] - missed, "#8fb7ff"),
-                    ("Missed calls", missed, "#f18f9b"),
-                ))
+            if missed_transferred is not None and missed_chart_available:
+                route_parts.append(("Autoattendant → receptionist (not identified as missed)",
+                                    auto[1] - missed_transferred, "#8fb7ff"))
             else:
                 route_parts.append(("Autoattendant → receptionist", auto[1], "#8fb7ff"))
+        if missed is not None and missed_chart_available:
+            route_parts.append(("Missed calls", missed, "#f18f9b"))
         route_total = sum(part[1] for part in route_parts)
         slices = []
         position = 0.0
