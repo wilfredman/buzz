@@ -246,6 +246,141 @@ def test_insights_estimates_missed_calls_and_voicemail_routes(tmp_path):
     assert list(counts(page).values()) == ["Not configured", "Not configured", "6"]
 
 
+def test_call_distribution_counts_each_route_once(tmp_path):
+    store = CallHistory(str(tmp_path))
+    store.save_business_lines(
+        {"Autoattendant": "9055550100", "Receptionist": "9055550101", "Fax": "9055550103"},
+        {"number": "9055550102", "activation_date": "2026-12-20"},
+    )
+    root = {"Caller": "4165550100", "Receiving number": "9055550100"}
+    transfer = {"Caller": "9055550100", "Receiving number": "9055550101",
+                "Calling/Receiving": "Calling"}
+    voicemail = {"Receiving number": "voicemail", "Calling/Receiving": "Calling"}
+    records = []
+    for hour, duration in [(10, "00:00:30"), (11, "00:00:00"), (12, "00:00:30"), (13, "")]:
+        start = f"2026-Dec-21 {hour}:00:00 EST"
+        leg_start = f"2026-Dec-21 {hour}:00:10 EST"
+        end = f"2026-Dec-21 {hour}:01:00 EST"
+        records.extend([
+            {**root, "Start time": start, "End time": end},
+            {**transfer, "Start time": leg_start, "End time": end, "Call duration": duration},
+            {"Caller": root["Caller"], "Receiving number": transfer["Receiving number"],
+             "Start time": leg_start, "End time": end},
+        ])
+        if hour == 12:
+            records.append({**voicemail, "Caller": "9055550101",
+                            "Start time": leg_start, "End time": end})
+    records.extend([
+        root,
+        {**root, "Start time": "2026-Dec-21 14:00:00 EST",
+         "End time": "2026-Dec-21 14:01:00 EST"},
+        {**voicemail, "Caller": "9055550100", "Start time": "2026-Dec-21 14:00:30 EST",
+         "End time": "2026-Dec-21 14:01:00 EST"},
+        {"Receiving number": "9055550103", "Start time": "2026-Dec-21 15:00:00 EST",
+         "End time": "2026-Dec-21 15:01:00 EST"},
+        {"Receiving number": "9055550102", "Start time": "2026-Dec-19 15:00:00 EST",
+         "End time": "2026-Dec-19 15:01:00 EST"},
+        {"Receiving number": "9055550104", "Start time": "2026-Dec-21 16:00:00 EST",
+         "End time": "2026-Dec-21 16:01:00 EST"},
+        {"Caller": "9055550101", "Receiving number": "4165550103",
+         "Calling/Receiving": "Calling", "Start time": "2026-Dec-21 17:00:00 EST",
+         "End time": "2026-Dec-21 17:01:00 EST"},
+        {"Caller": "9055550103", "Receiving number": "4165550103",
+         "Calling/Receiving": "Calling", "Start time": "2026-Dec-21 18:00:00 EST",
+         "End time": "2026-Dec-21 18:01:00 EST"},
+        {"Caller": "9055550103", "Receiving number": "4165550103",
+         "Calling/Receiving": "Receiving", "Start time": "2026-Dec-21 18:00:00 EST",
+         "End time": "2026-Dec-21 18:01:00 EST"},
+        {**root, "Start time": "2026-Dec-21 19:00:00 EST",
+         "End time": "2026-Dec-21 19:01:00 EST"},
+        {**transfer, "Start time": "2026-Dec-21 19:00:10 EST",
+         "End time": "2026-Dec-21 19:01:00 EST", "Call duration": "00:00:00"},
+        {**transfer, "Start time": "2026-Dec-21 19:00:10 EST",
+         "End time": "2026-Dec-21 19:01:00 EST", "Call duration": "00:00:30"},
+    ])
+    store.import_csv(_call_csv(*records))
+    result = store.call_distribution("2026-12-19", "2026-12-21")
+    assert result.counts == {
+        "Outgoing": 2,
+        "Autoattendant only": 1,
+        "Autoattendant → voicemail": 1,
+        "Receptionist · positive duration": 1,
+        "Receptionist · missed without matched voicemail": 1,
+        "Receptionist → voicemail": 1,
+        "Receptionist · outcome unknown": 2,
+        "Incoming · route unknown": 0,
+        "Incoming · fax line": 1,
+        "Incoming · previous receptionist line": 1,
+        "Incoming · other or unconfigured": 1,
+    }
+    assert result.unmatched_transfers == result.unmatched_voicemails == 0
+
+
+def test_call_distribution_leaves_ambiguous_voicemail_outcomes_unknown(tmp_path):
+    store = CallHistory(str(tmp_path))
+    store.save_business_lines({"Autoattendant": "9055550100", "Receptionist": "9055550101"})
+    root = {"Receiving number": "9055550100", "Start time": "2026-Dec-21 10:00:00 EST"}
+    transfer = {"Caller": "9055550100", "Receiving number": "9055550101",
+                "Calling/Receiving": "Calling", "Start time": "2026-Dec-21 10:00:20 EST"}
+    store.import_csv(_call_csv(
+        {**root, "Caller": "4165550101", "End time": "2026-Dec-21 10:01:00 EST"},
+        {**transfer, "End time": "2026-Dec-21 10:01:00 EST"},
+        {**root, "Caller": "4165550102", "End time": "2026-Dec-21 10:02:00 EST"},
+        {**transfer, "End time": "2026-Dec-21 10:02:00 EST"},
+        {"Caller": "9055550101", "Receiving number": "voicemail", "Calling/Receiving": "Calling",
+         "Start time": "2026-Dec-21 10:00:20 EST", "End time": "2026-Dec-21 10:03:00 EST"},
+    ))
+    result = store.call_distribution("2026-12-21", "2026-12-21")
+    assert result.counts["Receptionist · outcome unknown"] == 2
+    assert result.counts["Receptionist · positive duration"] == 0
+    assert result.unmatched_voicemails == 1
+
+
+def test_call_distribution_uses_incoming_date_and_does_not_guess_ambiguous_routes(tmp_path):
+    store = CallHistory(str(tmp_path))
+    store.save_business_lines({"Autoattendant": "9055550100", "Receptionist": "9055550101"})
+    store.import_csv(_call_csv(
+        {"Caller": "4165550101", "Start time": "2026-Dec-21 23:59:00 EST",
+         "End time": "2026-Dec-22 00:01:00 EST"},
+        {"Caller": "9055550100", "Receiving number": "9055550101",
+         "Calling/Receiving": "Calling", "Start time": "2026-Dec-22 00:00:10 EST",
+         "End time": "2026-Dec-22 00:01:00 EST"},
+        {"Caller": "9055550101", "Receiving number": "voicemail",
+         "Calling/Receiving": "Calling", "Start time": "2026-Dec-22 00:00:10 EST",
+         "End time": "2026-Dec-22 00:01:00 EST"},
+        {"Caller": "4165550102", "Start time": "2026-Dec-21 10:00:00 EST",
+         "End time": "2026-Dec-21 10:01:00 EST"},
+        {"Caller": "4165550103", "Start time": "2026-Dec-21 10:00:00 EST",
+         "End time": "2026-Dec-21 10:01:00 EST"},
+        {"Caller": "9055550100", "Receiving number": "9055550101",
+         "Calling/Receiving": "Calling", "Start time": "2026-Dec-21 10:00:20 EST",
+         "End time": "2026-Dec-21 10:01:00 EST"},
+    ))
+    first = store.call_distribution("2026-12-21", "2026-12-21")
+    second = store.call_distribution("2026-12-22", "2026-12-22")
+    assert first.counts["Receptionist → voicemail"] == 1
+    assert first.counts["Incoming · route unknown"] == 2
+    assert first.unmatched_transfers == 1
+    assert sum(second.counts.values()) == 0
+
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+    page = client.get("/insights?from_date=2026-12-21&to_date=2026-12-21").get_data(as_text=True)
+    assert '<h2>All calls</h2>' in page
+    assert 'aria-label="3 estimated calls across incoming and outgoing routes"' in page
+    assert re.search(r'Receptionist → voicemail</span>\s*<span class="legend-value">1', page)
+    assert "Missed receptionist transfers: 1" in " ".join(page.split())
+    assert "positive duration does not confirm" in " ".join(page.split())
+
+
+def test_call_distribution_marks_unconfigured_routes(tmp_path):
+    store = CallHistory(str(tmp_path))
+    store.import_csv(_call_csv({}))
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+    page = client.get("/insights?from_date=2026-12-21&to_date=2026-12-21").get_data(as_text=True)
+    assert re.search(r'Autoattendant only</span>\s*<span class="legend-value">\s*Not configured', page)
+    assert re.search(r'Incoming · other or unconfigured</span>\s*<span class="legend-value">1', page)
+
+
 def test_insights_receptionist_transfer_outcomes_use_incoming_date(tmp_path):
     store = CallHistory(str(tmp_path))
     store.save_business_lines(
@@ -528,15 +663,16 @@ def test_insights_shows_missed_call_percentages_and_separate_route_slice(tmp_pat
     ))
     client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
     page = client.get("/insights?from_date=2026-12-19&to_date=2026-12-21").get_data(as_text=True)
-    assert 'aria-label="5 estimated calls across the listed routes"' in page
+    assert 'aria-label="5 estimated calls across incoming and outgoing routes"' in page
     assert re.search(r'Missed calls</span>\s*<span class="legend-value">2'
                      r'<small>40\.0%</small>', page)
     assert re.search(r'receptionist \(not identified as missed\)</span>\s*'
                      r'<span class="legend-value">1<small>20\.0%</small>', page)
     assert re.search(r'Missed calls</span>\s*<strong>2\s*<small>\s*40\.0%'
                      r'\s+of known incoming calls ·\s*66\.7%\s+of receptionist transfers', page)
-    assert 'background: conic-gradient(#f7c77f 0.0000% 20.0000%, ' in page
-    assert '#f18f9b 60.0000% 100.0000%)' in page
+    assert re.search(r'Receptionist → voicemail</span>\s*'
+                     r'<span class="legend-value">1<small>20\.0%</small>', page)
+    assert 'background: conic-gradient(' in page
     assert re.search(r'<div class="card-label">To receptionist</div>\s*'
                      r'<span class="card-number">3</span>', page)
 

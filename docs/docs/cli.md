@@ -481,7 +481,26 @@ or audio files.
 
 Use **Insights** beside Metrics for visual call-route, voicemail, fax and
 transcript counts over an inclusive date range; it defaults to the current
-month through today. The incoming call trends graph switches between daily and
+month through today. The **All calls** pie separates outgoing calls from
+incoming autoattendant-only calls, autoattendant voicemail, receptionist
+transfers with a positive duration, missed transfers without matched voicemail,
+and receptionist voicemail. Uncertain routes and receptionist outcomes, fax
+calls, previous-line calls and other incoming calls have separate slices.
+Voicemail slices are part of incoming calls, not additional calls. Positive
+duration does not confirm that the receptionist answered; missing or conflicting
+durations and ambiguous matches are shown as unknown. Unmatched transfer and
+voicemail legs are reported separately and excluded from the pie because they
+cannot reliably be counted as independent calls.
+Outgoing records with the same caller, recipient and displayed end time count
+once; known autoattendant-to-receptionist transfers, voicemail legs and
+self-calls are excluded. Unconfigured lines may prevent transfer identification.
+Unmatched legs use the leg's own start date. The pie uses the
+earliest incoming or outgoing leg's date, even if a later leg occurs on another
+day. Line configuration, incomplete imports, ambiguous matches and grouping
+can affect these estimates.
+Expand **Other statistics and trends** for the remaining statistics; their
+grouping and matching rules can differ from the pie. The incoming call trends
+graph switches between daily and
 monthly counts for known incoming calls, voicemail calls, all calls reaching the
 autoattendant (including transfers), and missed calls. The series overlap and
 must not be added. Monthly buckets include only the selected dates. Zero means
@@ -516,7 +535,7 @@ line and activation date for historical counts, and both current lines for
 transferred calls. An unavailable or conflicting duration alone does not
 establish a missed call. Incoming records are grouped by caller,
 receiving line and displayed end time, and transfers are matched by end time.
-The incoming-routes chart separates missed calls from previous-line calls and
+The detailed incoming-route breakdown separates missed calls from previous-line calls and
 receptionist transfers without double-counting; remaining calls are not
 necessarily confirmed as answered. The missed-call percentages use known
 incoming calls and, for transferred missed calls, receptionist transfers as

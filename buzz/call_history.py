@@ -89,6 +89,13 @@ class DailyCallMetrics:
     voicemail: dict[str, int]
 
 
+@dataclass(frozen=True)
+class CallDistribution:
+    counts: dict[str, int]
+    unmatched_transfers: int
+    unmatched_voicemails: int
+
+
 def phone_number(value: str) -> str:
     value = value.strip()
     if not re.fullmatch(r"\+?[0-9\s().-]+", value):
@@ -629,6 +636,201 @@ class CallHistory:
                 if autoattendant and receptionist else None
             ),
             unclassified=unclassified,
+        )
+
+    def call_distribution(self, date_from: str, date_to: str) -> CallDistribution:
+        with closing(self._connect()) as db:
+            autoattendant, receptionist, activation_date = self._autoattendant_settings(db)
+            lines = self.business_lines()
+            history = self.historical_business_line()
+            rows = db.execute(
+                "SELECT caller_number, receiving_number, start_time, data FROM calls"
+            ).fetchall()
+
+        incoming: dict[tuple[str, str, str], _CallGroup] = {}
+        outgoing: dict[tuple[str, str, str], _CallGroup] = {}
+        voicemail: dict[tuple[str, str, str], _CallGroup] = {}
+        durations: dict[tuple[str, str, str], set[str]] = {}
+        for caller, receiving, start, encoded in rows:
+            data = json.loads(encoded)
+            caller = caller or data["Caller"].strip().casefold()
+            receiving = receiving or data["Receiving number"].strip().casefold()
+            if caller and caller == receiving:
+                continue
+            end = call_timestamp(data["End time"]).isoformat(sep=" ")
+            key = (caller, receiving, end)
+            if data["Calling/Receiving"] == "Receiving":
+                groups = incoming
+            elif receiving == "voicemail":
+                groups = voicemail
+            else:
+                groups = outgoing
+                durations.setdefault(key, set()).add(data["Call duration"])
+            group = groups.get(key)
+            if group is None:
+                groups[key] = _CallGroup(start, {start}, end)
+            else:
+                group.start = min(group.start, start)
+                group.starts.add(start)
+
+        def in_range(start: str) -> bool:
+            return (not date_from or start[:10] >= date_from) and (
+                not date_to or start[:10] <= date_to
+            )
+
+        auto_roots = {
+            key for key, group in incoming.items()
+            if autoattendant and key[1] == autoattendant
+            and (not activation_date or group.start[:10] >= activation_date)
+        }
+        transfers = {
+            key for key in outgoing
+            if autoattendant and receptionist and key[:2] == (autoattendant, receptionist)
+        }
+        roots_by_end: dict[str, set[tuple[str, str, str]]] = {}
+        roots_by_caller_end: dict[tuple[str, str], set[tuple[str, str, str]]] = {}
+        for root in auto_roots:
+            roots_by_end.setdefault(root[2], set()).add(root)
+            roots_by_caller_end.setdefault((root[0], root[2]), set()).add(root)
+        transfer_candidates = {
+            transfer: {
+                root for root in roots_by_end.get(transfer[2], set())
+                if incoming[root].start <= outgoing[transfer].start <= incoming[root].end
+            }
+            for transfer in transfers
+        }
+        root_candidates: dict[tuple[str, str, str], set[tuple[str, str, str]]] = {
+            root: set() for root in auto_roots
+        }
+        for transfer, roots in transfer_candidates.items():
+            for root in roots:
+                root_candidates[root].add(transfer)
+        linked_transfers = {
+            transfer: next(iter(roots))
+            for transfer, roots in transfer_candidates.items()
+            if len(roots) == 1 and len(root_candidates[next(iter(roots))]) == 1
+        }
+        linked_roots = {root: transfer for transfer, root in linked_transfers.items()}
+
+        # A receiving leg for a transferred call is not a second incoming call.
+        duplicate_incoming = set(incoming) & set(outgoing)
+        if receptionist:
+            for key, group in incoming.items():
+                if key[1] != receptionist:
+                    continue
+                if any(
+                    root[0] == key[0] and root[2] == key[2]
+                    and incoming[root].start <= group.start <= incoming[root].end
+                    and root_candidates[root]
+                    for root in roots_by_caller_end.get((key[0], key[2]), set())
+                ):
+                    duplicate_incoming.add(key)
+
+        targets = {root: (root, incoming[root]) for root in auto_roots}
+        targets.update({
+            transfer: (root, outgoing[transfer])
+            for transfer, root in linked_transfers.items()
+        })
+        target_starts: dict[tuple[str, str], set[tuple[str, str, str]]] = {}
+        target_ends: dict[tuple[str, str], set[tuple[str, str, str]]] = {}
+        for target, (_, group) in targets.items():
+            for start in group.starts:
+                target_starts.setdefault((target[1], start), set()).add(target)
+            target_ends.setdefault((target[1], group.end), set()).add(target)
+        voicemail_candidates = {}
+        for key, group in voicemail.items():
+            matches = set()
+            for start in group.starts:
+                matches.update(target_starts.get((key[0], start), set()))
+            matches.update(
+                target for target in target_ends.get((key[0], group.end), set())
+                if targets[target][1].start <= group.start <= targets[target][1].end
+            )
+            voicemail_candidates[key] = matches
+        target_counts = Counter(
+            target for matches in voicemail_candidates.values() for target in matches
+        )
+        voicemail_by_root: dict[
+            tuple[str, str, str], list[tuple[tuple[str, str, str], tuple[str, str, str]]]
+        ] = {}
+        uncertain_voicemail_roots = set()
+        unmatched_voicemails = 0
+        for key, matches in voicemail_candidates.items():
+            if len(matches) == 1 and target_counts[next(iter(matches))] == 1:
+                target = next(iter(matches))
+                voicemail_by_root.setdefault(targets[target][0], []).append((key, target))
+            else:
+                uncertain_voicemail_roots.update(targets[target][0] for target in matches)
+                unmatched_voicemails += int(in_range(voicemail[key].start))
+        matched_voicemail = {}
+        for root, matches in voicemail_by_root.items():
+            if len(matches) == 1:
+                matched_voicemail[root] = matches[0][1]
+            else:
+                uncertain_voicemail_roots.add(root)
+                unmatched_voicemails += sum(in_range(voicemail[key].start) for key, _ in matches)
+
+        counts = {
+            "Outgoing": 0,
+            "Autoattendant only": 0,
+            "Autoattendant → voicemail": 0,
+            "Receptionist · positive duration": 0,
+            "Receptionist · missed without matched voicemail": 0,
+            "Receptionist → voicemail": 0,
+            "Receptionist · outcome unknown": 0,
+            "Incoming · route unknown": 0,
+            "Incoming · fax line": 0,
+            "Incoming · previous receptionist line": 0,
+            "Incoming · other or unconfigured": 0,
+        }
+        counts["Outgoing"] = sum(
+            in_range(group.start) for key, group in outgoing.items() if key not in transfers
+        )
+        for root, group in incoming.items():
+            if root in duplicate_incoming or not in_range(group.start):
+                continue
+            if root in auto_roots:
+                transfer = linked_roots.get(root)
+                vm_target = matched_voicemail.get(root)
+                if (root_candidates[root] and transfer is None) or (
+                    transfer is not None and vm_target == root
+                ):
+                    label = "Incoming · route unknown"
+                elif root in uncertain_voicemail_roots:
+                    label = ("Receptionist · outcome unknown" if transfer is not None
+                             else "Incoming · route unknown")
+                elif transfer is None:
+                    if not receptionist:
+                        label = "Incoming · route unknown"
+                    else:
+                        label = "Autoattendant → voicemail" if vm_target else "Autoattendant only"
+                elif vm_target == transfer:
+                    label = "Receptionist → voicemail"
+                else:
+                    values = durations[transfer]
+                    if len(values) != 1:
+                        label = "Receptionist · outcome unknown"
+                    else:
+                        duration = next(iter(values))
+                        if not re.fullmatch(r"\d+:[0-5]\d:[0-5]\d", duration):
+                            label = "Receptionist · outcome unknown"
+                        elif not any(char in "123456789" for char in duration):
+                            label = "Receptionist · missed without matched voicemail"
+                        else:
+                            label = "Receptionist · positive duration"
+            elif history and root[1] == history["number"] and group.start[:10] < activation_date:
+                label = "Incoming · previous receptionist line"
+            elif lines.get("Fax") and root[1] == lines["Fax"]:
+                label = "Incoming · fax line"
+            else:
+                label = "Incoming · other or unconfigured"
+            counts[label] += 1
+        return CallDistribution(
+            counts=counts,
+            unmatched_transfers=sum(
+                in_range(outgoing[key].start) for key in transfers if key not in linked_transfers
+            ),
+            unmatched_voicemails=unmatched_voicemails,
         )
 
     def fax_metrics(self, date_from: str = "", date_to: str = "") -> tuple[int, int] | None:

@@ -1114,6 +1114,36 @@ def create_app(
         historical = call_history.historical_incoming_calls(date_from, date_to)
         voicemail_calls, _ = call_history.voicemail_call_metrics(None, date_from, date_to)
         voicemail_routes = call_history.voicemail_route_metrics(date_from, date_to)
+        distribution = call_history.call_distribution(date_from, date_to)
+        distribution_colors = {
+            "Outgoing": "#8fb7ff",
+            "Autoattendant only": "#62dbc0",
+            "Autoattendant → voicemail": "#3fae91",
+            "Receptionist · positive duration": "#a9c7ff",
+            "Receptionist · missed without matched voicemail": "#f18f9b",
+            "Receptionist → voicemail": "#e36c83",
+            "Receptionist · outcome unknown": "#d2b4ff",
+            "Incoming · route unknown": "#af96d2",
+            "Incoming · fax line": "#cbb1fb",
+            "Incoming · previous receptionist line": "#f7c77f",
+            "Incoming · other or unconfigured": "#a7bbc6",
+        }
+        distribution_parts = [
+            (label, count, distribution_colors[label])
+            for label, count in distribution.counts.items()
+        ]
+        distribution_total = sum(distribution.counts.values())
+        distribution_slices = []
+        position = 0.0
+        if distribution_total:
+            for _, count, color in distribution_parts:
+                end_position = position + count * 100 / distribution_total
+                distribution_slices.append(f"{color} {position:.4f}% {end_position:.4f}%")
+                position = end_position
+        distribution_gradient = (
+            f"conic-gradient({', '.join(distribution_slices)})"
+            if distribution_slices else "#314652"
+        )
         period_count = ((end - start).days + 1 if grouping == "daily" else
                         (end.year - start.year) * 12 + end.month - start.month + 1)
         trend_limit = 3660 if grouping == "daily" else 1200
@@ -1157,14 +1187,6 @@ def create_app(
         if missed is not None and missed_chart_available:
             route_parts.append(("Missed calls", missed, "#f18f9b"))
         route_total = sum(part[1] for part in route_parts)
-        slices = []
-        position = 0.0
-        if route_total:
-            for _, count, color in route_parts:
-                end = position + count * 100 / route_total
-                slices.append(f"{color} {position:.4f}% {end:.4f}%")
-                position = end
-        gradient = f"conic-gradient({', '.join(slices)})" if slices else "#314652"
         fax_total = sum(fax) if fax is not None else None
         activity_max = max(1, voicemail_calls, fax_total or 0)
         calendar_args = _calendar_query_args()
@@ -1184,7 +1206,12 @@ def create_app(
             route_complete=auto is not None and historical is not None,
             missed_chart_available=missed_chart_available,
             receptionist_outcomes_available=receptionist_outcomes_available,
+            distribution=distribution,
+            distribution_parts=distribution_parts,
+            distribution_total=distribution_total,
+            distribution_gradient=distribution_gradient,
             auto=auto,
+            historical=historical,
             voicemail_calls=voicemail_calls,
             voicemail_routes=voicemail_routes,
             transcribed=transcript_index.count_range(date_from, date_to),
@@ -1192,7 +1219,6 @@ def create_app(
             fax_total=fax_total,
             voicemail_width=voicemail_calls * 100 / activity_max,
             fax_width=(fax_total or 0) * 100 / activity_max,
-            gradient=gradient,
             timelines=timelines,
             summary=call_history.summary(),
         )

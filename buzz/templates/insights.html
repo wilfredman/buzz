@@ -47,12 +47,8 @@
     .grid { display: grid; grid-template-columns: 1.05fr .95fr; gap: 14px; margin-top: 14px; }
     .panel { min-width: 0; padding: 22px; }
     .panel-subtitle { margin: 7px 0 0; color: var(--muted); font-size: .84rem; line-height: 1.45; }
-    .route-content { display: flex; align-items: center; gap: 28px; margin: 24px 0 8px; }
-    .ring { position: relative; flex: 0 0 150px; width: 150px; height: 150px; border-radius: 50%; }
-    .ring::after { content: ""; position: absolute; inset: 20px; border-radius: 50%; background: var(--panel); }
-    .ring-center { position: absolute; inset: 0; z-index: 1; display: grid; place-content: center; text-align: center; }
-    .ring-center strong { font-size: 1.7rem; }
-    .ring-center span { font-size: .75rem; color: var(--muted); }
+    .route-content { display: flex; align-items: flex-start; gap: 28px; margin: 24px 0 8px; }
+    .pie { flex: 0 0 200px; width: 200px; height: 200px; border-radius: 50%; }
     .legend { flex: 1; min-width: 0; }
     .legend-row { display: flex; justify-content: space-between; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--border); }
     .legend-row:last-child { border: 0; }
@@ -123,6 +119,48 @@
       <button type="submit">Show insights</button>
     </form>
 
+    <section class="panel timeline-panel">
+      <h2>All calls</h2>
+      <p class="panel-subtitle">{{ "{:,}".format(distribution_total) }} estimated calls:
+        {{ "{:,}".format(distribution_total - distribution.counts["Outgoing"]) }} incoming ·
+        {{ "{:,}".format(distribution.counts["Outgoing"]) }} outgoing</p>
+      {% if auto is not none %}
+      <p class="panel-subtitle">Autoattendant, not transferred:
+        {{ "{:,}".format(distribution.counts["Autoattendant only"] + distribution.counts["Autoattendant → voicemail"]) }} ·
+        Receptionist, positive duration: {{ "{:,}".format(distribution.counts["Receptionist · positive duration"]) }} ·
+        Missed receptionist transfers: {{ "{:,}".format(distribution.counts["Receptionist · missed without matched voicemail"] + distribution.counts["Receptionist → voicemail"]) }}</p>
+      {% endif %}
+      <div class="route-content">
+        <div class="pie" style="background: {{ distribution_gradient }}" role="img"
+             aria-label="{{ distribution_total }} estimated calls across incoming and outgoing routes"></div>
+        <div class="legend">
+          {% for label, count, color in distribution_parts %}
+          <div class="legend-row">
+            <span class="legend-label"><span class="dot" style="background: {{ color }}"></span>{{ label }}</span>
+            <span class="legend-value">{% if (label.startswith("Autoattendant") or label.startswith("Receptionist")) and auto is none
+              or label == "Incoming · fax line" and fax is none
+              or label == "Incoming · previous receptionist line" and historical is none %}
+              Not configured{% else %}{{ "{:,}".format(count) }}<small>{{ "%.1f"|format(count * 100 / distribution_total if distribution_total else 0) }}%</small>{% endif %}</span>
+          </div>
+          {% endfor %}
+        </div>
+      </div>
+      <p class="note">All slices are mutually exclusive estimates. Autoattendant and receptionist
+        categories are incoming; voicemail slices are not additional calls. A positive duration does not confirm
+        that the receptionist answered. Missing, conflicting or ambiguous records may leave the
+        route or outcome unknown. Calls are assigned to the date of their earliest incoming or
+        outgoing leg. Known autoattendant-to-receptionist transfers and voicemail legs are not
+        counted as outgoing calls; unconfigured lines may prevent transfer identification.
+        Unmatched transfers: {{ distribution.unmatched_transfers }}; unmatched or ambiguous
+        voicemail legs: {{ distribution.unmatched_voicemails }}. These legs are excluded because
+        they cannot reliably be counted as separate calls, and use the leg's start date. Configure the business lines to classify
+        incoming routes. Self-calls are excluded. Incomplete imports and matching by displayed
+        times can affect all counts.</p>
+    </section>
+
+    <details class="panel timeline-panel">
+      <summary>Other statistics and trends</summary>
+    <p class="note">These statistics use different grouping or matching rules and may differ from the pie.</p>
     <div class="cards">
       <div class="card">
         <div class="card-label">{% if route_complete %}Incoming main line{% else %}Known incoming calls{% endif %}</div>
@@ -221,10 +259,6 @@
         <p class="panel-subtitle">Call categories for the configured business lines.</p>
         {% if route_parts %}
         <div class="route-content">
-          <div class="ring" style="background: {{ gradient }}" role="img"
-               aria-label="{{ route_total }} estimated calls across the listed routes">
-            <div class="ring-center"><strong>{{ "{:,}".format(route_total) }}</strong><span>known calls</span></div>
-          </div>
           <div class="legend">
             {% for label, count, color in route_parts %}
             <div class="legend-row">
@@ -327,6 +361,7 @@
         include voicemail access, missing records or ambiguous matches. Missed calls use the
         incoming record's date; voicemail routes use the voicemail record's date, which can differ.</p>
     </section>
+    </details>
 
     <section class="panel timeline-panel">
       <h2>Recent autoattendant calls</h2>
