@@ -234,19 +234,91 @@ def test_insights_estimates_missed_calls_and_voicemail_routes(tmp_path):
     ).get_data(as_text=True)) == dict(zip(
         ("Missed calls", "Autoattendant → voicemail", "Receptionist → voicemail",
          "Missed calls → voicemail", "Unclassified voicemail calls"),
-        ("1", "0", "1", "1", "0"),
+        ("0", "0", "1", "0", "0"),
     ))
     page = client.get("/insights?from_date=2026-12-21&to_date=2026-12-21").get_data(as_text=True)
-    assert list(counts(page).values()) == ["3", "1", "1", "1", "4"]
-    assert "may include voicemail access" in page
+    assert list(counts(page).values()) == ["0", "1", "1", "0", "4"]
+    assert "may include voicemail access" in " ".join(page.split())
     next_day = client.get(
         "/insights?from_date=2026-12-22&to_date=2026-12-22"
     ).get_data(as_text=True)
-    assert list(counts(next_day).values()) == ["0", "0", "1", "1", "0"]
+    assert list(counts(next_day).values()) == ["0", "0", "1", "0", "0"]
     store.save_business_lines({"Fax": "9055550103"}, {})
     page = client.get("/insights?from_date=2026-12-21&to_date=2026-12-21").get_data(as_text=True)
-    assert list(counts(page).values()) == ["3", "Not configured", "Not configured",
+    assert list(counts(page).values()) == ["Not configured", "Not configured", "Not configured",
                                             "Not configured", "6"]
+
+
+def test_missed_calls_follow_receptionist_transfer_not_cdr_flag(tmp_path):
+    store = CallHistory(str(tmp_path))
+    store.save_business_lines({"Autoattendant": "9055550100", "Receptionist": "9055550101"})
+    root = {"Caller": "4165550100", "Receiving number": "9055550100"}
+    transfer = {"Caller": "9055550100", "Receiving number": "9055550101",
+                "Calling/Receiving": "Calling"}
+    voicemail = {"Caller": "9055550101", "Receiving number": "voicemail",
+                 "Calling/Receiving": "Calling"}
+    store.import_csv(_call_csv(
+        {**voicemail, "Start time": "2026-Dec-21 09:00:20 EST"},
+        {**root, "Start time": "2026-Dec-21 09:00:20 EST"},
+        {**transfer, "Start time": "2026-Dec-21 09:00:20 EST"},
+        root,
+        {**transfer, "Start time": "2026-Dec-21 09:00:20 EST"},
+        {**root, "Start time": "2026-Dec-21 10:00:00 EST",
+         "End time": "2026-Dec-21 10:01:00 EST"},
+        {**transfer, "Start time": "2026-Dec-21 10:00:20 EST",
+         "End time": "2026-Dec-21 10:01:00 EST", "Call duration": "00:00:00"},
+        {**root, "Start time": "2026-Dec-21 11:00:00 EST",
+         "End time": "2026-Dec-21 11:01:00 EST", "Missed call": "Yes"},
+        {**transfer, "Start time": "2026-Dec-21 11:00:20 EST",
+         "End time": "2026-Dec-21 11:01:00 EST"},
+        {**root, "Start time": "2026-Dec-21 12:00:00 EST",
+         "End time": "2026-Dec-21 12:01:00 EST"},
+        {**transfer, "Start time": "2026-Dec-21 12:00:20 EST",
+         "End time": "2026-Dec-21 12:01:00 EST", "Call duration": ""},
+        {"Caller": "4165550102", "Receiving number": "9055550101", "Missed call": "Yes",
+         "Start time": "2026-Dec-21 13:00:00 EST", "End time": "2026-Dec-21 13:01:00 EST"},
+        {**voicemail, "Start time": "2026-Dec-21 13:00:00 EST",
+         "End time": "2026-Dec-21 13:01:00 EST"},
+    ))
+    metrics = store.voicemail_route_metrics("2026-12-21", "2026-12-21")
+    assert metrics.missed == 2
+    assert metrics.receptionist == 2
+    assert metrics.missed_to_voicemail == 1
+
+
+def test_missed_calls_skip_ambiguous_transfers_and_use_each_leg_date(tmp_path):
+    store = CallHistory(str(tmp_path))
+    store.save_business_lines({"Autoattendant": "9055550100", "Receptionist": "9055550101"})
+    root = {"Caller": "4165550100", "Receiving number": "9055550100"}
+    transfer = {"Caller": "9055550100", "Receiving number": "9055550101",
+                "Calling/Receiving": "Calling"}
+    store.import_csv(_call_csv(
+        {**root, "Start time": "2026-Dec-21 23:59:00 EST",
+         "End time": "2026-Dec-22 00:02:00 EST"},
+        {**transfer, "Start time": "2026-Dec-22 00:00:00 EST",
+         "End time": "2026-Dec-22 00:02:00 EST"},
+        {"Caller": "9055550101", "Receiving number": "voicemail", "Calling/Receiving": "Calling",
+         "Start time": "2026-Dec-22 00:00:00 EST", "End time": "2026-Dec-22 00:02:00 EST"},
+        {**root, "Start time": "2026-Dec-21 10:00:00 EST",
+         "End time": "2026-Dec-21 10:01:00 EST"},
+        {**root, "Caller": "4165550102", "Start time": "2026-Dec-21 10:00:00 EST",
+         "End time": "2026-Dec-21 10:01:00 EST"},
+        {**transfer, "Start time": "2026-Dec-21 10:00:20 EST",
+         "End time": "2026-Dec-21 10:01:00 EST", "Call duration": "00:00:00"},
+    ))
+    first = store.voicemail_route_metrics("2026-12-21", "2026-12-21")
+    second = store.voicemail_route_metrics("2026-12-22", "2026-12-22")
+    assert (first.missed, first.missed_to_voicemail) == (1, 0)
+    assert (second.missed, second.missed_to_voicemail) == (0, 1)
+    store.save_business_lines({"Receptionist": "9055550101"})
+    unconfigured = store.voicemail_route_metrics("", "")
+    assert unconfigured.missed is None
+    assert unconfigured.missed_to_voicemail is None
+    store.save_business_lines({"Autoattendant": "9055550100"})
+    store.import_csv(_call_csv({
+        "Caller": "9055550100", "Receiving number": "unknown", "Calling/Receiving": "Calling",
+    }))
+    assert store.voicemail_route_metrics("", "").unclassified == 1
 
 
 def test_autoattendant_metrics_estimate_transfers_by_end_time(tmp_path):

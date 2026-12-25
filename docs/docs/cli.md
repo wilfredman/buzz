@@ -488,14 +488,18 @@ not prove a message was left. The
 voicemail-call and transcript counts are separate and must not be added.
 Insights also estimates missed incoming calls and voicemail routes from the
 autoattendant and receptionist, including how many matched routes were missed.
-Incoming records are grouped by caller, receiving line and displayed end time;
-the CDR missed-call flag marks a missed group. A voicemail leg is matched to an
-incoming record for the same line using a shared displayed start time, or a
-shared end time with compatible ordering. Only unambiguous one-to-one matches
+Missed calls are autoattendant calls transferred to the receptionist that reach
+voicemail or have a zero-duration receptionist leg. Direct receptionist calls
+are excluded; the CDR missed-call flag is not used. Both the autoattendant and
+receptionist numbers must be configured. An unavailable duration alone does
+not establish a missed call. Incoming records are grouped by caller,
+receiving line and displayed end time, and transfers are matched by end time.
+A voicemail leg is matched to an incoming or transfer record for the same line
+using a shared displayed start time, or a shared end time with compatible
+ordering. Only unambiguous one-to-one matches
 are classified. Missed-to-voicemail counts overlap route counts; unmatched and
 ambiguous voicemail calls are unclassified and may include message retrieval or
-missing records. Missed-to-voicemail counts are partial if relevant business
-lines are not configured. Missed calls use the incoming record group's earliest
+missing records. Missed calls use the incoming record group's earliest
 start date; voicemail routes use the voicemail group's earliest start date, so
 linked legs can fall in different periods. Configure the previous receptionist number and activation date
 to classify calls to the historical line before activation. These matches are

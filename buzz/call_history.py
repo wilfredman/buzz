@@ -45,12 +45,11 @@ class _CallGroup:
     start: str
     starts: set[str]
     end: str
-    missed: bool
 
 
 @dataclass(frozen=True)
 class VoicemailRouteMetrics:
-    missed: int
+    missed: int | None
     autoattendant: int | None
     receptionist: int | None
     missed_to_voicemail: int | None
@@ -439,27 +438,34 @@ class CallHistory:
                 """SELECT caller_number, receiving_number, start_time, data FROM calls
                    WHERE json_extract(data, '$."Calling/Receiving"') = 'Receiving'
                        OR (json_extract(data, '$."Calling/Receiving"') = 'Calling'
-                           AND lower(trim(json_extract(data, '$."Receiving number"'))) = 'voicemail')"""
+                           AND (lower(trim(json_extract(data, '$."Receiving number"'))) = 'voicemail'
+                                OR (caller_number = ? AND receiving_number = ?
+                                    AND caller_number != '' AND receiving_number != '')))""",
+                (autoattendant, receptionist),
             )
             incoming: dict[tuple[str, str, str], _CallGroup] = {}
             voicemail: dict[tuple[str, str, str], _CallGroup] = {}
+            transfers: dict[tuple[str, str, str], set[str]] = {}
             for caller, receiving, start, encoded in rows:
                 data = json.loads(encoded)
                 end = call_timestamp(data["End time"]).isoformat(sep=" ")
                 caller = caller or data["Caller"]
-                if data["Calling/Receiving"] == "Receiving":
+                if data["Calling/Receiving"] == "Receiving" or (
+                    receptionist and receiving == receptionist
+                ):
                     key = (caller, receiving or data["Receiving number"], end)
                     groups = incoming
+                    if data["Calling/Receiving"] == "Calling":
+                        transfers.setdefault(key, set()).add(data["Call duration"])
                 else:
                     key = (caller, "", end)
                     groups = voicemail
                 group = groups.get(key)
                 if group is None:
-                    groups[key] = _CallGroup(start, {start}, end, data["Missed call"].casefold() == "yes")
+                    groups[key] = _CallGroup(start, {start}, end)
                 else:
                     group.start = min(group.start, start)
                     group.starts.add(start)
-                    group.missed |= data["Missed call"].casefold() == "yes"
 
         def in_range(start: str) -> bool:
             return (not date_from or start[:10] >= date_from) and (
@@ -472,6 +478,21 @@ class CallHistory:
             for start in group.starts:
                 starts.setdefault((key[1], start), set()).add(key)
             ends.setdefault((key[1], group.end), set()).add(key)
+
+        transfer_roots: dict[tuple[str, str, str], set[tuple[str, str, str]]] = {}
+        for key in transfers:
+            transfer = incoming[key]
+            transfer_roots[key] = {
+                root for root in ends.get((autoattendant, transfer.end), set())
+                if root[0] != autoattendant
+                and incoming[root].start <= transfer.start <= incoming[root].end
+                and (not activation_date or incoming[root].start[:10] >= activation_date)
+            }
+        root_counts = Counter(root for roots in transfer_roots.values() for root in roots)
+        roots_by_transfer = {
+            key: next(iter(roots)) for key, roots in transfer_roots.items()
+            if len(roots) == 1 and root_counts[next(iter(roots))] == 1
+        }
 
         candidates: dict[tuple[str, str, str], set[tuple[str, str, str]]] = {}
         owners: dict[tuple[str, str, str], str] = {}
@@ -498,27 +519,36 @@ class CallHistory:
         match_counts: Counter[tuple[str, str, str]] = Counter(
             candidate for matches in candidates.values() for candidate in matches
         )
+        missed_roots = {
+            roots_by_transfer[key] for key, durations in transfers.items()
+            if key in roots_by_transfer
+            and all(re.fullmatch(r"0+:00:00", duration) for duration in durations)
+        }
         auto_count = reception_count = missed_to_voicemail = unclassified = 0
         for key, group in voicemail.items():
-            if not in_range(group.start):
-                continue
             matches = candidates.get(key, set())
             if len(matches) != 1 or match_counts[next(iter(matches))] != 1:
-                unclassified += 1
+                if in_range(group.start):
+                    unclassified += 1
                 continue
-            match = incoming[next(iter(matches))]
+            match_key = next(iter(matches))
+            root = roots_by_transfer.get(match_key)
+            if root is not None and owners[key] == "receptionist":
+                missed_roots.add(root)
+            if not in_range(group.start):
+                continue
             if owners[key] == "autoattendant":
                 auto_count += 1
             else:
                 reception_count += 1
-            missed_to_voicemail += int(match.missed)
+            missed_to_voicemail += int(root is not None and owners[key] == "receptionist")
 
-        configured = bool(autoattendant or receptionist or historical)
         return VoicemailRouteMetrics(
-            missed=sum(group.missed and in_range(group.start) for group in incoming.values()),
+            missed=(sum(in_range(incoming[root].start) for root in missed_roots)
+                    if autoattendant and receptionist else None),
             autoattendant=auto_count if autoattendant else None,
             receptionist=reception_count if receptionist or historical else None,
-            missed_to_voicemail=missed_to_voicemail if configured else None,
+            missed_to_voicemail=missed_to_voicemail if autoattendant and receptionist else None,
             unclassified=unclassified,
         )
 

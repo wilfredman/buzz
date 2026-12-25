@@ -201,13 +201,13 @@
           <strong>{% if count is none %}Not configured{% else %}{{ "{:,}".format(count) }}{% endif %}</strong></div>
         {% endfor %}
       </div>
-      <p class="note">Estimates match incoming records to voicemail by line and displayed start or
-        end time. Missed calls use the CDR missed-call flag; missed calls to voicemail also count
-        under their route. Unclassified calls may include voicemail access, missing records or
-        ambiguous matches. Matches do not prove a route; incomplete imports can affect all counts.
-        Configure business lines for route counts; missed-to-voicemail counts are partial when
-        only some relevant lines are configured. Missed calls use the incoming record's date;
-        voicemail routes use the voicemail record's date, which can differ.</p>
+      <p class="note">Missed calls are estimated autoattendant calls transferred to the receptionist
+        that reach voicemail or have a zero-duration receptionist leg. Direct receptionist calls
+        are excluded. The CDR missed-call flag is not used. Configure both lines to count missed
+        calls. Missing durations alone do not establish a missed call. Matches use displayed times
+        and may be ambiguous; incomplete imports can affect all counts. Unclassified calls may
+        include voicemail access, missing records or ambiguous matches. Missed calls use the
+        incoming record's date; voicemail routes use the voicemail record's date, which can differ.</p>
     </section>
 
     <section class="panel timeline-panel">
