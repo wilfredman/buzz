@@ -272,13 +272,35 @@
     </div>
 
     <section class="panel timeline-panel">
+      <h2>Receptionist transfer outcomes</h2>
+      <p class="panel-subtitle">Calls transferred from the autoattendant to the receptionist.</p>
+      <div class="legend">
+        {% for label, count in [
+          ("Not identified as missed", auto[1] - voicemail_routes.missed_transferred if receptionist_outcomes_available else none),
+          ("Missed", voicemail_routes.missed_transferred),
+          ("Reached voicemail", voicemail_routes.transferred_to_voicemail)
+        ] %}
+        <div class="legend-row"><span>{{ label }}</span><strong>
+          {% if auto is none %}Not configured{% elif not receptionist_outcomes_available %}Unavailable{% else %}{{ "{:,}".format(count) }}{% endif %}
+        </strong></div>
+        {% endfor %}
+      </div>
+      <p class="note">Not identified as missed and missed divide the estimated transfers; the former
+        does not necessarily mean answered. Reached voicemail is included in missed and is not an
+        additional count. Missed calls are identified by voicemail or a zero-duration transfer.
+        Counts use the incoming call's date. Ambiguous matches, missing durations and incomplete
+        imports can affect these estimates. Direct and previous-line calls are excluded.
+        {% if auto is not none and not receptionist_outcomes_available %}
+        These counts are unavailable because the estimates could not be reconciled.
+        {% endif %}</p>
+    </section>
+
+    <section class="panel timeline-panel">
       <h2>Missed calls and voicemail routes</h2>
       <div class="legend">
         {% for label, count in [
           ("Missed calls", voicemail_routes.missed),
           ("Autoattendant → voicemail", voicemail_routes.autoattendant),
-          ("Receptionist → voicemail", voicemail_routes.receptionist),
-          ("Missed calls → voicemail", voicemail_routes.missed_to_voicemail),
           ("Unclassified voicemail calls", voicemail_routes.unclassified)
         ] %}
         <div class="legend-row"><span>{{ label }}</span>

@@ -78,6 +78,7 @@ class VoicemailRouteMetrics:
     autoattendant: int | None
     receptionist: int | None
     missed_to_voicemail: int | None
+    transferred_to_voicemail: int | None
     unclassified: int
 
 
@@ -581,6 +582,7 @@ class CallHistory:
             key for key in historical_roots
             if all(re.fullmatch(r"0+:00:00", duration) for duration in historical_durations[key])
         }
+        transferred_voicemail_roots = set()
         auto_count = reception_count = missed_to_voicemail = unclassified = 0
         for key, group in voicemail.items():
             matches = candidates.get(key, set())
@@ -596,6 +598,7 @@ class CallHistory:
                 missed_historical_roots.add(match_key)
             if root is not None and owner == "receptionist":
                 missed_transferred_roots.add(root)
+                transferred_voicemail_roots.add(root)
             if not in_range(group.start):
                 continue
             if owner == "autoattendant":
@@ -621,6 +624,10 @@ class CallHistory:
             autoattendant=auto_count if autoattendant else None,
             receptionist=reception_count if receptionist or historical else None,
             missed_to_voicemail=missed_to_voicemail if configured else None,
+            transferred_to_voicemail=(
+                sum(in_range(incoming[root].start) for root in transferred_voicemail_roots)
+                if autoattendant and receptionist else None
+            ),
             unclassified=unclassified,
         )
 

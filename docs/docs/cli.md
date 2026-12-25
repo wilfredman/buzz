@@ -503,7 +503,11 @@ incoming-call estimates and voicemail-route matching. They remain in the
 imported CDR record count. Access calls recorded as calls to voicemail may still
 be included in voicemail-call estimates.
 Insights also estimates missed incoming calls and voicemail routes from the
-autoattendant and receptionist, including how many matched routes were missed.
+autoattendant and receptionist. Receptionist transfer outcomes show transfers
+not identified as missed, transfers identified as missed, and transfers that
+reached voicemail. The voicemail count is included in the missed count, not an
+additional category. These outcomes exclude direct and previous-line calls and
+use the incoming call's date, even if the voicemail leg starts on another day.
 Missed calls include calls to the previous receptionist line before activation
 and autoattendant calls transferred to the receptionist that reach voicemail
 or have a zero-duration receptionist leg. Direct current receptionist calls
@@ -519,8 +523,7 @@ incoming calls and, for transferred missed calls, receptionist transfers as
 denominators. A percentage is unavailable when its denominator is zero.
 A voicemail leg is matched to an incoming or transfer record for the same line
 using a shared displayed start time, or a shared end time with compatible
-ordering. Only unambiguous one-to-one matches
-are classified. Missed-to-voicemail counts overlap route counts; unmatched and
+ordering. Only unambiguous one-to-one matches are classified. Unmatched and
 ambiguous voicemail calls are unclassified and may include message retrieval or
 missing records. Missed calls use the incoming record group's earliest
 start date; voicemail routes use the voicemail group's earliest start date, so

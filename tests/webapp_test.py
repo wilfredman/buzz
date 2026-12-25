@@ -222,8 +222,7 @@ def test_insights_estimates_missed_calls_and_voicemail_routes(tmp_path):
     client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
 
     def counts(page):
-        labels = ("Missed calls", "Autoattendant → voicemail", "Receptionist → voicemail",
-                  "Missed calls → voicemail", "Unclassified voicemail calls")
+        labels = ("Missed calls", "Autoattendant → voicemail", "Unclassified voicemail calls")
         return {
             label: re.search(rf">{label}</span>\s*<strong>([^<]+)", page).group(1).strip()
             for label in labels
@@ -232,21 +231,68 @@ def test_insights_estimates_missed_calls_and_voicemail_routes(tmp_path):
     assert counts(client.get(
         "/insights?from_date=2026-02-02&to_date=2026-02-02"
     ).get_data(as_text=True)) == dict(zip(
-        ("Missed calls", "Autoattendant → voicemail", "Receptionist → voicemail",
-         "Missed calls → voicemail", "Unclassified voicemail calls"),
-        ("1", "0", "1", "1", "0"),
+        ("Missed calls", "Autoattendant → voicemail", "Unclassified voicemail calls"),
+        ("1", "0", "0"),
     ))
     page = client.get("/insights?from_date=2026-12-21&to_date=2026-12-21").get_data(as_text=True)
-    assert list(counts(page).values()) == ["0", "1", "1", "0", "4"]
+    assert list(counts(page).values()) == ["0", "1", "4"]
     assert "may include voicemail access" in " ".join(page.split())
     next_day = client.get(
         "/insights?from_date=2026-12-22&to_date=2026-12-22"
     ).get_data(as_text=True)
-    assert list(counts(next_day).values()) == ["0", "0", "1", "0", "0"]
+    assert list(counts(next_day).values()) == ["0", "0", "0"]
     store.save_business_lines({"Fax": "9055550103"}, {})
     page = client.get("/insights?from_date=2026-12-21&to_date=2026-12-21").get_data(as_text=True)
-    assert list(counts(page).values()) == ["Not configured", "Not configured", "Not configured",
-                                            "Not configured", "6"]
+    assert list(counts(page).values()) == ["Not configured", "Not configured", "6"]
+
+
+def test_insights_receptionist_transfer_outcomes_use_incoming_date(tmp_path):
+    store = CallHistory(str(tmp_path))
+    store.save_business_lines(
+        {"Autoattendant": "9055550100", "Receptionist": "9055550101"},
+        {"number": "9055550102", "activation_date": "2026-12-20"},
+    )
+    root = {"Caller": "4165550100", "Receiving number": "9055550100"}
+    transfer = {"Caller": "9055550100", "Receiving number": "9055550101",
+                "Calling/Receiving": "Calling"}
+    voicemail = {"Caller": "9055550101", "Receiving number": "voicemail",
+                 "Calling/Receiving": "Calling"}
+    store.import_csv(_call_csv(
+        root, {**transfer, "Start time": "2026-Dec-21 09:00:20 EST"},
+        {**root, "Start time": "2026-Dec-21 10:00:00 EST",
+         "End time": "2026-Dec-21 10:01:00 EST"},
+        {**transfer, "Start time": "2026-Dec-21 10:00:20 EST",
+         "End time": "2026-Dec-21 10:01:00 EST", "Call duration": "00:00:00"},
+        {**root, "Start time": "2026-Dec-21 23:59:00 EST",
+         "End time": "2026-Dec-22 00:02:00 EST"},
+        {**transfer, "Start time": "2026-Dec-22 00:00:00 EST",
+         "End time": "2026-Dec-22 00:02:00 EST"},
+        {**voicemail, "Start time": "2026-Dec-22 00:00:00 EST",
+         "End time": "2026-Dec-22 00:02:00 EST"},
+        {"Caller": "4165550102", "Receiving number": "9055550101",
+         "Start time": "2026-Dec-21 11:00:00 EST", "End time": "2026-Dec-21 11:01:00 EST"},
+        {**voicemail, "Start time": "2026-Dec-21 11:00:00 EST",
+         "End time": "2026-Dec-21 11:01:00 EST"},
+        {"Receiving number": "9055550102", "Call duration": "00:00:00",
+         "Start time": "2026-Dec-19 09:00:00 EST", "End time": "2026-Dec-19 09:01:00 EST"},
+        {**voicemail, "Caller": "9055550102", "Start time": "2026-Dec-19 09:00:00 EST",
+         "End time": "2026-Dec-19 09:01:00 EST"},
+    ))
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+
+    def outcomes(date):
+        page = client.get(f"/insights?from_date={date}&to_date={date}").get_data(as_text=True)
+        section = page.split("<h2>Receptionist transfer outcomes</h2>", 1)[1].split("</section>", 1)[0]
+        return [
+            re.search(rf">{label}</span>\s*<strong>([^<]+)", section).group(1).strip()
+            for label in ("Not identified as missed", "Missed", "Reached voicemail")
+        ]
+
+    assert outcomes("2026-12-21") == ["1", "2", "1"]
+    assert outcomes("2026-12-22") == ["0", "0", "0"]
+    assert outcomes("2026-12-19") == ["0", "0", "0"]
+    store.save_business_lines({"Fax": "9055550103"})
+    assert outcomes("2026-12-21") == ["Not configured"] * 3
 
 
 def test_missed_calls_follow_receptionist_transfer_not_cdr_flag(tmp_path):
@@ -522,6 +568,8 @@ def test_insights_does_not_create_negative_slice_for_inconsistent_estimates(tmp_
         "/insights?from_date=2026-12-21&to_date=2026-12-21"
     ).get_data(as_text=True)
     assert "estimates could not be reconciled" in page
+    outcomes = page.split("<h2>Receptionist transfer outcomes</h2>", 1)[1].split("</section>", 1)[0]
+    assert len(re.findall(r"<strong>\s*Unavailable\s*</strong>", outcomes)) == 3
     assert re.search(r'Autoattendant → receptionist</span>\s*'
                      r'<span class="legend-value">0', page)
     assert "of receptionist transfers" not in page

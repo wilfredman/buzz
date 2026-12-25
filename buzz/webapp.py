@@ -1127,6 +1127,10 @@ def create_app(
         missed = voicemail_routes.missed
         missed_historical = voicemail_routes.missed_historical
         missed_transferred = voicemail_routes.missed_transferred
+        receptionist_outcomes_available = (
+            auto is not None and missed_transferred is not None
+            and 0 <= missed_transferred <= auto[1]
+        )
         missed_chart_available = (
             missed is not None
             and ((historical is None and missed_historical is None)
@@ -1179,6 +1183,7 @@ def create_app(
             route_total=route_total,
             route_complete=auto is not None and historical is not None,
             missed_chart_available=missed_chart_available,
+            receptionist_outcomes_available=receptionist_outcomes_available,
             auto=auto,
             voicemail_calls=voicemail_calls,
             voicemail_routes=voicemail_routes,
