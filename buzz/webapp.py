@@ -1128,7 +1128,7 @@ def create_app(
         incoming_labels = (
             "Autoattendant only", "Autoattendant → voicemail",
             "Receptionist Answered call (Positive duration)",
-            "Receptionist · missed without matched voicemail", "Receptionist → voicemail",
+            "Receptionist → voicemail", "Receptionist · missed without matched voicemail",
             "Receptionist · outcome unknown",
         )
         outgoing_labels = ("Outgoing · receptionist", "Outgoing · fax line")

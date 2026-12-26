@@ -327,7 +327,7 @@ def test_call_distribution_counts_each_route_once(tmp_path):
     incoming_panel = page.split("<h2>Incoming calls</h2>", 1)[1].split("</section>", 1)[0]
     assert re.search(r'Total incoming calls:\s*<strong>10</strong>', incoming_panel)
     assert 'aria-label="8 displayed incoming calls in the pie chart"' in incoming_panel
-    assert re.search(r'Receptionist → voicemail</span>\s*'
+    assert re.search(r'Receptionist Missed Calls -&gt; voicemail</span>\s*'
                      r'<span class="legend-value">1<small>12\.5%', incoming_panel)
     for label in ("Incoming · route unknown", "Incoming · fax line",
                   "Incoming · other or unconfigured"):
@@ -387,8 +387,14 @@ def test_call_distribution_combines_receptionist_outcomes_across_activation(tmp_
     incoming_panel = page.split("<h2>Incoming calls</h2>", 1)[1].split("</section>", 1)[0]
     assert re.search(r'Receptionist Answered call \(Positive duration\)</span>\s*'
                      r'<span class="legend-value">3<small>33\.3%', incoming_panel)
-    assert re.search(r'Receptionist → voicemail</span>\s*'
+    assert re.search(r'Receptionist Missed Calls -&gt; voicemail</span>\s*'
                      r'<span class="legend-value">2<small>22\.2%', incoming_panel)
+    assert re.search(
+        r'Receptionist Answered call \(Positive duration\)</span>.*?'
+        r'Receptionist Missed Calls -&gt; voicemail</span>.*?'
+        r'Receptionist No Answer No Voicemail</span>',
+        incoming_panel, re.DOTALL,
+    )
 
 
 def test_call_distribution_keeps_ambiguous_historical_voicemail_unknown(tmp_path):
@@ -492,7 +498,7 @@ def test_call_distribution_uses_incoming_date_and_does_not_guess_ambiguous_route
     incoming_panel = page.split("<h2>Incoming calls</h2>", 1)[1].split("</section>", 1)[0]
     assert "Incoming · route unknown" not in incoming_panel
     assert re.search(r'Incoming · route unknown</span>\s*<strong>2', page)
-    assert re.search(r'Receptionist → voicemail</span>\s*'
+    assert re.search(r'Receptionist Missed Calls -&gt; voicemail</span>\s*'
                      r'<span class="legend-value">1<small>100\.0%', incoming_panel)
     assert "Missed receptionist calls: 1" in " ".join(page.split())
     assert "positive duration does not confirm" in " ".join(page.split())
@@ -818,7 +824,7 @@ def test_insights_shows_missed_call_percentages_and_separate_route_slice(tmp_pat
                      r'<span class="legend-value">1<small>20\.0%</small>', page)
     assert re.search(r'Missed calls</span>\s*<strong>2\s*<small>\s*40\.0%'
                      r'\s+of known incoming calls ·\s*66\.7%\s+of receptionist transfers', page)
-    assert re.search(r'Receptionist → voicemail</span>\s*'
+    assert re.search(r'Receptionist Missed Calls -&gt; voicemail</span>\s*'
                      r'<span class="legend-value">1<small>20\.0%</small>', page)
     assert 'background: conic-gradient(' in page
     assert re.search(r'<div class="card-label">To receptionist</div>\s*'

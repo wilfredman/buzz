@@ -138,7 +138,7 @@
           <div class="legend">
             {% for label, count, color in incoming_parts %}
             <div class="legend-row">
-              <span class="legend-label"><span class="dot" style="background: {{ color }}"></span>{{ label }}</span>
+              <span class="legend-label"><span class="dot" style="background: {{ color }}"></span>{% if label == "Receptionist → voicemail" %}Receptionist Missed Calls -&gt; voicemail{% elif label == "Receptionist · missed without matched voicemail" %}Receptionist No Answer No Voicemail{% else %}{{ label }}{% endif %}</span>
               <span class="legend-value">{% if label.startswith("Autoattendant") and auto is none
                 or label.startswith("Receptionist") and not receptionist_configured and historical is none %}Not configured{% else %}{{ "{:,}".format(count) }}<small>{{ "%.1f"|format(count * 100 / incoming_chart_total if incoming_chart_total else 0) }}%</small>{% endif %}</span>
             </div>
