@@ -326,21 +326,32 @@ def test_call_distribution_counts_each_route_once(tmp_path):
     ).get_data(as_text=True)
     incoming_panel = page.split("<h2>Incoming calls</h2>", 1)[1].split("</section>", 1)[0]
     assert re.search(r'Total incoming calls:\s*<strong>10</strong>', incoming_panel)
-    assert 'aria-label="8 displayed incoming calls in the pie chart"' in incoming_panel
+    assert 'aria-label="10 displayed incoming calls in the pie chart"' in incoming_panel
     assert re.search(r'Receptionist Missed Calls -&gt; voicemail</span>\s*'
-                     r'<span class="legend-value">1<small>12\.5%', incoming_panel)
+                     r'<span class="legend-value">1<small>10\.0%', incoming_panel)
     for label in ("Incoming · route unknown", "Incoming · fax line",
                   "Incoming · other or unconfigured"):
-        assert label not in incoming_panel
-        assert label in page.split('<h2 id="other-statistics">', 1)[1]
-    assert re.search(r'Incoming · fax line</span>\s*<strong>1<small>10\.0% of total incoming', page)
+        assert label in incoming_panel
+        assert label not in page.split("<summary>Other statistics and trends</summary>", 1)[1]
+    assert re.search(r'Incoming · fax line</span>\s*'
+                     r'<span class="legend-value">1<small>10\.0%', incoming_panel)
+    assert re.search(r'Incoming · other or unconfigured</span>\s*'
+                     r'<span class="legend-value">1<small>10\.0%', incoming_panel)
+    assert '#b18bd8 80.0000% 90.0000%' in incoming_panel
+    assert '#9eacb8 90.0000% 100.0000%' in incoming_panel
     outgoing_panel = page.split("<h2>Outgoing calls</h2>", 1)[1].split("</section>", 1)[0]
+    assert 'Total outgoing calls: <strong>4</strong>' in outgoing_panel
+    assert 'aria-label="4 displayed outgoing calls in the pie chart"' in outgoing_panel
     assert re.search(r'Outgoing · receptionist</span>\s*'
-                     r'<span class="legend-value">2<small>66\.7%', outgoing_panel)
+                     r'<span class="legend-value">2<small>50\.0%', outgoing_panel)
     assert re.search(r'Outgoing · fax line</span>\s*'
-                     r'<span class="legend-value">1<small>33\.3%', outgoing_panel)
-    assert "Outgoing · other or unconfigured" not in outgoing_panel
-    assert re.search(r'Outgoing · other or unconfigured</span>\s*<strong>1', page)
+                     r'<span class="legend-value">1<small>25\.0%', outgoing_panel)
+    assert re.search(r'Outgoing · other or unconfigured</span>\s*'
+                     r'<span class="legend-value">1<small>25\.0%', outgoing_panel)
+    assert '#9eacb8 75.0000% 100.0000%' in outgoing_panel
+    assert "Outgoing · other or unconfigured" not in page.split(
+        "<summary>Other statistics and trends</summary>", 1
+    )[1]
 
 
 def test_call_distribution_combines_receptionist_outcomes_across_activation(tmp_path):
@@ -494,12 +505,13 @@ def test_call_distribution_uses_incoming_date_and_does_not_guess_ambiguous_route
     assert '<h2>Incoming calls</h2>' in page
     assert '<h2>Outgoing calls</h2>' in page
     assert re.search(r'Total incoming calls:\s*<strong>3</strong>', page)
-    assert 'aria-label="1 displayed incoming call' in page
+    assert 'aria-label="3 displayed incoming calls in the pie chart"' in page
     incoming_panel = page.split("<h2>Incoming calls</h2>", 1)[1].split("</section>", 1)[0]
-    assert "Incoming · route unknown" not in incoming_panel
-    assert re.search(r'Incoming · route unknown</span>\s*<strong>2', page)
+    assert re.search(r'Incoming · route unknown</span>\s*'
+                     r'<span class="legend-value">2<small>66\.7%', incoming_panel)
+    assert '#f7c77f 33.3333% 100.0000%' in incoming_panel
     assert re.search(r'Receptionist Missed Calls -&gt; voicemail</span>\s*'
-                     r'<span class="legend-value">1<small>100\.0%', incoming_panel)
+                     r'<span class="legend-value">1<small>33\.3%', incoming_panel)
     assert "Missed receptionist calls: 1" in " ".join(page.split())
     assert "positive duration does not confirm" in " ".join(page.split())
 
@@ -510,7 +522,10 @@ def test_call_distribution_marks_unconfigured_routes(tmp_path):
     client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
     page = client.get("/insights?from_date=2026-12-21&to_date=2026-12-21").get_data(as_text=True)
     assert re.search(r'Autoattendant only</span>\s*<span class="legend-value">\s*Not configured', page)
-    assert re.search(r'Incoming · other or unconfigured</span>\s*<strong>1', page)
+    assert re.search(r'Incoming · other or unconfigured</span>\s*'
+                     r'<span class="legend-value">1<small>100\.0%', page)
+    assert re.search(r'Incoming · fax line</span>\s*'
+                     r'<span class="legend-value">Not configured', page)
     assert re.search(r'Outgoing · receptionist</span>\s*'
                      r'<span class="legend-value">Not configured', page)
     assert re.search(r'Outgoing · fax line</span>\s*'

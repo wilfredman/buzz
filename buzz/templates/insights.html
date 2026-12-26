@@ -140,20 +140,19 @@
             <div class="legend-row">
               <span class="legend-label"><span class="dot" style="background: {{ color }}"></span>{% if label == "Receptionist → voicemail" %}Receptionist Missed Calls -&gt; voicemail{% elif label == "Receptionist · missed without matched voicemail" %}Receptionist No Answer No Voicemail{% else %}{{ label }}{% endif %}</span>
               <span class="legend-value">{% if label.startswith("Autoattendant") and auto is none
-                or label.startswith("Receptionist") and not receptionist_configured and historical is none %}Not configured{% else %}{{ "{:,}".format(count) }}<small>{{ "%.1f"|format(count * 100 / incoming_chart_total if incoming_chart_total else 0) }}%</small>{% endif %}</span>
+                or label.startswith("Receptionist") and not receptionist_configured and historical is none
+                or label == "Incoming · fax line" and fax is none %}Not configured{% else %}{{ "{:,}".format(count) }}<small>{{ "%.1f"|format(count * 100 / incoming_chart_total if incoming_chart_total else 0) }}%</small>{% endif %}</span>
             </div>
             {% endfor %}
           </div>
         </div>
-        <p class="note">Pie percentages cover the displayed routes only. The total also includes
-          incoming categories listed in <a href="#other-statistics">Other statistics and trends</a>.</p>
       </section>
       <section class="panel">
         <h2>Outgoing calls</h2>
-        <p class="panel-subtitle">Known receptionist and fax calls: <strong>{{ "{:,}".format(outgoing_chart_total) }}</strong></p>
+        <p class="panel-subtitle">Total outgoing calls: <strong>{{ "{:,}".format(outgoing_chart_total) }}</strong></p>
         <div class="route-content">
           <div class="pie" style="background: {{ outgoing_gradient }}" role="img"
-               aria-label="{{ outgoing_chart_total }} receptionist and fax outgoing calls in the pie chart"></div>
+               aria-label="{{ outgoing_chart_total }} displayed outgoing calls in the pie chart"></div>
           <div class="legend">
             {% for label, count, color in outgoing_parts %}
             <div class="legend-row">
@@ -164,8 +163,6 @@
             {% endfor %}
           </div>
         </div>
-        <p class="note">Other or unconfigured outgoing calls are listed in
-          <a href="#other-statistics">Other statistics and trends</a>.</p>
       </section>
     </div>
     <p class="note">Slices are mutually exclusive estimates; voicemail slices are not additional calls.
@@ -184,14 +181,7 @@
 
     <details class="panel timeline-panel">
       <summary>Other statistics and trends</summary>
-    <h2 id="other-statistics">Other call categories</h2>
-    <div class="legend">
-      {% for label, count in other_incoming_parts %}
-      <div class="legend-row"><span>{{ label }}</span><strong>{% if label == "Incoming · fax line" and fax is none %}Not configured{% else %}{{ "{:,}".format(count) }}<small>{{ "%.1f"|format(count * 100 / incoming_total if incoming_total else 0) }}% of total incoming</small>{% endif %}</strong></div>
-      {% endfor %}
-      <div class="legend-row"><span>Outgoing · other or unconfigured</span><strong>{{ "{:,}".format(distribution.counts["Outgoing · other or unconfigured"]) }}</strong></div>
-    </div>
-    <p class="note">The remaining statistics use different grouping or matching rules and may differ from the pies.</p>
+    <p class="note">The statistics below use different grouping or matching rules and may differ from the pies.</p>
     <div class="cards">
       <div class="card">
         <div class="card-label">{% if route_complete %}Incoming main line{% else %}Known incoming calls{% endif %}</div>

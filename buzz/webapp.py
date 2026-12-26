@@ -1118,22 +1118,26 @@ def create_app(
         distribution_colors = {
             "Outgoing · receptionist": "#8fb7ff",
             "Outgoing · fax line": "#cbb1fb",
+            "Outgoing · other or unconfigured": "#9eacb8",
             "Autoattendant only": "#62dbc0",
             "Autoattendant → voicemail": "#3fae91",
             "Receptionist Answered call (Positive duration)": "#a9c7ff",
             "Receptionist · missed without matched voicemail": "#f18f9b",
             "Receptionist → voicemail": "#e36c83",
             "Receptionist · outcome unknown": "#d2b4ff",
+            "Incoming · route unknown": "#f7c77f",
+            "Incoming · fax line": "#b18bd8",
+            "Incoming · other or unconfigured": "#9eacb8",
         }
         incoming_labels = (
             "Autoattendant only", "Autoattendant → voicemail",
             "Receptionist Answered call (Positive duration)",
             "Receptionist → voicemail", "Receptionist · missed without matched voicemail",
             "Receptionist · outcome unknown",
-        )
-        outgoing_labels = ("Outgoing · receptionist", "Outgoing · fax line")
-        other_incoming_labels = (
             "Incoming · route unknown", "Incoming · fax line", "Incoming · other or unconfigured",
+        )
+        outgoing_labels = (
+            "Outgoing · receptionist", "Outgoing · fax line", "Outgoing · other or unconfigured",
         )
 
         def chart(labels: tuple[str, ...]) -> tuple[list[tuple[str, int, str]], int, str]:
@@ -1151,8 +1155,6 @@ def create_app(
 
         incoming_parts, incoming_chart_total, incoming_gradient = chart(incoming_labels)
         outgoing_parts, outgoing_chart_total, outgoing_gradient = chart(outgoing_labels)
-        other_incoming_parts = [(label, distribution.counts[label]) for label in other_incoming_labels]
-        incoming_total = incoming_chart_total + sum(count for _, count in other_incoming_parts)
         receptionist_configured = bool(call_history.business_lines().get("Receptionist"))
         period_count = ((end - start).days + 1 if grouping == "daily" else
                         (end.year - start.year) * 12 + end.month - start.month + 1)
@@ -1219,12 +1221,11 @@ def create_app(
             distribution=distribution,
             incoming_parts=incoming_parts,
             incoming_chart_total=incoming_chart_total,
-            incoming_total=incoming_total,
+            incoming_total=incoming_chart_total,
             incoming_gradient=incoming_gradient,
             outgoing_parts=outgoing_parts,
             outgoing_chart_total=outgoing_chart_total,
             outgoing_gradient=outgoing_gradient,
-            other_incoming_parts=other_incoming_parts,
             receptionist_configured=receptionist_configured,
             auto=auto,
             historical=historical,
