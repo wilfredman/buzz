@@ -113,7 +113,7 @@ def test_storage_metrics_counts_records_and_preserves_navigation(tmp_path):
     assert re.findall(r"<dt>([^<]+)</dt>", result) == ["Total CDR records", "CDR database size"]
     assert metric(result, "Total CDR records") == "3"
     assert f"{store.path.stat().st_size:,} bytes" in result
-    assert "hidden by the autoattendant filter" in result
+    assert "combined into possible transfers" in result
 
 
 def test_insights_counts_transcripts_before_activation(tmp_path):
@@ -1896,6 +1896,9 @@ def test_call_history_combines_autoattendant_transfer_legs(tmp_path):
     assert calls[0]["Start time"] == "2026-Dec-21 09:00:00 EST"
     assert calls[0]["Call duration"] == "00:01:25"
     assert store.search("9055550101") == calls
+    auto_calls = store.search("9055550100")
+    assert len(auto_calls) == 1
+    assert auto_calls[0]["Caller"] == "9055550100"
     assert store.summary()[0] == 3
 
     client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
@@ -1938,7 +1941,9 @@ def test_call_history_does_not_infer_ambiguous_or_mismatched_transfers(tmp_path)
         {**transfer, "Start time": "2026-Dec-21 12:00:45 EST",
          "End time": "2026-Dec-21 12:01:00 EST"},
     ))
-    assert store.search("4165550101") == []
+    assert len(store.search("4165550101")) == 4
+    assert all(call["Receiving number"] == "9055550100"
+               for call in store.search("4165550101"))
     assert len(store.search("9055550101")) == 5
 
 
@@ -1961,16 +1966,18 @@ def test_call_history_transfer_deduplicates_reception_leg_and_respects_activatio
          "End time": "2026-Dec-20 09:01:00 EST"},
     ))
     calls = store.search("4165550101")
-    assert len(calls) == 1
-    assert calls[0]["Start time"] == "2026-Dec-21 09:00:00 EST"
-    assert calls[0]["Receiving number"] == "9055550101"
+    assert len(calls) == 2
+    assert calls[0]["Start time"] == "2026-Dec-20 09:00:00 EST"
+    assert calls[0]["Receiving number"] == "9055550100"
+    assert calls[1]["Start time"] == "2026-Dec-21 09:00:00 EST"
+    assert calls[1]["Receiving number"] == "9055550101"
     reception_calls = store.search("9055550101")
     assert len(reception_calls) == 2
     assert reception_calls[0]["Caller"] == "9055550100"
-    assert reception_calls[1] == calls[0]
+    assert reception_calls[1] == calls[1]
 
 
-def test_call_history_hides_records_received_by_configured_autoattendant(tmp_path):
+def test_call_history_shows_autoattendant_calls_without_reception_transfer(tmp_path):
     transcript = tmp_path / "message.txt"
     transcript.write_text(
         "Caller ID: 4165550101\n\nTranscript:\nMessage.", encoding="utf-8"
@@ -1991,6 +1998,8 @@ def test_call_history_hides_records_received_by_configured_autoattendant(tmp_pat
     app = create_app(str(tmp_path), "admin", "secret")
     client = _logged_in(app)
     assert len(store.search("4165550101")) == 5
+    store.save_business_lines({"Autoattendant": "9055550100"})
+    assert len(store.search("4165550101")) == 5
     response = client.post("/calls/business-lines", data={
         "csrf_token": webapp._action_token(app, "global", "business-lines"),
         "Autoattendant": "9055550100", "Receptionist": "9055550101",
@@ -2007,14 +2016,14 @@ def test_call_history_hides_records_received_by_configured_autoattendant(tmp_pat
     detail_table = re.search(r'<table class="call-table" aria-label="Related calls">(.*?)</table>', detail, re.S)
     assert page_table is not None and detail_table is not None
     for output in (page_table.group(1), detail_table.group(1)):
-        assert "09:00:00 EST" not in output
-        assert "10:00:00 EST" not in output
-        assert "14:00:00 EST" not in output
+        assert "09:00:00 EST" in output
+        assert "10:00:00 EST" in output
+        assert "14:00:00 EST" in output
         assert "11:00:00 EST" in output
         assert "12:00:00 EST" in output
         assert "13:00:00 EST" in output
     assert "6 imported calls" in page
-    assert len(store.search("9055550100")) == 1
+    assert len(store.search("9055550100")) == 4
     assert store.summary()[0] == 6
     store.save_business_lines({"Autoattendant": "9055550109"})
     assert len(store.search("4165550101")) == 6

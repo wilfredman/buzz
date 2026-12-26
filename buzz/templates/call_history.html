@@ -45,8 +45,8 @@
       <button type="submit">Search</button>
     </form>
     <p class="notice">Only the entered number is matched. Shared numbers may belong to different people;
-      transcript-detected numbers are best effort. Autoattendant legs are hidden; possible transfers
-      to reception are combined using their end times.</p>
+      transcript-detected numbers are best effort. Possible transfers to reception are combined
+      using their end times; other autoattendant calls remain visible.</p>
     {% if summary[0] %}
     <p class="notice">{{ summary[0] }} imported calls; call timestamps range from {{ summary[1] }} to {{ summary[2] }}.
       Last import: {{ summary[3] }}. Totals include hidden calls, and these dates do not guarantee complete coverage.</p>

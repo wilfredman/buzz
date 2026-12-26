@@ -462,9 +462,10 @@ Configure the autoattendant, receptionist, and fax
 numbers under **Business lines** before using voicemail-to-call links; business
 numbers are not used as the caller for those links. Each voicemail's detail
 page shows calls matching its caller ID and any distinct transcript-detected
-number separately, with links to their full timelines. Autoattendant legs are
-hidden from both views. When an incoming caller and a transfer to reception
-have the same displayed end time and the match is unambiguous, they appear as
+number separately, with links to their full timelines. Autoattendant calls
+remain visible unless combined into a possible reception transfer. When an
+incoming caller and a transfer to reception have the same displayed end time
+and the match is unambiguous, they appear as
 one possible transfer from the caller to reception. The first incoming start
 time and duration are shown; a shared end time does not prove the route.
 Imported records are retained, and the import totals include hidden
@@ -490,7 +491,7 @@ records may appear twice. Imported calls and business lines are stored in
 database with the transcripts, stopping the web app first for a consistent
 copy, and protect it like the transcripts.
 Use **Metrics** to see total CDR records and the SQLite CDR database file size.
-CDR counts include records hidden by the autoattendant filter, and multiple
+CDR counts include records combined into possible transfers, and multiple
 records can represent one call. The database size does not include transcript
 or audio files.
 

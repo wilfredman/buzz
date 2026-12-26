@@ -206,11 +206,10 @@ class CallHistory:
             rows = db.execute(
                 "SELECT fingerprint, occurrence, data FROM calls "
                 "WHERE (caller_number = ? OR receiving_number = ?) "
-                "AND (? = '' OR receiving_number != ?) "
                 "ORDER BY start_time, fingerprint, occurrence",
-                (number, number, autoattendant, autoattendant),
+                (number, number),
             ).fetchall()
-            if not autoattendant or not receptionist or number == autoattendant:
+            if not autoattendant or not receptionist:
                 return [json.loads(row[2]) for row in rows]
             candidates = db.execute(
                 """SELECT fingerprint, occurrence, caller_number, receiving_number,
@@ -260,16 +259,18 @@ class CallHistory:
             end = call_timestamp(root[5]["End time"]).isoformat(sep=" ")
             if (
                 not caller or caller in (autoattendant, receptionist)
-                or number not in (caller, receptionist)
+                or number not in (caller, receptionist, autoattendant)
                 or (activation_date and root[4][:10] < activation_date)
                 or not root[4] <= transfer[4] <= end
             ):
                 continue
-            call = dict(root[5])
-            call["Receiving number"] = transfer[5]["Receiving number"]
-            call["_inferred_transfer"] = "1"
-            inferred.append(call)
-            replaced.add((transfer[0], transfer[1]))
+            replaced.update((row[0], row[1]) for row in incoming)
+            if number != autoattendant:
+                call = dict(root[5])
+                call["Receiving number"] = transfer[5]["Receiving number"]
+                call["_inferred_transfer"] = "1"
+                inferred.append(call)
+                replaced.add((transfer[0], transfer[1]))
             replaced.update(
                 (row[0], row[1]) for row in group
                 if row[2] == caller and row[3] == receptionist
