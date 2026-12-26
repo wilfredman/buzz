@@ -44,7 +44,7 @@ try {
     Invoke-SmokeProcess -FilePath (Join-Path $installDir 'caddy.exe') `
         -Arguments @('version') -TimeoutSeconds 60
     Invoke-SmokeProcess -FilePath (Join-Path $installDir 'Buzz.exe') `
-        -Arguments @('--help') -TimeoutSeconds 180
+        -Arguments @('backup', '--help') -TimeoutSeconds 180
 }
 catch {
     if (Test-Path -LiteralPath $installLog -PathType Leaf) {

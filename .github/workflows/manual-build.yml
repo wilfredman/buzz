@@ -93,6 +93,7 @@ jobs:
         run: uv run --no-sync pwsh -NoProfile -File ./scripts/smoke-test-windows-installer.ps1
 
       - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
         with:
           name: Buzz-${{ runner.os }}
           path: |
