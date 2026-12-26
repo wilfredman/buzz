@@ -121,6 +121,19 @@ if platform.system() == "Windows":
         if os.path.isdir(_dlls_dir):
             for _f in os.listdir(_dlls_dir):
                 binaries.append((os.path.join(_dlls_dir, _f), os.path.join(_py_dest, "DLLs")))
+        # The installer copies this matched pair beside Buzz.exe.
+        _openssl_names = ("libssl-3-x64.dll", "libcrypto-3-x64.dll")
+        _openssl_dir = next(
+            (directory for directory in (_base, _dlls_dir)
+             if all(os.path.isfile(os.path.join(directory, name)) for name in _openssl_names)),
+            None,
+        )
+        if _openssl_dir is None:
+            raise FileNotFoundError(
+                f"Could not find a complete OpenSSL DLL pair in {_base} or {_dlls_dir}"
+            )
+        for _openssl_dll in _openssl_names:
+            binaries.append((os.path.join(_openssl_dir, _openssl_dll), "."))
         # Bundle standard library
         datas.append((os.path.join(_base, "Lib"), os.path.join(_py_dest, "Lib")))
     else:
