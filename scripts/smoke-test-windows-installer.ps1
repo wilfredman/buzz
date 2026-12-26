@@ -43,6 +43,8 @@ try {
 
     Invoke-SmokeProcess -FilePath (Join-Path $installDir 'caddy.exe') `
         -Arguments @('version') -TimeoutSeconds 60
+    # Qt otherwise displays --help in a modal message box for a windowed executable.
+    $env:QT_COMMAND_LINE_PARSER_NO_GUI_MESSAGE_BOXES = '1'
     Invoke-SmokeProcess -FilePath (Join-Path $installDir 'Buzz.exe') `
         -Arguments @('--help') -TimeoutSeconds 180
 }
