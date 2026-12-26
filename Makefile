@@ -62,6 +62,7 @@ version:
 
 buzz/whisper_cpp: translation_mo
 ifeq ($(OS), Windows_NT)
+ifneq ($(BUZZ_REUSE_NATIVE_BUILDS),1)
 # Build Whisper with Vulkan support.
 # The _DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR is needed to prevent mutex lock issues on Windows
 # https://github.com/actions/runner-images/issues/10004#issuecomment-2156109231
@@ -75,6 +76,12 @@ ifeq ($(OS), Windows_NT)
 	cp whisper.cpp/build/bin/Release/whisper-server.exe buzz/whisper_cpp/
 	cp dll_backup/SDL2.dll buzz/whisper_cpp
 	test -f buzz/whisper_cpp/ggml-silero-v6.2.0.bin || curl -L -o buzz/whisper_cpp/ggml-silero-v6.2.0.bin https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v6.2.0.bin
+else
+	test -f buzz/whisper_cpp/whisper-cli.exe
+	test -f buzz/whisper_cpp/whisper-server.exe
+	test -f buzz/whisper_cpp/SDL2.dll
+	test -f buzz/whisper_cpp/ggml-silero-v6.2.0.bin
+endif
 endif
 
 ifeq ($(shell uname -s), Linux)

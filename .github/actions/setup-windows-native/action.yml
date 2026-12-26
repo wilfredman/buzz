@@ -1,0 +1,61 @@
+name: Set up Windows native dependencies
+description: Cache the Vulkan SDK and matching Whisper binaries.
+runs:
+  using: composite
+  steps:
+    - name: Identify Whisper sources
+      id: sources
+      shell: pwsh
+      run: |
+        if (-not $env:ImageVersion) { throw 'Runner image version is unavailable' }
+        $commit = git rev-parse HEAD:whisper.cpp
+        if ($LASTEXITCODE -ne 0) { throw 'Could not identify Whisper sources' }
+        "commit=$commit" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+        "image=$env:ImageVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+    - name: Restore Whisper binaries
+      id: whisper
+      uses: actions/cache@v6
+      with:
+        path: buzz/whisper_cpp
+        key: whisper-windows-${{ runner.arch }}-${{ steps.sources.outputs.image }}-${{ steps.sources.outputs.commit }}-${{ hashFiles('Makefile', '.github/actions/setup-windows-native/action.yml', 'dll_backup/SDL2.dll') }}-v1
+
+    - name: Enable cached Whisper binaries
+      if: steps.whisper.outputs.cache-hit == 'true'
+      shell: pwsh
+      run: |
+        foreach ($file in @('whisper-cli.exe', 'whisper-server.exe', 'SDL2.dll', 'ggml-silero-v6.2.0.bin')) {
+          if (-not (Test-Path -LiteralPath (Join-Path 'buzz/whisper_cpp' $file) -PathType Leaf)) {
+            throw "Cached Whisper binaries are missing $file"
+          }
+        }
+        'BUZZ_REUSE_NATIVE_BUILDS=1' | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+    - name: Restore Vulkan SDK
+      id: sdk
+      if: steps.whisper.outputs.cache-hit != 'true'
+      uses: actions/cache@v6
+      with:
+        path: C:\VulkanSDK\1.4.313.2
+        key: vulkan-sdk-windows-1.4.313.2-${{ runner.arch }}-v1
+
+    - name: Install or verify Vulkan SDK
+      if: steps.whisper.outputs.cache-hit != 'true'
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $sdk = 'C:\VulkanSDK\1.4.313.2'
+        if ('${{ steps.sdk.outputs.cache-hit }}' -ne 'true') {
+          $installer = Join-Path $env:RUNNER_TEMP 'VulkanSDK-Installer.exe'
+          curl.exe -f -L -o $installer 'https://sdk.lunarg.com/sdk/download/1.4.313.2/windows/vulkan-sdk.exe'
+          if ($LASTEXITCODE -ne 0) { throw 'Vulkan SDK download failed' }
+          & $installer --accept-licenses --default-answer --confirm-command install
+          if ($LASTEXITCODE -ne 0) { throw 'Vulkan SDK installation failed' }
+        }
+        foreach ($file in @('Bin\glslc.exe', 'Include\vulkan\vulkan.h', 'Lib\vulkan-1.lib', 'Lib\cmake\SPIRV-Headers\SPIRV-HeadersConfig.cmake')) {
+          if (-not (Test-Path -LiteralPath (Join-Path $sdk $file) -PathType Leaf)) {
+            throw "Vulkan SDK is missing $file"
+          }
+        }
+        "VULKAN_SDK=$sdk" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+        (Join-Path $sdk 'Bin') | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append

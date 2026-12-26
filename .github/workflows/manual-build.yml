@@ -1,124 +1,31 @@
----
 name: Manual Build
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      rebuild_bundle:
+        description: Rebuild the application bundle even if a cached copy exists
+        type: boolean
+        default: false
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   build:
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-latest
+    timeout-minutes: 90
     env:
       BUZZ_DISABLE_TELEMETRY: true
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-latest
-          - os: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           submodules: recursive
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/build-windows-installer
         with:
-          python-version: "3.13"
-
-      - name: Install Vulkan SDK (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $ver = '1.4.313.2'
-          curl.exe -f -o "$env:RUNNER_TEMP/VulkanSDK-Installer.exe" -L "https://sdk.lunarg.com/sdk/download/$ver/windows/vulkan-sdk.exe"
-          if ($LASTEXITCODE -ne 0) { throw 'Vulkan SDK download failed' }
-          & "$env:RUNNER_TEMP/VulkanSDK-Installer.exe" --accept-licenses --default-answer --confirm-command install
-          if ($LASTEXITCODE -ne 0) { throw 'Vulkan SDK installation failed' }
-          Add-Content $env:GITHUB_ENV "VULKAN_SDK=C:\VulkanSDK\$ver"
-          Add-Content $env:GITHUB_PATH "C:\VulkanSDK\$ver\bin"
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v9.0.0
-
-      - name: Load cached venv
-        uses: actions/cache@v4
+          rebuild-bundle: ${{ inputs.rebuild_bundle }}
+      - uses: actions/upload-artifact@v7
         with:
-          path: .venv
-          key: venv-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/uv.lock') }}
-
-      - name: Install Inno Setup on Windows
-        if: runner.os == 'Windows'
-        uses: crazy-max/ghaction-chocolatey@v4
-        with:
-          args: install innosetup --yes
-
-      - name: Prepare Caddy
-        if: runner.os == 'Windows'
-        uses: ./.github/actions/setup-caddy
-
-      - uses: AnimMouse/setup-ffmpeg@v1
-        id: setup-ffmpeg
-        with:
-          version: ${{ matrix.os == 'macos-latest' && '711' || '8.1' }}
-
-      - name: Add msbuild to PATH
-        if: runner.os == 'Windows'
-        uses: microsoft/setup-msbuild@v3
-
-      - name: Install dependencies
-        run: uv sync
-
-      - name: Install MSVC runtime
-        if: runner.os == 'Windows'
-        run: uv pip install msvc-runtime
-
-      - name: Bundle
-        run: |
-          if [ "$RUNNER_OS" == "macOS" ]; then
-
-            brew install create-dmg
-            uv run make bundle_mac_unsigned
-
-          elif [ "$RUNNER_OS" == "Windows" ]; then
-
-            cp -r ./dll_backup ./buzz/
-            uv run make bundle_windows
-
-          fi
-        shell: bash
-
-      - name: Smoke test Windows installer
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: uv run --no-sync pwsh -NoProfile -File ./scripts/smoke-test-windows-installer.ps1
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Buzz-${{ runner.os }}
-          path: |
-            dist/Buzz*-windows.exe
-            dist/Buzz*-mac.dmg
-
-  build-snap:
-    runs-on: ubuntu-latest
-    env:
-      BUZZ_DISABLE_TELEMETRY: true
-    outputs:
-      snap: ${{ steps.snapcraft.outputs.snap }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: recursive
-      - uses: snapcore/action-build@v1
-        id: snapcraft
-      - run: |
-          sudo apt-get update
-          sudo apt-get install libportaudio2
-      - run: sudo snap install --devmode *.snap
-      - run: |
-          cd $HOME
-          xvfb-run buzz --version
-      - uses: actions/upload-artifact@v4
-        with:
-          name: snap
-          path: ${{ steps.snapcraft.outputs.snap }}
+          name: Buzz-Windows
+          path: dist/Buzz*-windows.exe
+          if-no-files-found: error

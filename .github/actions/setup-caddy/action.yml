@@ -3,15 +3,22 @@ description: Download and verify the Caddy distribution bundled with Buzz.
 runs:
   using: composite
   steps:
+    - name: Restore Caddy download
+      uses: actions/cache@v6
+      with:
+        path: ${{ runner.temp }}/buzz-caddy-2.11.9.zip
+        key: caddy-windows-amd64-2.11.9-ad93112d-v1
     - shell: pwsh
       run: |
         $ErrorActionPreference = 'Stop'
         $version = '2.11.9'
         $expectedHash = 'ad93112d335ee687100c4c9f11bced16ca590377976b7fe7883882b9e797e472'
-        $archive = Join-Path $env:RUNNER_TEMP "caddy_$version.zip"
+        $archive = Join-Path $env:RUNNER_TEMP "buzz-caddy-$version.zip"
         $destination = Join-Path $env:RUNNER_TEMP 'buzz-caddy'
         $url = "https://github.com/caddyserver/caddy/releases/download/v$version/caddy_${version}_windows_amd64.zip"
-        Invoke-WebRequest -Uri $url -OutFile $archive
+        if (-not (Test-Path -LiteralPath $archive -PathType Leaf)) {
+          Invoke-WebRequest -Uri $url -OutFile $archive
+        }
         $actualHash = (Get-FileHash -Path $archive -Algorithm SHA256).Hash
         if ($actualHash -ne $expectedHash) {
           throw "Caddy archive SHA256 mismatch: $actualHash"

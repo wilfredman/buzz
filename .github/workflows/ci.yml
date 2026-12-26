@@ -13,361 +13,83 @@ concurrency:
 
 jobs:
   test:
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-latest
     env:
       BUZZ_DISABLE_TELEMETRY: true
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-latest
-          - os: windows-latest
-          - os: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
         with:
           submodules: recursive
-
-      - name: Set up Python
-        uses: actions/setup-python@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
-
-      - name: Install Vulkan SDK (Linux)
-        if: startsWith(matrix.os, 'ubuntu-')
-        uses: jakoch/install-vulkan-sdk-action@v1.6.0
+      - uses: astral-sh/setup-uv@v9.0.0
         with:
-          vulkan_version: 1.4.309.0
-          cache: true
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-
-      # whisper.cpp 1.8.6's ggml-vulkan backend requires the SPIRV-Headers CMake
-      # config package, which the humbletim prebuilt SDK does not ship on Windows.
-      # Use LunarG's official installer (same approach as llama.cpp CI) instead.
-      - name: Install Vulkan SDK (Windows)
-        if: matrix.os == 'windows-latest'
-        shell: pwsh
-        run: |
-          # 1.4.313.2 is the oldest SDK that ships the SPIRV-Headers CMake config
-          # (SPIRV-HeadersConfig.cmake) under VULKAN_SDK, required by whisper.cpp 1.8.6.
-          $ver = '1.4.313.2'
-          curl.exe -f -o "$env:RUNNER_TEMP/VulkanSDK-Installer.exe" -L "https://sdk.lunarg.com/sdk/download/$ver/windows/vulkan-sdk.exe"
-          & "$env:RUNNER_TEMP/VulkanSDK-Installer.exe" --accept-licenses --default-answer --confirm-command install
-          Add-Content $env:GITHUB_ENV "VULKAN_SDK=C:\VulkanSDK\$ver"
-          Add-Content $env:GITHUB_PATH "C:\VulkanSDK\$ver\bin"
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v9.0.0
-
-      - name: Load cached venv
-        id: cached-uv-dependencies
-        uses: actions/cache@v6
-        with:
-          path: .venv
-          key: venv-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/uv.lock') }}
-
+          enable-cache: true
+      - uses: microsoft/setup-msbuild@v3
+      - uses: ./.github/actions/setup-windows-native
       - uses: AnimMouse/setup-ffmpeg@v1
-        id: setup-ffmpeg
         with:
-          version: ${{ matrix.os == 'macos-latest' && '711' || '8.1' }}
-
+          version: "8.1"
       - name: Test ffmpeg
         run: ffmpeg -i ./testdata/audio-long.mp3 ./testdata/audio-long.wav
-
-      - name: Add msbuild to PATH
-        uses: microsoft/setup-msbuild@v3
-        if: runner.os == 'Windows'
-
-      - name: Install apt dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install libyaml-dev libxkbcommon-x11-0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-xinerama0 libxcb-shape0 libxcb-cursor0 libportaudio2 gettext libpulse0 libgl1-mesa-dev libvulkan-dev spirv-headers ccache
-        if: "startsWith(matrix.os, 'ubuntu-')"
-
-      # Since Ubuntu 26.04, PortAudio fails to initialize (and `import sounddevice`
-      # raises) when its PulseAudio backend cannot reach a server. Runners run no
-      # audio server, so start a headless one with a dummy output for the tests.
-      - name: Start PulseAudio
-        if: "startsWith(matrix.os, 'ubuntu-')"
-        run: |
-          sudo apt-get install -y pulseaudio
-          pulseaudio -D --exit-idle-time=-1 --disallow-exit -n \
-            --load=module-native-protocol-unix \
-            --load=module-null-sink \
-            --load=module-always-sink
-          pulseaudio --check
-
       - name: Install dependencies
-        run: uv sync
-
+        run: uv sync --locked
       - name: Test
-        run: |
-          uv run make test
+        run: uv run --locked make test
         shell: bash
         env:
           PYTHONFAULTHANDLER: "1"
-
-      - name: Upload coverage reports to Codecov with GitHub Action
+      - name: Upload coverage reports
         uses: codecov/codecov-action@v7
         with:
-          flags: ${{ runner.os }}
+          flags: Windows
           token: ${{ secrets.CODECOV_TOKEN }}
-        env:
-          CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
 
   build:
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-latest
     timeout-minutes: 90
     env:
       BUZZ_DISABLE_TELEMETRY: true
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-latest
-          - os: windows-latest
-          - os: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
         with:
           submodules: recursive
-
-      - name: Set up Python
-        uses: actions/setup-python@v7
-        with:
-          python-version: "3.13"
-
-      - name: Install Vulkan SDK (Linux)
-        if: startsWith(matrix.os, 'ubuntu-')
-        uses: jakoch/install-vulkan-sdk-action@v1.6.0
-        with:
-          vulkan_version: 1.4.309.0
-          cache: true
-          cache_save_if: false
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-
-      # whisper.cpp 1.8.6's ggml-vulkan backend requires the SPIRV-Headers CMake
-      # config package, which the humbletim prebuilt SDK does not ship on Windows.
-      # Use LunarG's official installer (same approach as llama.cpp CI) instead.
-      - name: Install Vulkan SDK (Windows)
-        if: matrix.os == 'windows-latest'
-        shell: pwsh
-        run: |
-          # 1.4.313.2 is the oldest SDK that ships the SPIRV-Headers CMake config
-          # (SPIRV-HeadersConfig.cmake) under VULKAN_SDK, required by whisper.cpp 1.8.6.
-          $ver = '1.4.313.2'
-          curl.exe -f -o "$env:RUNNER_TEMP/VulkanSDK-Installer.exe" -L "https://sdk.lunarg.com/sdk/download/$ver/windows/vulkan-sdk.exe"
-          & "$env:RUNNER_TEMP/VulkanSDK-Installer.exe" --accept-licenses --default-answer --confirm-command install
-          Add-Content $env:GITHUB_ENV "VULKAN_SDK=C:\VulkanSDK\$ver"
-          Add-Content $env:GITHUB_PATH "C:\VulkanSDK\$ver\bin"
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v9.0.0
-        with:
-          save-cache: false
-
-      - name: Load cached venv
-        id: cached-uv-dependencies
-        uses: actions/cache@v6
-        with:
-          path: .venv
-          key: venv-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/uv.lock') }}
-
-      - name: Install Inno Setup on Windows
-        uses: crazy-max/ghaction-chocolatey@v4
-        with:
-          args: install innosetup --yes
-        if: runner.os == 'Windows'
-
-      - name: Prepare Caddy
-        if: runner.os == 'Windows'
-        uses: ./.github/actions/setup-caddy
-
-      - name: Add msbuild to PATH
-        uses: microsoft/setup-msbuild@v3
-        if: runner.os == 'Windows'
-
-      - name: Install apt dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install libyaml-dev libxkbcommon-x11-0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-xinerama0 libxcb-shape0 libxcb-cursor0 libportaudio2 gettext libpulse0 libgl1-mesa-dev libvulkan-dev spirv-headers ccache
-
-          # Remove unused build tools to free up space
-          sudo apt-get remove -y azure-cli google-cloud-sdk hhvm google-chrome-stable firefox powershell mono-devel || true
-          sudo apt-get autoremove -y
-          sudo apt-get clean
-          rm -rf /opt/hostedtoolcache/node /opt/hostedtoolcache/go /opt/hostedtoolcache/Ruby /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk || true
-          
-          # Check available disk space
-          echo "=== Disk space ==="
-          df -h
-        if: "startsWith(matrix.os, 'ubuntu-')"
-
-      - name: Install dependencies
-        run: |
-          uv sync
-          python -m pip cache purge
-          
-          # Check available disk space
-          echo "=== Disk space ==="
-          df -h
-
-      - uses: AnimMouse/setup-ffmpeg@v1
-        id: setup-ffmpeg
-        with:
-          version: ${{ matrix.os == 'macos-latest' && '711' || '8.1' }}
-
-      - name: Install MSVC for Windows
-        run: |
-          if [ "$RUNNER_OS" == "Windows" ]; then
-            uv pip install msvc-runtime
-          fi
-        shell: bash
-
-      - uses: ruby/setup-ruby@v1
-        with:
-          ruby-version: "3.0"
-          bundler-cache: true
-        if: "startsWith(matrix.os, 'ubuntu-')"
-
-      - name: Install FPM
-        run: gem install fpm
-        if: "startsWith(matrix.os, 'ubuntu-')"
-
-      - name: Clear space on Windows
-        if: runner.os == 'Windows'
-        run: |         
-          rm 'C:\Android\android-sdk\' -r -force
-          rm 'C:\Program Files (x86)\Google\' -r -force
-          rm 'C:\tools\kotlinc\' -r -force
-          rm 'C:\tools\php\' -r -force
-          rm 'C:\selenium\' -r -force
-        shell: pwsh
-
-      - name: Bundle
-        run: |
-          if [ "$RUNNER_OS" == "macOS" ]; then
-
-            # The runner image ships aws/tap, which Homebrew now warns about on
-            # every invocation because whole-tap trust is required. Nothing here
-            # uses it, so drop it to keep the build log readable.
-            brew untap aws/tap || true
-
-            brew install create-dmg
-
-            sudo pkill -9 XProtect >/dev/null || true;
-            while pgrep XProtect; do sleep 3; done;
-
-            CERTIFICATE_PATH=$RUNNER_TEMP/build_certificate.p12
-            KEYCHAIN_PATH=$RUNNER_TEMP/app-signing.keychain-db
-
-            echo -n "$BUILD_CERTIFICATE_BASE64" | base64 --decode -o $CERTIFICATE_PATH
-
-            security create-keychain -p "$KEYCHAIN_PASSWORD" $KEYCHAIN_PATH
-            security set-keychain-settings -lut 21600 $KEYCHAIN_PATH
-            security unlock-keychain -p "$KEYCHAIN_PASSWORD" $KEYCHAIN_PATH
-
-            security import $CERTIFICATE_PATH -P "$P12_PASSWORD" -A -t cert -f pkcs12 -k $KEYCHAIN_PATH
-            security list-keychain -d user -s $KEYCHAIN_PATH
-
-            xcrun notarytool store-credentials --apple-id "$APPLE_ID" --password "$APPLE_APP_PASSWORD" --team-id "$APPLE_TEAM_ID" notarytool --validate
-
-            uv run make bundle_mac
-
-          elif [ "$RUNNER_OS" == "Windows" ]; then
-
-            cp -r ./dll_backup ./buzz/
-            uv run make bundle_windows
-
-          elif [ "$RUNNER_OS" == "Linux" ]; then
-
-            uv run make bundle_appimage
-
-          fi
-        env:
-          BUZZ_CODESIGN_IDENTITY: ${{ secrets.BUZZ_CODESIGN_IDENTITY }}
-          BUZZ_KEYCHAIN_NOTARY_PROFILE: ${{ secrets.BUZZ_KEYCHAIN_NOTARY_PROFILE }}
-          BUILD_CERTIFICATE_BASE64: ${{ secrets.BUILD_CERTIFICATE_BASE64 }}
-          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
-          P12_PASSWORD: ${{ secrets.P12_PASSWORD }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        shell: bash
-
-      - name: Smoke test Windows installer
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: uv run --no-sync pwsh -NoProfile -File ./scripts/smoke-test-windows-installer.ps1
-
+      - uses: ./.github/actions/build-windows-installer
       - uses: actions/upload-artifact@v7
         with:
-          name: Buzz-${{ runner.os }}-${{ runner.arch }}
-          path: |
-            dist/Buzz*-windows.exe
-            dist/Buzz*-mac.dmg
-            dist/Buzz*.AppImage
+          name: Buzz-Windows-${{ runner.arch }}
+          path: dist/Buzz*-windows.exe
+          if-no-files-found: error
 
   build_wheels:
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-latest
     env:
       BUZZ_DISABLE_TELEMETRY: true
-    strategy:
-      fail-fast: false
-      matrix:
-        # The Linux wheel requires the glibc of the machine it is built on (see
-        # hatch_build.py), so build it on the oldest Ubuntu we want to support
-        # rather than ubuntu-latest.
-        os: [ubuntu-24.04, windows-latest, macos-latest]
-
     steps:
       - uses: actions/checkout@v7
         with:
           submodules: recursive
-
-      - name: Install Vulkan SDK (Linux)
-        if: startsWith(matrix.os, 'ubuntu-')
-        uses: jakoch/install-vulkan-sdk-action@v1.6.0
+      - uses: actions/setup-python@v7
         with:
-          vulkan_version: 1.4.309.0
-          cache: true
-          cache_save_if: false
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-
-      # whisper.cpp 1.8.6's ggml-vulkan backend requires the SPIRV-Headers CMake
-      # config package, which the humbletim prebuilt SDK does not ship on Windows.
-      # Use LunarG's official installer (same approach as llama.cpp CI) instead.
-      - name: Install Vulkan SDK (Windows)
-        if: matrix.os == 'windows-latest'
-        shell: pwsh
-        run: |
-          # 1.4.313.2 is the oldest SDK that ships the SPIRV-Headers CMake config
-          # (SPIRV-HeadersConfig.cmake) under VULKAN_SDK, required by whisper.cpp 1.8.6.
-          $ver = '1.4.313.2'
-          curl.exe -f -o "$env:RUNNER_TEMP/VulkanSDK-Installer.exe" -L "https://sdk.lunarg.com/sdk/download/$ver/windows/vulkan-sdk.exe"
-          & "$env:RUNNER_TEMP/VulkanSDK-Installer.exe" --accept-licenses --default-answer --confirm-command install
-          Add-Content $env:GITHUB_ENV "VULKAN_SDK=C:\VulkanSDK\$ver"
-          Add-Content $env:GITHUB_PATH "C:\VulkanSDK\$ver\bin"
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v9.0.0
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@v9.0.0
         with:
-          save-cache: false
-
-      - name: Build wheels
+          enable-cache: true
+      - uses: microsoft/setup-msbuild@v3
+      - uses: ./.github/actions/setup-windows-native
+      - name: Build Windows wheel
         run: uv build --wheel
         shell: bash
-
       - uses: actions/upload-artifact@v7
         with:
-          name: buzz-wheel-${{ runner.os }}-${{ runner.arch }}
-          path: ./dist/*.whl
+          name: buzz-wheel-Windows-${{ runner.arch }}
+          path: dist/*.whl
+          if-no-files-found: error
 
   publish_pypi:
     needs: [build_wheels, test]
-    runs-on: ubuntu-latest
-    env:
-      BUZZ_DISABLE_TELEMETRY: true
+    runs-on: windows-latest
     environment: pypi
     permissions:
       id-token: write
@@ -375,51 +97,31 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
-          pattern: buzz-wheel-*
+          pattern: buzz-wheel-Windows-*
           path: dist
           merge-multiple: true
-
-      - uses: pypa/gh-action-pypi-publish@release/v1
-        with:
-          verbose: true
-          password: ${{ secrets.PYPI_TOKEN }}
+      - uses: astral-sh/setup-uv@v9.0.0
+      - name: Publish wheel
+        shell: pwsh
+        env:
+          PYPI_TOKEN: ${{ secrets.PYPI_TOKEN }}
+        run: |
+          if ($env:PYPI_TOKEN) { $env:UV_PUBLISH_TOKEN = $env:PYPI_TOKEN }
+          uv publish
+          if ($LASTEXITCODE -ne 0) { throw 'PyPI publishing failed' }
 
   release:
-    runs-on: ${{ matrix.os }}
-    env:
-      BUZZ_DISABLE_TELEMETRY: true
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-latest
-          - os: windows-latest
-          # Current AppImage files are too large for the release
-          # This should be re-enabled if we can get AppImage size under ~2GB
-          # - os: ubuntu-latest 
+    runs-on: windows-latest
     needs: [build, test]
     if: startsWith(github.ref, 'refs/tags/')
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@v7
-        with:
-          submodules: recursive
-
       - uses: actions/download-artifact@v8
         with:
-          name: Buzz-${{ runner.os }}-${{ runner.arch }}
-
-      - name: Rename .dmg files
-        if: runner.os == 'macOS'
-        run: |
-          for file in Buzz*.dmg; do
-            mv "$file" "${file%.dmg}-${{ runner.arch }}.dmg"
-          done
-
+          name: Buzz-Windows-${{ runner.arch }}
       - name: Release
         uses: softprops/action-gh-release@v2
         with:
-          files: |
-            Buzz*-unix.tar.gz
-            Buzz*.exe
-            Buzz*.dmg
-            Buzz*.AppImage
+          files: Buzz*-windows.exe
+          fail_on_unmatched_files: true

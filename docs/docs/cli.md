@@ -176,9 +176,19 @@ and its `LICENSE`. Set `CADDY_SOURCE_DIR` to its directory, or pass
 & "C:\path\to\ISCC.exe" /DCaddySourceDir="C:\path\to\caddy" installer.iss
 ```
 
-The CI and manual build workflows download a pinned, SHA-256-verified Caddy
-release and smoke-test the Windows installer and installed command-line app.
-The manual workflow uploads unsigned development builds as workflow artifacts.
+The CI and manual build workflows build Windows installers only. They cache
+the Caddy download, Vulkan SDK, Whisper binaries and application bundle, and
+smoke-test the installer and installed command-line app. Caddy is SHA-256
+verified even when restored from cache. The application bundle is reused only
+when the runner image and tracked bundle inputs are unchanged; changes limited
+to `installer.iss` can therefore reuse it. Cache entries can expire or be
+evicted, so a later run may still rebuild.
+
+To build manually, push the changes, open **Actions > Manual Build > Run
+workflow**, select the branch, and download **Buzz-Windows** from the completed
+run's artifacts. Select **Rebuild the application bundle** to bypass its cache.
+This does not replace an existing cache entry. Manual builds are unsigned; tag
+releases publish Windows installers and wheels.
 
 On Windows,
 BitLocker Drive Encryption is available in Pro, Enterprise, and Education

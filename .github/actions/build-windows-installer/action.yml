@@ -1,0 +1,101 @@
+name: Build Windows installer
+description: Reuse an unchanged app bundle and build and test the installer.
+inputs:
+  rebuild-bundle:
+    description: Bypass the application bundle cache.
+    required: false
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - name: Identify application bundle inputs
+      id: bundle-key
+      shell: pwsh
+      run: |
+        if (-not $env:ImageVersion) { throw 'Runner image version is unavailable' }
+        $files = git ls-files --stage -- . ':(exclude)installer.iss'
+        if ($LASTEXITCODE -ne 0) { throw 'Could not identify bundle inputs' }
+        $content = [Text.Encoding]::UTF8.GetBytes(($files -join "`n"))
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try {
+          $hash = [BitConverter]::ToString($sha.ComputeHash($content)).Replace('-', '').ToLowerInvariant()
+        } finally {
+          $sha.Dispose()
+        }
+        "hash=$hash" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+        "image=$env:ImageVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+    - name: Restore application bundle
+      id: bundle
+      if: inputs.rebuild-bundle != 'true'
+      uses: actions/cache@v6
+      with:
+        path: dist/Buzz
+        key: buzz-bundle-windows-${{ runner.arch }}-${{ steps.bundle-key.outputs.image }}-${{ steps.bundle-key.outputs.hash }}-v1
+
+    - name: Free space for a fresh bundle
+      if: steps.bundle.outputs.cache-hit != 'true'
+      shell: pwsh
+      run: |
+        foreach ($path in @('C:\Android\android-sdk', 'C:\Program Files (x86)\Google', 'C:\tools\kotlinc', 'C:\tools\php', 'C:\selenium')) {
+          if (Test-Path -LiteralPath $path) {
+            Remove-Item -LiteralPath $path -Recurse -Force
+          }
+        }
+
+    - uses: actions/setup-python@v7
+      if: steps.bundle.outputs.cache-hit != 'true'
+      with:
+        python-version: "3.13"
+    - uses: astral-sh/setup-uv@v9.0.0
+      with:
+        enable-cache: ${{ steps.bundle.outputs.cache-hit != 'true' }}
+    - uses: microsoft/setup-msbuild@v3
+      if: steps.bundle.outputs.cache-hit != 'true'
+    - uses: ./.github/actions/setup-windows-native
+      if: steps.bundle.outputs.cache-hit != 'true'
+    - uses: AnimMouse/setup-ffmpeg@v1
+      if: steps.bundle.outputs.cache-hit != 'true'
+      with:
+        version: "8.1"
+
+    - name: Install build dependencies
+      if: steps.bundle.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        uv sync --locked
+        uv pip install msvc-runtime
+
+    - name: Build application bundle
+      if: steps.bundle.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        if [ ! -f buzz/whisper_cpp/whisper-cli.exe ] || [ ! -f buzz/whisper_cpp/whisper-server.exe ] || [ ! -f buzz/whisper_cpp/SDL2.dll ] || [ ! -f buzz/whisper_cpp/ggml-silero-v6.2.0.bin ]; then
+          uv run --locked make buzz/whisper_cpp
+        fi
+        uv run --locked make ctc_forced_aligner_ext
+        cp -r ./dll_backup ./buzz/
+        uv run --locked make dist/Buzz
+
+    - name: Verify application bundle
+      shell: pwsh
+      run: |
+        foreach ($file in @('Buzz.exe', '_internal\libssl-3-x64.dll', '_internal\libcrypto-3-x64.dll')) {
+          if (-not (Test-Path -LiteralPath (Join-Path 'dist/Buzz' $file) -PathType Leaf)) {
+            throw "Application bundle is missing $file"
+          }
+        }
+
+    - name: Install Inno Setup
+      uses: crazy-max/ghaction-chocolatey@v4
+      with:
+        args: install innosetup --yes
+    - uses: ./.github/actions/setup-caddy
+    - name: Build installer
+      shell: pwsh
+      run: |
+        iscc installer.iss
+        if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed' }
+    - name: Smoke test installer
+      shell: pwsh
+      run: uv run --no-project pwsh -NoProfile -File ./scripts/smoke-test-windows-installer.ps1

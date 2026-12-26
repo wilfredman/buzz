@@ -91,7 +91,7 @@ Latest development version will have latest bug fixes and most recent features. 
   4. Download the installation file. Please note that you need to be logged in the Github to see the download links.
   ![Latest build example](https://chidiwilliams.github.io/buzz/img/latest-development-build.jpeg "Latest build example")
 
-- **Linux** users can get the latest Appimage version following notes above or with this command `sudo snap install buzz --edge`
+The current workflows produce Windows development builds only.
 
 ### 10. Why is my system theme not applied to Buzz installed from Flatpak?
  
