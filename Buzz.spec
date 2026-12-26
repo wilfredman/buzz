@@ -121,19 +121,55 @@ if platform.system() == "Windows":
         if os.path.isdir(_dlls_dir):
             for _f in os.listdir(_dlls_dir):
                 binaries.append((os.path.join(_dlls_dir, _f), os.path.join(_py_dest, "DLLs")))
-        # The installer copies this matched pair beside Buzz.exe.
-        _openssl_names = ("libssl-3-x64.dll", "libcrypto-3-x64.dll")
-        _openssl_dir = next(
-            (directory for directory in (_base, _dlls_dir)
-             if all(os.path.isfile(os.path.join(directory, name)) for name in _openssl_names)),
-            None,
+        # Bundle a matching OpenSSL pair for the interpreter and frozen app.
+        # CPython distributions use names such as libssl-3.dll/libcrypto-3.dll
+        # (and occasionally -x64 variants), so do not assume a fixed suffix.
+        _openssl_dirs = (
+            _base,
+            _dlls_dir,
+            _sys.prefix,
+            os.path.join(_sys.prefix, "DLLs"),
         )
-        if _openssl_dir is None:
-            raise FileNotFoundError(
-                f"Could not find a complete OpenSSL DLL pair in {_base} or {_dlls_dir}"
+        _openssl_pair = None
+        _openssl_roots = dict.fromkeys(
+            (_base, _sys.prefix, _openssl_dirs[1], _openssl_dirs[3])
+        )
+        for _openssl_root in _openssl_roots:
+            if not os.path.isdir(_openssl_root):
+                continue
+            for _openssl_dir, _subdirs, _files in os.walk(_openssl_root):
+                _ssl_dlls = sorted(
+                    os.path.join(_openssl_dir, name)
+                    for name in _files
+                    if name.lower().startswith("libssl-") and name.lower().endswith(".dll")
+                )
+                _crypto_dlls = sorted(
+                    os.path.join(_openssl_dir, name)
+                    for name in _files
+                    if name.lower().startswith("libcrypto-") and name.lower().endswith(".dll")
+                )
+                for _ssl_dll in _ssl_dlls:
+                    _ssl_suffix = os.path.basename(_ssl_dll).lower().removeprefix("libssl-").removesuffix(".dll")
+                    for _crypto_dll in _crypto_dlls:
+                        _crypto_suffix = os.path.basename(_crypto_dll).lower().removeprefix("libcrypto-").removesuffix(".dll")
+                        if _ssl_suffix == _crypto_suffix:
+                            _openssl_pair = (_ssl_dll, _crypto_dll)
+                            break
+                    if _openssl_pair is not None:
+                        break
+                if _openssl_pair is not None:
+                    break
+            if _openssl_pair is not None:
+                break
+        if _openssl_pair is not None:
+            for _openssl_dll in _openssl_pair:
+                binaries.append((_openssl_dll, "."))
+                binaries.append((_openssl_dll, os.path.join(_py_dest, "DLLs")))
+        else:
+            print(
+                f"WARNING: Could not find a matching OpenSSL DLL pair in "
+                f"{', '.join(dict.fromkeys(_openssl_dirs))}"
             )
-        for _openssl_dll in _openssl_names:
-            binaries.append((os.path.join(_openssl_dir, _openssl_dll), "."))
         # Bundle standard library
         datas.append((os.path.join(_base, "Lib"), os.path.join(_py_dest, "Lib")))
     else:
