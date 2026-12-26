@@ -1090,20 +1090,24 @@ def create_app(
 
     @app.get("/reports")
     def reports():
+        selected_report = request.args.get("report", "doctor")
+        if selected_report not in ("doctor", "front_desk", "technician"):
+            return Response("Invalid report.", status=400)
         records = sorted(
             transcript_index.search("", "", ""), key=_record_timestamp, reverse=True
         )
         report_groups = (
-            ("Doctor Actions", "Not completed and the transcript contains Rx or prescription.",
+            ("doctor", "Doctor Actions", "Not completed and the transcript contains Rx or prescription.",
              [record for record in records if record.followup_status != "completed"
               and re.search(r"\b(?:rx|prescription)\b", record.transcript, re.IGNORECASE)]),
-            ("Front Desk Actions", "Follow-up status is New.",
+            ("front_desk", "Front Desk Actions", "Follow-up status is New.",
              [record for record in records if record.followup_status == "new"]),
-            ("Technician Actions", "Follow-up status is Technician Required.",
+            ("technician", "Technician Actions", "Follow-up status is Technician Required.",
              [record for record in records if record.followup_status == "technician_required"]),
         )
         return render_template(
             "reports.html", title=main_title, report_groups=report_groups,
+            selected_report=selected_report, calendar_args=_calendar_query_args(),
             back_url=url_for("index", **_calendar_query_args()),
             record_dates={
                 record.record_id: day.isoformat() if day else "undated"

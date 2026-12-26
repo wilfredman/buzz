@@ -628,8 +628,10 @@ status change is preserved for the same call, though a newer matching call can
 update a New or In progress message again.
 
 Open **Reports** beside Insights for action lists covering all dates, including
-undated messages. Doctor Actions shows non-completed messages whose transcript
-contains the whole word "Rx" or "prescription" (case-insensitive). Front Desk
+undated messages. Select the **Doctor Actions**, **Front Desk Actions**, or
+**Technician Actions** tab to see each list. Doctor Actions shows non-completed
+messages whose transcript contains the whole word "Rx" or "prescription"
+(case-insensitive). Front Desk
 Actions shows New messages, and Technician Actions shows messages marked
 Technician Required. A message can appear in more than one report. Use
 **Manage follow-up** to open the message on its calendar day.

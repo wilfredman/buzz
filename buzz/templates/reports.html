@@ -25,6 +25,9 @@
     a { color: var(--link); }
     h1 { margin: 28px 0 8px; }
     .subtitle, .description, .metadata { color: var(--muted); }
+    .report-tabs { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: 20px; }
+    .report-tabs a { display: block; padding: .65rem .85rem; border: 1px solid var(--border); border-radius: .5rem; background: var(--panel); text-decoration: none; font-weight: 650; }
+    .report-tabs a[aria-current="page"] { border-color: var(--link); color: var(--text); box-shadow: inset 0 -3px var(--link); }
     .report { margin-top: 20px; padding: 20px; background: var(--panel); border: 1px solid var(--border); border-radius: .8rem; }
     .report h2 { margin: 0; font-size: 1.15rem; }
     .message { border-top: 1px solid var(--border); padding: 14px 0; }
@@ -38,7 +41,12 @@
     <nav aria-label="Reports navigation"><a href="{{ back_url }}">← Back to messages</a></nav>
     <h1>Reports</h1>
     <p class="subtitle">Action reports include messages from all dates. A message may appear in more than one report.</p>
-    {% for name, description, records in report_groups %}
+    <nav class="report-tabs" aria-label="Action reports">
+      {% for key, name, description, records in report_groups %}
+      <a href="{{ url_for('reports', report=key, **calendar_args) }}"{% if key == selected_report %} aria-current="page"{% endif %}>{{ name }} ({{ records|length }})</a>
+      {% endfor %}
+    </nav>
+    {% for key, name, description, records in report_groups if key == selected_report %}
     <section class="report">
       <h2>{{ name }} ({{ records|length }})</h2>
       <p class="description">{{ description }}</p>

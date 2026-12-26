@@ -1215,10 +1215,20 @@ def test_action_reports_and_technician_followup(tmp_path):
     url = html.unescape(re.search(r'href="([^"]+)">Reports</a>', index).group(1))
     page = client.get(url).get_data(as_text=True)
     assert "date=2026-11-05" in html.unescape(page.split("← Back to messages")[0])
-    groups = {
-        name: page.split(f"<h2>{name} (", 1)[1].split("</section>", 1)[0]
-        for name in ("Doctor Actions", "Front Desk Actions", "Technician Actions")
-    }
+    tabs = {}
+    for name in ("Doctor Actions", "Front Desk Actions", "Technician Actions"):
+        match = re.search(rf'<a href="([^"]+)"[^>]*>{name} \(\d+\)</a>', page)
+        assert match is not None
+        tabs[name] = html.unescape(match.group(1))
+    assert 'aria-current="page">Doctor Actions (3)</a>' in page
+    groups = {}
+    for name, tab_url in tabs.items():
+        tab_page = client.get(tab_url).get_data(as_text=True)
+        assert f'aria-current="page">{name} (' in tab_page
+        assert "date=2026-11-05" in html.unescape(tab_page.split("← Back to messages")[0])
+        assert len(re.findall(r'<section class="report">', tab_page)) == 1
+        groups[name] = tab_page.split(f"<h2>{name} (", 1)[1].split("</section>", 1)[0]
+    assert client.get("/reports?report=invalid").status_code == 400
     assert {name for name in messages if f">{name}.txt</a>" in groups["Doctor Actions"]} == {
         "rx", "prescription", "tech"
     }
@@ -1229,7 +1239,7 @@ def test_action_reports_and_technician_followup(tmp_path):
         "tech"
     }
     assert f'/?date=2026-11-05#message-{ids["rx"]}' in page
-    assert f'/?date=undated#message-{ids["tech"]}' in page
+    assert f'/?date=undated#message-{ids["tech"]}' in groups["Technician Actions"]
     assert f'id="message-{ids["tech"]}"' in client.get("/?date=undated").get_data(as_text=True)
     assert "Technician Required" in client.get(f"/transcript/{ids['tech']}").get_data(as_text=True)
     filtered = client.get("/api/transcripts?followup=technician_required").get_json()
@@ -1246,7 +1256,7 @@ def test_action_reports_and_technician_followup(tmp_path):
         "status": "completed", "followup_token": webapp._action_token(app, ids["tech"], "followup"),
     }).status_code == 302
     restarted = _logged_in(create_app(str(tmp_path), "admin", "secret"))
-    page = restarted.get("/reports").get_data(as_text=True)
+    page = restarted.get("/reports?report=technician").get_data(as_text=True)
     assert "Technician Actions (0)" in page
     assert ">tech.txt</a>" not in page
 
