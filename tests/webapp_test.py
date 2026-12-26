@@ -1185,6 +1185,72 @@ def test_historical_call_spanning_activation_is_counted_once(tmp_path):
     assert store.autoattendant_metrics("2026-04-27", "2026-04-27") == (0, 0)
 
 
+def test_action_reports_and_technician_followup(tmp_path):
+    app = create_app(str(tmp_path), "admin", "secret")
+    assert app.test_client().get("/reports").status_code == 302
+    client = _logged_in(app)
+    messages = {
+        "rx": ("Voicemail date: November 05, 2026\n", "Please refill my rX."),
+        "prescription": ("", "A PRESCRIPTION is needed."),
+        "completed": ("", "Rx completed."),
+        "tech": ("", "Technician needed for prescription."),
+        "plain": ("", "Please call me."),
+        "substring": ("", "prescriptions and forex."),
+        "metadata": ("Caller ID: Rx\n", "No matching words."),
+    }
+    ids = {}
+    for name, (metadata, text) in messages.items():
+        path = tmp_path / f"{name}.txt"
+        path.write_text(f"{metadata}\nTranscript:\n{text}", encoding="utf-8")
+        ids[name] = parse_transcript(path).record_id
+    for name, status in (("completed", "completed"), ("tech", "technician_required"),
+                         ("prescription", "in_progress")):
+        response = client.post(f"/transcript/{ids[name]}/followup", data={
+            "status": status, "followup_token": webapp._action_token(app, ids[name], "followup"),
+        })
+        assert response.status_code == 302
+
+    index = client.get("/?date=2026-11-05&sort=oldest").get_data(as_text=True)
+    assert index.index(">Insights</a>") < index.index(">Reports</a>") < index.index(">Settings</a>")
+    url = html.unescape(re.search(r'href="([^"]+)">Reports</a>', index).group(1))
+    page = client.get(url).get_data(as_text=True)
+    assert "date=2026-11-05" in html.unescape(page.split("← Back to messages")[0])
+    groups = {
+        name: page.split(f"<h2>{name} (", 1)[1].split("</section>", 1)[0]
+        for name in ("Doctor Actions", "Front Desk Actions", "Technician Actions")
+    }
+    assert {name for name in messages if f">{name}.txt</a>" in groups["Doctor Actions"]} == {
+        "rx", "prescription", "tech"
+    }
+    assert {name for name in messages if f">{name}.txt</a>" in groups["Front Desk Actions"]} == {
+        "rx", "plain", "substring", "metadata"
+    }
+    assert {name for name in messages if f">{name}.txt</a>" in groups["Technician Actions"]} == {
+        "tech"
+    }
+    assert f'/?date=2026-11-05#message-{ids["rx"]}' in page
+    assert f'/?date=undated#message-{ids["tech"]}' in page
+    assert f'id="message-{ids["tech"]}"' in client.get("/?date=undated").get_data(as_text=True)
+    assert "Technician Required" in client.get(f"/transcript/{ids['tech']}").get_data(as_text=True)
+    filtered = client.get("/api/transcripts?followup=technician_required").get_json()
+    assert [record["filename"] for record in filtered] == ["tech.txt"]
+    assert 'value="technician_required" selected' in client.get(
+        "/?date=undated&followup=technician_required"
+    ).get_data(as_text=True)
+    restarted = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+    assert restarted.get("/api/transcripts?followup=technician_required").get_json()[0][
+        "filename"
+    ] == "tech.txt"
+
+    assert client.post(f"/transcript/{ids['tech']}/followup", data={
+        "status": "completed", "followup_token": webapp._action_token(app, ids["tech"], "followup"),
+    }).status_code == 302
+    restarted = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+    page = restarted.get("/reports").get_data(as_text=True)
+    assert "Technician Actions (0)" in page
+    assert ">tech.txt</a>" not in page
+
+
 def test_insights_shows_selected_period_and_preserves_navigation(tmp_path):
     app = create_app(str(tmp_path), "admin", "secret")
     assert app.test_client().get("/insights").status_code == 302

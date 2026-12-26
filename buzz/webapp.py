@@ -139,7 +139,7 @@ def _call_activity_trend(
     )
 
 
-FOLLOWUP_STATUSES = ("new", "in_progress", "called_patient", "completed")
+FOLLOWUP_STATUSES = ("new", "in_progress", "called_patient", "technician_required", "completed")
 DEFAULT_PRIORITIES = ("Low", "Normal", "High", "Urgent")
 PRIORITY_MANAGEMENT_ENABLED = False
 EFFECTIVE_PRIORITY = (
@@ -1086,6 +1086,29 @@ def create_app(
             back_url=url_for("index", **_calendar_query_args()),
             total=total,
             database_size=f"{size / (1024 * 1024):,.2f} MiB ({size:,} bytes)",
+        )
+
+    @app.get("/reports")
+    def reports():
+        records = sorted(
+            transcript_index.search("", "", ""), key=_record_timestamp, reverse=True
+        )
+        report_groups = (
+            ("Doctor Actions", "Not completed and the transcript contains Rx or prescription.",
+             [record for record in records if record.followup_status != "completed"
+              and re.search(r"\b(?:rx|prescription)\b", record.transcript, re.IGNORECASE)]),
+            ("Front Desk Actions", "Follow-up status is New.",
+             [record for record in records if record.followup_status == "new"]),
+            ("Technician Actions", "Follow-up status is Technician Required.",
+             [record for record in records if record.followup_status == "technician_required"]),
+        )
+        return render_template(
+            "reports.html", title=main_title, report_groups=report_groups,
+            back_url=url_for("index", **_calendar_query_args()),
+            record_dates={
+                record.record_id: day.isoformat() if day else "undated"
+                for record in records for day in [_record_date(record)]
+            },
         )
 
     @app.get("/insights")

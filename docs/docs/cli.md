@@ -611,7 +611,8 @@ On each message, **Change priority** applies the selected value immediately; sel
 **Not provided** to clear it or **Restore original priority** to undo an
 override. The change applies to the web app's displays, sorting, and filters
 without changing the transcript file.
-Use **Follow-up** to filter messages by New, In progress, Called Patient, or Completed.
+Use **Follow-up** to filter messages by New, In progress, Called Patient,
+Technician Required, or Completed.
 Start or complete follow-up from the message list, or use **Edit follow-up**
 to change the status and save an optional note in a dialog. Follow-up status is
 independent of email priority. On first startup with this feature, existing
@@ -625,6 +626,13 @@ misleading. Only caller ID is used, not numbers extracted from the transcript.
 Completed messages are not changed automatically. A later manual
 status change is preserved for the same call, though a newer matching call can
 update a New or In progress message again.
+
+Open **Reports** beside Insights for action lists covering all dates, including
+undated messages. Doctor Actions shows non-completed messages whose transcript
+contains the whole word "Rx" or "prescription" (case-insensitive). Front Desk
+Actions shows New messages, and Technician Actions shows messages marked
+Technician Required. A message can appear in more than one report. Use
+**Manage follow-up** to open the message on its calendar day.
 
 For a one-time review, open **Settings → Review follow-ups**. After importing all
 relevant call records, preview and confirm a reset of Completed messages without a

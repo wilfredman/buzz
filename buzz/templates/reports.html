@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Reports - {{ title }}</title>
+  <script>
+    if (localStorage.getItem("buzz-web-theme") === "light") {
+      document.documentElement.dataset.theme = "light";
+    }
+  </script>
+  <style>
+    :root {
+      color-scheme: light; font-family: system-ui, sans-serif;
+      --background: #f1f7f8; --panel: #fff; --border: #d3e2e4;
+      --text: #203348; --muted: #526e7b; --link: #167b7e;
+    }
+    html[data-theme="dark"] {
+      color-scheme: dark; --background: #101b26; --panel: #172833; --border: #314652;
+      --text: #e4eff4; --muted: #a7bbc6; --link: #75d1c9;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--background); color: var(--text); }
+    main { max-width: 1200px; margin: auto; padding: 32px 20px 60px; }
+    a { color: var(--link); }
+    h1 { margin: 28px 0 8px; }
+    .subtitle, .description, .metadata { color: var(--muted); }
+    .report { margin-top: 20px; padding: 20px; background: var(--panel); border: 1px solid var(--border); border-radius: .8rem; }
+    .report h2 { margin: 0; font-size: 1.15rem; }
+    .message { border-top: 1px solid var(--border); padding: 14px 0; }
+    .message:last-child { padding-bottom: 0; }
+    .message p { margin: .4rem 0; }
+    .transcript { white-space: pre-wrap; overflow-wrap: anywhere; }
+  </style>
+</head>
+<body>
+  <main>
+    <nav aria-label="Reports navigation"><a href="{{ back_url }}">← Back to messages</a></nav>
+    <h1>Reports</h1>
+    <p class="subtitle">Action reports include messages from all dates. A message may appear in more than one report.</p>
+    {% for name, description, records in report_groups %}
+    <section class="report">
+      <h2>{{ name }} ({{ records|length }})</h2>
+      <p class="description">{{ description }}</p>
+      {% for record in records %}
+      <article class="message">
+        <p><a href="{{ url_for('transcript_detail', record_id=record.record_id) }}">{{ record.filename }}</a></p>
+        <p class="metadata">Voicemail date: {{ record.voicemail_date or record_dates[record.record_id] }} · Caller: {{ record.caller_name or record.caller_id or "Not provided" }} · Phone: {{ record.extracted_phone or record.caller_id or "Not provided" }} · Follow-up: {{ {"new": "New", "in_progress": "In progress", "called_patient": "Called Patient", "technician_required": "Technician Required", "completed": "Completed"}[record.followup_status] }}</p>
+        <p class="transcript">{{ record.transcript }}</p>
+        <a href="{{ url_for('index', date=record_dates[record.record_id], _anchor='message-' ~ record.record_id) }}">Manage follow-up</a>
+      </article>
+      {% else %}
+      <p>No messages match this report.</p>
+      {% endfor %}
+    </section>
+    {% endfor %}
+  </main>
+</body>
+</html>

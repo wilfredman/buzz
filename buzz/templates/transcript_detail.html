@@ -92,7 +92,7 @@
   {% endif %}
   <hr>
   <h2>Follow-up</h2>
-  <p>Status: {{ {"new": "New", "in_progress": "In progress", "called_patient": "Called Patient", "completed": "Completed"}[record.followup_status] }}</p>
+  <p>Status: {{ {"new": "New", "in_progress": "In progress", "called_patient": "Called Patient", "technician_required": "Technician Required", "completed": "Completed"}[record.followup_status] }}</p>
   {% if record.followup_note %}<pre>{{ record.followup_note }}</pre>{% endif %}
   <p>Edit follow-up from the message list.</p>
   <hr>
