@@ -651,6 +651,7 @@ class CallHistory:
         outgoing: dict[tuple[str, str, str], _CallGroup] = {}
         voicemail: dict[tuple[str, str, str], _CallGroup] = {}
         durations: dict[tuple[str, str, str], set[str]] = {}
+        incoming_durations: dict[tuple[str, str, str], set[str]] = {}
         for caller, receiving, start, encoded in rows:
             data = json.loads(encoded)
             caller = caller or data["Caller"].strip().casefold()
@@ -661,6 +662,7 @@ class CallHistory:
             key = (caller, receiving, end)
             if data["Calling/Receiving"] == "Receiving":
                 groups = incoming
+                incoming_durations.setdefault(key, set()).add(data["Call duration"])
             elif receiving == "voicemail":
                 groups = voicemail
             else:
@@ -727,7 +729,16 @@ class CallHistory:
                 ):
                     duplicate_incoming.add(key)
 
+        receptionist_roots = {
+            key for key, group in incoming.items()
+            if key not in auto_roots and key not in duplicate_incoming and (
+                (history and key[1] == history["number"]
+                 and group.start[:10] < activation_date)
+                or (receptionist and key[1] == receptionist)
+            )
+        }
         targets = {root: (root, incoming[root]) for root in auto_roots}
+        targets.update({root: (root, incoming[root]) for root in receptionist_roots})
         targets.update({
             transfer: (root, outgoing[transfer])
             for transfer, root in linked_transfers.items()
@@ -771,19 +782,34 @@ class CallHistory:
                 uncertain_voicemail_roots.add(root)
                 unmatched_voicemails += sum(in_range(voicemail[key].start) for key, _ in matches)
 
+        def receptionist_outcome(
+            root: tuple[str, str, str], target: tuple[str, str, str], values: set[str]
+        ) -> str:
+            if root in uncertain_voicemail_roots:
+                return "Receptionist · outcome unknown"
+            if matched_voicemail.get(root) == target:
+                return "Receptionist → voicemail"
+            if len(values) != 1:
+                return "Receptionist · outcome unknown"
+            duration = next(iter(values))
+            if not re.fullmatch(r"\d+:[0-5]\d:[0-5]\d", duration):
+                return "Receptionist · outcome unknown"
+            if not any(char in "123456789" for char in duration):
+                return "Receptionist · missed without matched voicemail"
+            return "Receptionist Answered call (Positive duration)"
+
         counts = {
             "Outgoing · receptionist": 0,
             "Outgoing · fax line": 0,
             "Outgoing · other or unconfigured": 0,
             "Autoattendant only": 0,
             "Autoattendant → voicemail": 0,
-            "Receptionist · positive duration": 0,
+            "Receptionist Answered call (Positive duration)": 0,
             "Receptionist · missed without matched voicemail": 0,
             "Receptionist → voicemail": 0,
             "Receptionist · outcome unknown": 0,
             "Incoming · route unknown": 0,
             "Incoming · fax line": 0,
-            "Incoming · previous receptionist line": 0,
             "Incoming · other or unconfigured": 0,
         }
         for key, group in outgoing.items():
@@ -809,30 +835,15 @@ class CallHistory:
                     transfer is not None and vm_target == root
                 ):
                     label = "Incoming · route unknown"
-                elif root in uncertain_voicemail_roots:
-                    label = ("Receptionist · outcome unknown" if transfer is not None
-                             else "Incoming · route unknown")
                 elif transfer is None:
-                    if not receptionist:
+                    if root in uncertain_voicemail_roots or not receptionist:
                         label = "Incoming · route unknown"
                     else:
                         label = "Autoattendant → voicemail" if vm_target else "Autoattendant only"
-                elif vm_target == transfer:
-                    label = "Receptionist → voicemail"
                 else:
-                    values = durations[transfer]
-                    if len(values) != 1:
-                        label = "Receptionist · outcome unknown"
-                    else:
-                        duration = next(iter(values))
-                        if not re.fullmatch(r"\d+:[0-5]\d:[0-5]\d", duration):
-                            label = "Receptionist · outcome unknown"
-                        elif not any(char in "123456789" for char in duration):
-                            label = "Receptionist · missed without matched voicemail"
-                        else:
-                            label = "Receptionist · positive duration"
-            elif history and root[1] == history["number"] and group.start[:10] < activation_date:
-                label = "Incoming · previous receptionist line"
+                    label = receptionist_outcome(root, transfer, durations[transfer])
+            elif root in receptionist_roots:
+                label = receptionist_outcome(root, root, incoming_durations[root])
             elif lines.get("Fax") and root[1] == lines["Fax"]:
                 label = "Incoming · fax line"
             else:

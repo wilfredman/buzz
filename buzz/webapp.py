@@ -1120,20 +1120,20 @@ def create_app(
             "Outgoing · fax line": "#cbb1fb",
             "Autoattendant only": "#62dbc0",
             "Autoattendant → voicemail": "#3fae91",
-            "Receptionist · positive duration": "#a9c7ff",
+            "Receptionist Answered call (Positive duration)": "#a9c7ff",
             "Receptionist · missed without matched voicemail": "#f18f9b",
             "Receptionist → voicemail": "#e36c83",
             "Receptionist · outcome unknown": "#d2b4ff",
         }
         incoming_labels = (
-            "Autoattendant only", "Autoattendant → voicemail", "Receptionist · positive duration",
+            "Autoattendant only", "Autoattendant → voicemail",
+            "Receptionist Answered call (Positive duration)",
             "Receptionist · missed without matched voicemail", "Receptionist → voicemail",
             "Receptionist · outcome unknown",
         )
         outgoing_labels = ("Outgoing · receptionist", "Outgoing · fax line")
         other_incoming_labels = (
-            "Incoming · route unknown", "Incoming · fax line",
-            "Incoming · previous receptionist line", "Incoming · other or unconfigured",
+            "Incoming · route unknown", "Incoming · fax line", "Incoming · other or unconfigured",
         )
 
         def chart(labels: tuple[str, ...]) -> tuple[list[tuple[str, int, str]], int, str]:

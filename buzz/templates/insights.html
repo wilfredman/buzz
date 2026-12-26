@@ -129,8 +129,8 @@
         {% if auto is not none %}
         <p class="panel-subtitle">Autoattendant, not transferred:
           {{ "{:,}".format(distribution.counts["Autoattendant only"] + distribution.counts["Autoattendant → voicemail"]) }} ·
-          Receptionist, positive duration: {{ "{:,}".format(distribution.counts["Receptionist · positive duration"]) }} ·
-          Missed receptionist transfers: {{ "{:,}".format(distribution.counts["Receptionist · missed without matched voicemail"] + distribution.counts["Receptionist → voicemail"]) }}</p>
+          Receptionist Answered call (Positive duration): {{ "{:,}".format(distribution.counts["Receptionist Answered call (Positive duration)"]) }} ·
+          Missed receptionist calls: {{ "{:,}".format(distribution.counts["Receptionist · missed without matched voicemail"] + distribution.counts["Receptionist → voicemail"]) }}</p>
         {% endif %}
         <div class="route-content">
           <div class="pie" style="background: {{ incoming_gradient }}" role="img"
@@ -139,7 +139,8 @@
             {% for label, count, color in incoming_parts %}
             <div class="legend-row">
               <span class="legend-label"><span class="dot" style="background: {{ color }}"></span>{{ label }}</span>
-              <span class="legend-value">{% if auto is none %}Not configured{% else %}{{ "{:,}".format(count) }}<small>{{ "%.1f"|format(count * 100 / incoming_chart_total if incoming_chart_total else 0) }}%</small>{% endif %}</span>
+              <span class="legend-value">{% if label.startswith("Autoattendant") and auto is none
+                or label.startswith("Receptionist") and not receptionist_configured and historical is none %}Not configured{% else %}{{ "{:,}".format(count) }}<small>{{ "%.1f"|format(count * 100 / incoming_chart_total if incoming_chart_total else 0) }}%</small>{% endif %}</span>
             </div>
             {% endfor %}
           </div>
@@ -168,7 +169,9 @@
       </section>
     </div>
     <p class="note">Slices are mutually exclusive estimates; voicemail slices are not additional calls.
-      A positive duration does not confirm that the receptionist answered. Missing, conflicting or
+      Receptionist outcomes combine previous-line calls before activation, direct receptionist calls,
+      and autoattendant transfers. A positive duration does not confirm that the receptionist answered.
+      These totals may be partial when business lines are not configured. Missing, conflicting or
       ambiguous records may leave the route or outcome unknown. Calls use the earliest incoming or
       outgoing leg's date. Known autoattendant-to-receptionist transfers during the autoattendant
       period and voicemail legs are not counted as outgoing calls; unconfigured lines may prevent
@@ -184,8 +187,7 @@
     <h2 id="other-statistics">Other call categories</h2>
     <div class="legend">
       {% for label, count in other_incoming_parts %}
-      <div class="legend-row"><span>{{ label }}</span><strong>{% if label == "Incoming · fax line" and fax is none
-        or label == "Incoming · previous receptionist line" and historical is none %}Not configured{% else %}{{ "{:,}".format(count) }}<small>{{ "%.1f"|format(count * 100 / incoming_total if incoming_total else 0) }}% of total incoming</small>{% endif %}</strong></div>
+      <div class="legend-row"><span>{{ label }}</span><strong>{% if label == "Incoming · fax line" and fax is none %}Not configured{% else %}{{ "{:,}".format(count) }}<small>{{ "%.1f"|format(count * 100 / incoming_total if incoming_total else 0) }}% of total incoming</small>{% endif %}</strong></div>
       {% endfor %}
       <div class="legend-row"><span>Outgoing · other or unconfigured</span><strong>{{ "{:,}".format(distribution.counts["Outgoing · other or unconfigured"]) }}</strong></div>
     </div>
