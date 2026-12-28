@@ -8,7 +8,7 @@ mac_dmg_path := ./dist/Buzz-${version}-mac.dmg
 bundle_windows: dist/Buzz
 # Sanity-check: both halves of OpenSSL must ship together, otherwise users with
 # a system OpenSSL on PATH hit "CRYPTO_calloc not found" from a mismatched pair.
-	powershell -NoProfile -Command "if (-not (Get-ChildItem -Path 'dist\Buzz' -Recurse -Filter 'libssl-3-x64.dll' -ErrorAction SilentlyContinue)) { Write-Error 'Missing libssl-3-x64.dll in dist\Buzz'; exit 1 }; if (-not (Get-ChildItem -Path 'dist\Buzz' -Recurse -Filter 'libcrypto-3-x64.dll' -ErrorAction SilentlyContinue)) { Write-Error 'Missing libcrypto-3-x64.dll in dist\Buzz'; exit 1 }"
+	powershell -NoProfile -Command "$$ssl = Get-ChildItem -LiteralPath 'dist\Buzz\_internal' -File -Filter 'libssl-*.dll' -ErrorAction SilentlyContinue; if (-not ($$ssl | Where-Object { $$_.Name -match '^libssl-(.+)\.dll$$' -and (Test-Path -LiteralPath (Join-Path 'dist\Buzz\_internal' ($$_.Name -replace '^libssl-', 'libcrypto-')) -PathType Leaf) })) { Write-Error 'Application bundle is missing a matching libssl/libcrypto DLL pair'; exit 1 }"
 	iscc installer.iss
 
 bundle_mac: dist/Buzz.app codesign_all_mac zip_mac notarize_zip staple_app_mac dmg_mac

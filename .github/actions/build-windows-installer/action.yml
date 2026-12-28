@@ -80,10 +80,21 @@ runs:
     - name: Verify application bundle
       shell: pwsh
       run: |
-        foreach ($file in @('Buzz.exe', '_internal\libssl-3-x64.dll', '_internal\libcrypto-3-x64.dll')) {
+        foreach ($file in @('Buzz.exe')) {
           if (-not (Test-Path -LiteralPath (Join-Path 'dist/Buzz' $file) -PathType Leaf)) {
             throw "Application bundle is missing $file"
           }
+        }
+        $ssl = Get-ChildItem -LiteralPath 'dist/Buzz/_internal' -File -Filter 'libssl-*.dll' |
+          ForEach-Object { @{ File = $_; Suffix = ($_.Name -replace '^libssl-(.+)\.dll$', '$1') } }
+        $crypto = Get-ChildItem -LiteralPath 'dist/Buzz/_internal' -File -Filter 'libcrypto-*.dll' |
+          ForEach-Object { @{ File = $_; Suffix = ($_.Name -replace '^libcrypto-(.+)\.dll$', '$1') } }
+        $pair = $ssl | Where-Object {
+          $sslSuffix = $_.Suffix
+          $crypto | Where-Object { $_.Suffix -eq $sslSuffix }
+        } | Select-Object -First 1
+        if (-not $pair) {
+          throw "Application bundle is missing a matching libssl/libcrypto DLL pair"
         }
 
     - name: Install Inno Setup
