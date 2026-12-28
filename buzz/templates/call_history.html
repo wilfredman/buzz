@@ -30,7 +30,7 @@
   </style>
 </head>
 <body>
-  <p><a href="{{ url_for('index', **calendar_args) }}">← Back to transcripts</a></p>
+  <p><a href="{{ url_for('index', _anchor='message-' ~ return_message if return_message else none, **calendar_args) }}">← Back to transcripts</a></p>
   <h1>Call history</h1>
   {% for message in get_flashed_messages() %}<p role="status">{{ message }}</p>{% endfor %}
   <section>
@@ -107,7 +107,7 @@
       {% set call = event %}
       {% include "_call_entry.html" %}
     {% else %}
-    <tr>
+    <tr id="message-{{ event.record_id }}">
       <td>{{ event.voicemail_date or event.received_date or event.email_date or event.source_created or "Date unavailable" }} {{ event.voicemail_time }}</td>
       <td>Voicemail</td>
       <td>{{ event.caller_id or "Not provided" }}</td>
@@ -116,7 +116,7 @@
       <td data-duration-url="{{ url_for('transcript_duration', record_id=event.record_id) }}">Unavailable</td>
       <td>Matched by {{ voicemail_matches[event.record_id] }} (possible match).
         Transcript phone: {{ event.extracted_phone or "Not detected" }}.
-        <a href="{{ url_for('transcript_detail', record_id=event.record_id, call_sort=call_sort_order, call_history_phone=phone, call_history_sort=call_sort_order, **call_history_return_args) }}">View transcript</a></td>
+        <a data-nav-record="{{ event.record_id }}" href="{{ url_for('transcript_detail', record_id=event.record_id, call_sort=call_sort_order, call_history_phone=phone, call_history_sort=call_sort_order, **call_history_return_args) }}">View transcript</a></td>
     </tr>
     {% endif %}
   {% endfor %}
@@ -140,5 +140,6 @@
   <p>No matching calls or voicemails. Imported records may be incomplete.</p>
   {% endif %}
   {% endif %}
+  {% include "_navigation_scroll.html" %}
 </body>
 </html>

@@ -27,7 +27,7 @@
           <strong>CallerID:</strong> {{ record.caller_id or "Not provided" }}<br>
           <strong>Phone:</strong> {{ record.extracted_phone or "Not detected" }}
           {% if show_list_actions and call_history_numbers.get(record.record_id) %}
-          <br><a href="{{ url_for('calls', phone=call_history_numbers[record.record_id], **call_history_return_args) }}">Call history</a>
+          <br><a data-nav-record="{{ record.record_id }}" href="{{ url_for('calls', phone=call_history_numbers[record.record_id], return_message=record.record_id, **call_history_return_args) }}">Call history</a>
           {% endif %}
         </td>
         <td>
@@ -37,7 +37,7 @@
         {% if show_list_actions %}
         <td>
           <div class="metadata-actions">
-          <a class="details-link" href="{{ url_for('transcript_detail', record_id=record.record_id, date=date, month=month, q=query, phone=phone, gmail_id=gmail_id, sort=sort_order, **filter_args) }}"
+          <a class="details-link" href="{{ url_for('transcript_detail', record_id=record.record_id, date=date, month=month, q=query, phone=phone, gmail_id=gmail_id, sort=sort_order, message_return='1', **message_filter_args) }}" data-nav-record="{{ record.record_id }}"
              aria-label="View transcript details" title="View transcript details">
             <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M6 3h8l4 4v14H6z"></path>
@@ -46,7 +46,7 @@
           </a>
           {% set caller_history_number = call_history_caller_numbers.get(record.record_id) %}
           {% if caller_history_number %}
-          <a class="details-link" href="{{ url_for('calls', phone=caller_history_number, **call_history_return_args) }}"
+          <a class="details-link" data-nav-record="{{ record.record_id }}" href="{{ url_for('calls', phone=caller_history_number, return_message=record.record_id, **call_history_return_args) }}"
              aria-label="View call history for Caller ID" title="View call history for Caller ID">
           {% else %}
           {% if not record.caller_number %}

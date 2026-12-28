@@ -51,11 +51,11 @@
       <h2>{{ name }} ({{ records|length }})</h2>
       <p class="description">{{ description }}</p>
       {% for record in records %}
-      <article class="message">
-        <p><a href="{{ url_for('transcript_detail', record_id=record.record_id) }}">{{ record.filename }}</a></p>
+      <article class="message" id="message-{{ record.record_id }}">
+        <p><a href="{{ url_for('transcript_detail', record_id=record.record_id, **report_return_args) }}" data-nav-record="{{ record.record_id }}">{{ record.filename }}</a></p>
         <p class="metadata">Voicemail date: {{ record.voicemail_date or record_dates[record.record_id] }} · Caller: {{ record.caller_name or record.caller_id or "Not provided" }} · Phone: {{ record.extracted_phone or record.caller_id or "Not provided" }} · Follow-up: {{ {"new": "New", "in_progress": "In progress", "called_patient": "Called Patient", "technician_required": "Technician Required", "completed": "Completed"}[record.followup_status] }}</p>
         <p class="transcript">{{ record.transcript }}</p>
-        <a href="{{ url_for('index', date=record_dates[record.record_id], _anchor='message-' ~ record.record_id) }}">Manage follow-up</a>
+        <a href="{{ url_for('index', date=record_dates[record.record_id], return_message=record.record_id, _anchor='message-' ~ record.record_id, **report_return_args) }}" data-nav-record="{{ record.record_id }}">Manage follow-up</a>
       </article>
       {% else %}
       <p>No messages match this report.</p>
@@ -63,5 +63,6 @@
     </section>
     {% endfor %}
   </main>
+  {% include "_navigation_scroll.html" %}
 </body>
 </html>

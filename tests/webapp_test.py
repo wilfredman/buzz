@@ -1238,8 +1238,8 @@ def test_action_reports_and_technician_followup(tmp_path):
     assert {name for name in messages if f">{name}.txt</a>" in groups["Technician Actions"]} == {
         "tech"
     }
-    assert f'/?date=2026-11-05#message-{ids["rx"]}' in page
-    assert f'/?date=undated#message-{ids["tech"]}' in groups["Technician Actions"]
+    assert f'#message-{ids["rx"]}"' in page
+    assert f'#message-{ids["tech"]}"' in groups["Technician Actions"]
     assert f'id="message-{ids["tech"]}"' in client.get("/?date=undated").get_data(as_text=True)
     assert "Technician Required" in client.get(f"/transcript/{ids['tech']}").get_data(as_text=True)
     filtered = client.get("/api/transcripts?followup=technician_required").get_json()
@@ -1259,6 +1259,59 @@ def test_action_reports_and_technician_followup(tmp_path):
     page = restarted.get("/reports?report=technician").get_data(as_text=True)
     assert "Technician Actions (0)" in page
     assert ">tech.txt</a>" not in page
+
+
+@pytest.mark.parametrize("entry", ["detail", "manage"])
+def test_report_message_returns_to_selected_report(tmp_path, entry):
+    path = tmp_path / "message.txt"
+    path.write_text(
+        "Voicemail date: November 05, 2026\nCaller ID: 4165550101\n\n"
+        "Transcript:\nMessage.", encoding="utf-8"
+    )
+    record = parse_transcript(path)
+    store = CallHistory(str(tmp_path))
+    store.save_business_lines({"Autoattendant": "9055550100"})
+    app = create_app(str(tmp_path), "admin", "secret")
+    client = _logged_in(app)
+    client.post(f"/transcript/{record.record_id}/followup", data={
+        "status": "new",
+        "followup_token": webapp._action_token(app, record.record_id, "followup"),
+    })
+    report = client.get(
+        "/reports?report=front_desk&date=2026-10-01&sort=oldest"
+    ).get_data(as_text=True)
+    label = "message.txt" if entry == "detail" else "Manage follow-up"
+    match = re.search(rf'href="([^"]+)"[^>]*>{label}</a>', report)
+    assert match is not None
+    page = client.get(html.unescape(match.group(1))).get_data(as_text=True)
+
+    if entry == "manage":
+        detail_link = re.search(
+            r'href="([^"]+)"[^>]*\s+aria-label="View transcript details"', page
+        )
+        assert detail_link is not None
+        detail = client.get(html.unescape(detail_link.group(1))).get_data(as_text=True)
+        back_to_messages = re.search(r'href="([^"]+)">← Back to transcripts</a>', detail)
+        assert back_to_messages is not None
+        messages_url = html.unescape(back_to_messages.group(1))
+        assert urlsplit(messages_url).fragment == f"message-{record.record_id}"
+        page = client.get(messages_url).get_data(as_text=True)
+        action = re.search(r'<form method="post" action="([^"]+/followup[^"]*)">', page)
+        assert action is not None
+        response = client.post(html.unescape(action.group(1)), data={
+            "status": "in_progress",
+            "followup_token": webapp._action_token(app, record.record_id, "followup"),
+        })
+        page = client.get(response.location).get_data(as_text=True)
+
+    back = re.search(r'href="([^"]+)">← Back to reports</a>', page)
+    assert back is not None
+    url = urlsplit(html.unescape(back.group(1)))
+    assert url.path == "/reports"
+    assert parse_qs(url.query) == {
+        "report": ["front_desk"], "date": ["2026-10-01"], "sort": ["oldest"],
+    }
+    assert url.fragment == f"message-{record.record_id}"
 
 
 def test_insights_shows_selected_period_and_preserves_navigation(tmp_path):
@@ -1689,6 +1742,8 @@ def test_transcript_returns_to_originating_call_history(tmp_path, sort_order):
     assert back is not None
     back_url = html.unescape(back.group(1))
     assert urlsplit(back_url).path == "/calls"
+    record = parse_transcript(tmp_path / "message.txt")
+    assert urlsplit(back_url).fragment == f"message-{record.record_id}"
     assert parse_qs(urlsplit(back_url).query) == {"phone": [phone], "call_sort": [sort_order]}
     returned = client.get(back_url).get_data(as_text=True)
     assert f'name="phone" value="{phone}"' in returned
@@ -1705,7 +1760,6 @@ def test_transcript_returns_to_originating_call_history(tmp_path, sort_order):
     }).get_data(as_text=True)
     assert f'href="{html.escape(back_url, quote=True)}">← Back to call history</a>' in changed
 
-    record = parse_transcript(tmp_path / "message.txt")
     direct = client.get(
         f"/transcript/{record.record_id}?date=2026-12-21&sort=oldest"
     ).get_data(as_text=True)
@@ -1775,6 +1829,10 @@ def test_call_history_returns_to_originating_calendar_after_transcript(tmp_path,
     assert "Message." in returned
     assert parse_qs(urlsplit(calendar_url).query)["sort"] == ["oldest"]
     assert parse_qs(urlsplit(calendar_url).query)["q"] == ["message"]
+    record = parse_transcript(tmp_path / "message.txt")
+    assert urlsplit(calendar_url).fragment == (
+        f"message-{record.record_id}" if entry == "message" else ""
+    )
 
 
 def test_call_history_preserves_caller_and_phone_filters_through_updates(tmp_path):

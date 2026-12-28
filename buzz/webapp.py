@@ -1108,6 +1108,10 @@ def create_app(
         return render_template(
             "reports.html", title=main_title, report_groups=report_groups,
             selected_report=selected_report, calendar_args=_calendar_query_args(),
+            report_return_args={
+                "return_report": selected_report,
+                **_call_history_return_args(_calendar_query_args()),
+            },
             back_url=url_for("index", **_calendar_query_args()),
             record_dates={
                 record.record_id: day.isoformat() if day else "undated"
@@ -1391,6 +1395,7 @@ def create_app(
             date_to=date_to,
             followup_status=followup_status,
             filter_args=filter_args,
+            message_filter_args={**filter_args, **_report_return_args()},
             call_history_return_args=_call_history_return_args({
                 **_calendar_query_args(), "date": date, "month": month,
             }),
@@ -1419,6 +1424,8 @@ def create_app(
             priority_choices_token=_action_token(app, "global", "priority-choices"),
             reprocess_token=_action_token(app, "global", "reprocess"),
             logout_token=_action_token(app, "global", "logout"),
+            report_return_args=_report_return_args(),
+            report_calendar_args=_call_history_calendar_args(),
         )
 
     @app.get("/transcript/<record_id>")
@@ -1453,7 +1460,13 @@ def create_app(
             ),
             gmail_message_id=record.gmail_message_id,
             calendar_args=calendar_args,
-            call_history_return_args=_call_history_return_args(call_history_calendar_args),
+            call_history_return_args=_call_history_navigation_args(call_history_calendar_args)
+            if request.args.get("call_history_phone") else
+            _call_history_return_args(call_history_calendar_args),
+            report_return_args=_report_return_args(),
+            report_calendar_args=_call_history_calendar_args(),
+            message_return=request.args.get("message_return") == "1",
+            message_calendar_args={**calendar_args, **_report_return_args()},
         )
 
     @app.get("/calls")
@@ -1495,7 +1508,8 @@ def create_app(
             phone_error=phone_error,
             call_sort_order=call_sort_order,
             calendar_args=calendar_args,
-            call_history_return_args=_call_history_return_args(calendar_args),
+            call_history_return_args=_call_history_navigation_args(calendar_args),
+            return_message=_return_message(),
             business_lines=business_lines,
             business_line_labels=BUSINESS_LINE_LABELS,
             historical_business_line=call_history.historical_business_line(),
@@ -1518,7 +1532,7 @@ def create_app(
             return Response(str(exc), status=400)
         transcript_index.count()
         flash(f"Imported {added} new call records from {total} rows.")
-        return redirect(url_for("calls", **_call_history_return_args(_call_history_calendar_args())))
+        return redirect(url_for("calls", **_call_history_navigation_args(_call_history_calendar_args())))
 
     @app.post("/calls/business-lines")
     def update_business_lines():
@@ -1538,7 +1552,7 @@ def create_app(
         except ValueError as exc:
             return Response(str(exc), status=400)
         flash("Business lines saved.")
-        return redirect(url_for("calls", **_call_history_return_args(_call_history_calendar_args())))
+        return redirect(url_for("calls", **_call_history_navigation_args(_call_history_calendar_args())))
 
     @app.post("/transcript/<record_id>/priority")
     def update_priority(record_id: str):
@@ -1567,7 +1581,7 @@ def create_app(
         if not transcript_index.update_priority(record_id, priority):
             abort(404)
         if request.form.get("return_to") == "index":
-            return redirect(url_for("index", **_calendar_query_args()))
+            return redirect(url_for("index", **_calendar_query_args(), **_report_return_args()))
         return redirect(url_for("transcript_detail", record_id=record_id, **_calendar_query_args()))
 
     @app.post("/priority-choices/add")
@@ -1613,7 +1627,7 @@ def create_app(
             abort(404)
         if request.form.get("return_to") == "detail":
             return redirect(url_for("transcript_detail", record_id=record_id, **_calendar_query_args()))
-        return redirect(url_for("index", **_calendar_query_args()))
+        return redirect(url_for("index", **_calendar_query_args(), **_report_return_args()))
 
     @app.get("/transcript/<record_id>/attachment")
     def transcript_attachment(record_id: str):
@@ -1829,6 +1843,28 @@ def _call_history_calendar_args() -> dict[str, str]:
 
 def _call_history_return_args(calendar_args: dict[str, str]) -> dict[str, str]:
     return {f"return_{key}": value for key, value in calendar_args.items()}
+
+
+def _return_message() -> str:
+    message = request.args.get("return_message", "")
+    return message if re.fullmatch(r"[0-9a-f]{16}", message) else ""
+
+
+def _call_history_navigation_args(calendar_args: dict[str, str]) -> dict[str, str]:
+    args = _call_history_return_args(calendar_args)
+    if message := _return_message():
+        args["return_message"] = message
+    return args
+
+
+def _report_return_args() -> dict[str, str]:
+    report = request.args.get("return_report", "")
+    if report not in ("doctor", "front_desk", "technician"):
+        return {}
+    args = {"return_report": report, **_call_history_return_args(_call_history_calendar_args())}
+    if message := _return_message():
+        args["return_message"] = message
+    return args
 
 
 def _message_filters() -> tuple[str, str, str, str]:

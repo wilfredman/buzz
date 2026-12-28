@@ -30,9 +30,11 @@
   {% set call_history_phone = request.args.get('call_history_phone', '') %}
   {% set call_history_sort = request.args.get('call_history_sort', call_sort_order) %}
   {% if call_history_phone %}
-  <p><a href="{{ url_for('calls', phone=call_history_phone, call_sort=call_history_sort, **call_history_return_args) }}">← Back to call history</a></p>
+  <p><a href="{{ url_for('calls', phone=call_history_phone, call_sort=call_history_sort, _anchor='message-' ~ record.record_id, **call_history_return_args) }}">← Back to call history</a></p>
+  {% elif report_return_args and not message_return %}
+  <p><a href="{{ url_for('reports', report=report_return_args['return_report'], _anchor='message-' ~ record.record_id, **report_calendar_args) }}">← Back to reports</a></p>
   {% else %}
-  <p><a href="{{ url_for('index', **calendar_args) }}">← Back to transcripts</a></p>
+  <p><a href="{{ url_for('index', _anchor='message-' ~ record.record_id if message_return else none, **message_calendar_args) }}">← Back to transcripts</a></p>
   {% endif %}
   <h1>{{ record.filename }}</h1>
   <dl>
@@ -54,6 +56,8 @@
     Possible transfers to reception are combined using their end times; other autoattendant calls remain visible.</p>
   <form method="get" action="{{ url_for('transcript_detail', record_id=record.record_id) }}">
     {% for key, value in calendar_args.items() %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+    {% if message_return %}<input type="hidden" name="message_return" value="1">{% endif %}
+    {% for key, value in report_return_args.items() %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
     {% if call_history_phone %}
     <input type="hidden" name="call_history_phone" value="{{ call_history_phone }}">
     <input type="hidden" name="call_history_sort" value="{{ call_history_sort }}">

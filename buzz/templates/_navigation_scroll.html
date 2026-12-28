@@ -1,0 +1,39 @@
+<script>
+  (() => {
+    const pane = document.querySelector(".message-list, .call-table-pane");
+    const key = id => `buzz-navigation-scroll:${location.pathname}:${id}`;
+    document.querySelectorAll("[data-nav-record]").forEach(link => {
+      link.addEventListener("click", () => {
+        const record = document.getElementById(`message-${link.dataset.navRecord}`);
+        sessionStorage.setItem(key(link.dataset.navRecord), JSON.stringify({
+          x: window.scrollX, y: window.scrollY,
+          top: pane ? pane.scrollTop : 0, left: pane ? pane.scrollLeft : 0,
+          recordTop: record.getBoundingClientRect().top
+            - (pane ? pane.getBoundingClientRect().top : 0)
+        }));
+      });
+    });
+    window.addEventListener("pageshow", () => {
+      const match = /^#message-([0-9a-f]{16})$/.exec(location.hash);
+      if (!match) return;
+      const saved = sessionStorage.getItem(key(match[1]));
+      if (saved === null) return;
+      sessionStorage.removeItem(key(match[1]));
+      const position = JSON.parse(saved);
+      requestAnimationFrame(() => {
+        if (pane) {
+          pane.scrollTop = position.top;
+          pane.scrollLeft = position.left;
+        }
+        window.scrollTo(position.x, position.y);
+        const record = document.getElementById(`message-${match[1]}`);
+        if (record) {
+          const currentTop = record.getBoundingClientRect().top
+            - (pane ? pane.getBoundingClientRect().top : 0);
+          if (pane) pane.scrollTop += currentTop - position.recordTop;
+          else window.scrollBy(0, currentTop - position.recordTop);
+        }
+      });
+    });
+  })();
+</script>
