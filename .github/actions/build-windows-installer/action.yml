@@ -85,9 +85,9 @@ runs:
             throw "Application bundle is missing $file"
           }
         }
-        $ssl = Get-ChildItem -LiteralPath 'dist/Buzz' -Recurse -File -Filter 'libssl-*.dll' |
+        $ssl = Get-ChildItem -LiteralPath 'dist/Buzz/_internal' -File -Filter 'libssl-*.dll' |
           ForEach-Object { @{ File = $_; Suffix = ($_.Name -replace '^libssl-(.+)\.dll$', '$1') } }
-        $crypto = Get-ChildItem -LiteralPath 'dist/Buzz' -Recurse -File -Filter 'libcrypto-*.dll' |
+        $crypto = Get-ChildItem -LiteralPath 'dist/Buzz/_internal' -File -Filter 'libcrypto-*.dll' |
           ForEach-Object { @{ File = $_; Suffix = ($_.Name -replace '^libcrypto-(.+)\.dll$', '$1') } }
         $pair = $ssl | Where-Object {
           $sslSuffix = $_.Suffix
