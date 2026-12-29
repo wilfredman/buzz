@@ -31,6 +31,7 @@ from flask import (
 )
 from platformdirs import user_cache_dir
 from waitress import serve
+from werkzeug.datastructures import MultiDict
 
 from buzz.backup import BackupLocations
 from buzz.call_history import (
@@ -461,6 +462,12 @@ class TranscriptIndex:
                             """CREATE TABLE IF NOT EXISTS followup.followup_choices (
                                 status TEXT PRIMARY KEY, label TEXT NOT NULL,
                                 normalized TEXT NOT NULL UNIQUE
+                            )"""
+                        )
+                        db.execute(
+                            """CREATE TABLE IF NOT EXISTS followup.saved_reports (
+                                id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                                report TEXT NOT NULL, filters TEXT NOT NULL
                             )"""
                         )
                         retired = {
@@ -1007,6 +1014,35 @@ class TranscriptIndex:
                 )),
             }
 
+    def saved_reports(self) -> list[tuple[int, str]]:
+        with self._snapshot() as db:
+            return db.execute(
+                "SELECT id, name FROM followup.saved_reports ORDER BY name COLLATE NOCASE"
+            ).fetchall()
+
+    def save_report(self, name: str, report: str, filters: dict[str, str | list[str]]) -> None:
+        with self._snapshot() as db:
+            db.execute(
+                "INSERT INTO followup.saved_reports (name, report, filters) VALUES (?, ?, ?) "
+                "ON CONFLICT(name) DO UPDATE SET report = excluded.report, filters = excluded.filters",
+                (name, report, json.dumps(filters, ensure_ascii=False)),
+            )
+
+    def saved_report(self, report_id: int) -> tuple[str, str, dict[str, str | list[str]]] | None:
+        with self._snapshot() as db:
+            row = db.execute(
+                "SELECT name, report, filters FROM followup.saved_reports WHERE id = ?", (report_id,)
+            ).fetchone()
+        if row is None:
+            return None
+        return row[0], row[1], json.loads(row[2])
+
+    def delete_saved_report(self, report_id: int) -> bool:
+        with self._snapshot() as db:
+            return bool(db.execute(
+                "DELETE FROM followup.saved_reports WHERE id = ?", (report_id,)
+            ).rowcount)
+
     def add_followup_choice(self, label: str) -> bool:
         normalized = label.casefold()
         if normalized in (value.casefold() for value in FOLLOWUP_LABELS.values()):
@@ -1364,25 +1400,39 @@ def create_app(
         report_contacts = request.args.get("report_contacts", "exclude")
         if report_contacts not in ("exclude", "include"):
             return Response("Invalid reception contacts filter.", status=400)
+        report_text = request.args.get("report_text", "").strip()
+        if len(report_text) > 1000:
+            return Response("Transcript text filter is too long.", status=400)
         report_filters = {
             "report_priority": priority, "report_date_from": date_from,
             "report_date_to": date_to, "report_followup": followup_status or "",
-            "report_contacts": report_contacts,
+            "report_contacts": report_contacts, "report_text": report_text,
         }
         report_navigation_filters = {
             key: value for key, value in report_filters.items()
             if key != "report_followup" or explicit_followup
             if key != "report_contacts" or key in request.args
+            if key != "report_text" or value
         }
+        saved_report_name = request.args.get("saved_report_name", "").strip()
+        if saved_report_name:
+            report_navigation_filters["saved_report_name"] = saved_report_name
         records = sorted(
             transcript_index.search(
                 "", "", "",
                 date_from=date_from, date_to=date_to,
-                followup_status=followup_status if explicit_followup else ("new", "technician_required"),
+                followup_status=(
+                    [*followup_status, "technician_required"]
+                    if explicit_followup and followup_status
+                    else () if explicit_followup else ("new", "technician_required")
+                ),
                 priority_value=priority,
             ),
             key=_record_timestamp, reverse=True,
         )
+        if report_text:
+            needle = report_text.casefold()
+            records = [record for record in records if needle in record.transcript.casefold()]
         priority_values = dict(transcript_index.configured_priorities())
         for value in priority:
             if value.startswith("value:") and value[6:] not in priority_values:
@@ -1396,28 +1446,37 @@ def create_app(
             after = _called_patient_after(record)
             return bool(number and after and contacts.get(number, "") > after.isoformat(sep=" "))
 
+        def selected_status(record: TranscriptRecord) -> bool:
+            return not followup_status or record.followup_status in followup_status
+
         report_groups = (
-            ("doctor", "Doctor Actions",
-             ("The transcript contains Rx or prescription." if explicit_followup else
-              "Follow-up status is New and the transcript contains Rx or prescription."),
-             [record for record in records if (explicit_followup or record.followup_status == "new")
-              and re.search(r"\b(?:rx|prescription)\b", record.transcript, re.IGNORECASE)]),
             ("front_desk", "Front Desk Actions",
              "Messages matching the selected filters." if explicit_followup else "Follow-up status is New.",
              [record for record in records
-              if (explicit_followup or record.followup_status == "new")
+              if (selected_status(record) if explicit_followup else record.followup_status == "new")
               and not contacted_after(record)]),
+            ("doctor", "Doctor Actions",
+             ("The transcript contains Rx or prescription." if explicit_followup else
+              "Follow-up status is New and the transcript contains Rx or prescription."),
+             [record for record in records
+              if (selected_status(record) if explicit_followup else record.followup_status == "new")
+              and re.search(r"\b(?:rx|prescription)\b", record.transcript, re.IGNORECASE)]),
             ("technician", "Technician Actions",
-             ("Messages matching the selected filters." if explicit_followup else
+             ("Selected follow-up statuses and Technician Required are included." if explicit_followup else
               "Follow-up status is Technician Required."),
              [record for record in records
-              if explicit_followup or record.followup_status == "technician_required"]),
+              if record.followup_status == "technician_required"
+              or (explicit_followup and selected_status(record))]),
         )
         return render_template(
             "reports.html", title=main_title, report_groups=report_groups,
             selected_report=selected_report, calendar_args=_calendar_query_args(),
             report_filters=report_filters, priority_values=sorted(priority_values.items()),
             followup_labels=followup_labels,
+            saved_reports=transcript_index.saved_reports(),
+            saved_report_name=saved_report_name,
+            save_report_token=_action_token(app, "global", "save-report"),
+            delete_report_token=_action_token(app, "global", "delete-report"),
             reception_configured=bool(
                 call_history.business_lines().get("Receptionist")
                 or call_history.historical_business_line()
@@ -1435,6 +1494,58 @@ def create_app(
                 for record in records for day in [_record_date(record)]
             },
         )
+
+    @app.post("/reports/save")
+    def save_report():
+        expected = _action_token(app, "global", "save-report")
+        if not hmac.compare_digest(request.form.get("csrf_token", "").encode(), expected.encode()):
+            abort(400)
+        name = request.form.get("saved_report_name", "").strip()
+        if not name or len(name) > 100 or any(char in name for char in "\0\r\n"):
+            return Response("Enter a report name of at most 100 characters.", status=400)
+        report = request.form.get("report", "")
+        if report not in ("doctor", "front_desk", "technician"):
+            return Response("Invalid report.", status=400)
+        try:
+            priority, date_from, date_to, followup = _message_filters(
+                "report_", default_followup="technician_required" if report == "technician" else "new",
+                followup_values=transcript_index.followup_labels(), values=request.form,
+            )
+        except ValueError as exc:
+            return Response(str(exc), status=400)
+        contacts = request.form.get("report_contacts", "exclude")
+        text = request.form.get("report_text", "").strip()
+        if contacts not in ("exclude", "include") or len(text) > 1000:
+            return Response("Invalid report filters.", status=400)
+        filters = {
+            "report_priority": priority, "report_date_from": date_from, "report_date_to": date_to,
+            "report_followup": followup or "", "report_contacts": contacts, "report_text": text,
+        }
+        transcript_index.save_report(name, report, filters)
+        flash("Report saved.")
+        return redirect(url_for(
+            "reports", report=report, saved_report_name=name, **_calendar_query_args(), **filters
+        ))
+
+    @app.get("/reports/saved/<int:report_id>")
+    def open_saved_report(report_id: int):
+        saved = transcript_index.saved_report(report_id)
+        if saved is None:
+            abort(404)
+        name, report, filters = saved
+        return redirect(url_for(
+            "reports", report=report, saved_report_name=name, **_calendar_query_args(), **filters
+        ))
+
+    @app.post("/reports/saved/<int:report_id>/delete")
+    def delete_saved_report(report_id: int):
+        expected = _action_token(app, "global", "delete-report")
+        if not hmac.compare_digest(request.form.get("csrf_token", "").encode(), expected.encode()):
+            abort(400)
+        if not transcript_index.delete_saved_report(report_id):
+            abort(404)
+        flash("Saved report deleted.")
+        return redirect(url_for("reports", **_calendar_query_args()))
 
     @app.get("/insights")
     def insights():
@@ -2209,6 +2320,7 @@ def _report_return_args() -> dict[str, str | list[str]]:
 
 REPORT_FILTER_KEYS = (
     "report_priority", "report_date_from", "report_date_to", "report_followup", "report_contacts",
+    "report_text", "saved_report_name",
 )
 
 
@@ -2223,9 +2335,11 @@ def _report_calendar_args() -> dict[str, str | list[str]]:
 def _message_filters(
     prefix: str = "", default_followup: str = "",
     followup_values: Iterable[str] = FOLLOWUP_STATUSES,
+    values: MultiDict[str, str] | None = None,
 ) -> tuple[list[str], str, str, list[str]]:
+    args = request.args if values is None else values
     priorities = []
-    for raw in request.args.getlist(f"{prefix}priority"):
+    for raw in args.getlist(f"{prefix}priority"):
         priority = raw.strip()
         if priority.startswith("value:") and _normalize_priority(priority[6:]):
             priority = "value:" + _normalize_priority(priority[6:])
@@ -2233,8 +2347,8 @@ def _message_filters(
             raise ValueError("Invalid priority filter.")
         if priority and priority not in priorities:
             priorities.append(priority)
-    date_from = request.args.get(f"{prefix}date_from", "").strip()
-    date_to = request.args.get(f"{prefix}date_to", "").strip()
+    date_from = args.get(f"{prefix}date_from", "").strip()
+    date_to = args.get(f"{prefix}date_to", "").strip()
     if date_from:
         _parse_calendar_date(date_from)
     if date_to:
@@ -2242,7 +2356,7 @@ def _message_filters(
     if date_from and date_to and date_from > date_to:
         raise ValueError("Start date must not be after end date.")
     key = f"{prefix}followup"
-    raw_statuses = request.args.getlist(key) if key in request.args else [default_followup]
+    raw_statuses = args.getlist(key) if key in args else [default_followup]
     statuses = []
     for raw in raw_statuses:
         status = raw.strip()

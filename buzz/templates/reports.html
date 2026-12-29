@@ -34,10 +34,17 @@
     .filters fieldset { margin: 0; border: 1px solid var(--border); border-radius: .4rem; }
     .filters fieldset label { display: flex; align-items: baseline; gap: .3rem; }
     .filter-options { max-height: 10rem; overflow-y: auto; }
-    .report-filter-column { display: flex; flex: 0 1 14rem; flex-direction: column; justify-content: space-between; min-width: 0; gap: .3rem; }
-    .report-filter-column input, .report-filter-column select { width: 100%; min-width: 0; padding: .3rem .4rem; font-size: .875rem; }
+    .filters .report-filter-column { display: grid; flex: 1 1 18rem; align-content: start; gap: .75rem; min-width: 0; padding: .75rem; }
+    .filters .report-filter-column label { display: grid; align-items: stretch; gap: .35rem; color: var(--muted); font-size: .875rem; font-weight: 600; }
+    .report-filter-column input, .report-filter-column select { width: 100%; min-width: 0; color: var(--text); font-weight: 400; }
+    .report-date-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr)); gap: .65rem; }
     .report-filter-actions { display: grid; align-self: end; gap: .5rem; }
     .clear-report-filters { padding: .55rem; border: 1px solid var(--border); border-radius: .4rem; background: var(--panel); color: var(--text); text-align: center; text-decoration: none; }
+    .saved-reports { margin-top: 1rem; padding: .9rem; border: 1px solid var(--border); border-radius: .6rem; background: var(--panel); }
+    .saved-reports summary { cursor: pointer; font-weight: 650; }
+    .saved-report-list { display: flex; flex-wrap: wrap; gap: .5rem 1rem; padding: 0; list-style: none; }
+    .saved-report-list li { display: flex; align-items: center; gap: .5rem; }
+    .saved-report-list button { padding: .25rem .4rem; }
     button { cursor: pointer; }
     .report { margin-top: 20px; padding: 20px; background: var(--panel); border: 1px solid var(--border); border-radius: .8rem; }
     .report h2 { margin: 0; font-size: 1.15rem; }
@@ -48,7 +55,7 @@
     @media print {
       :root, html[data-theme="dark"] { color-scheme: light; --background: #fff; --panel: #fff; --border: #777; --text: #000; --muted: #333; --link: #000; }
       main { max-width: none; padding: 0; }
-      nav, .filters, .print-button, .manage-followup { display: none; }
+      nav, .filters, .saved-reports, .print-button, .manage-followup { display: none; }
       .report { border: 0; padding: 0; }
       .message { break-inside: avoid; }
     }
@@ -58,7 +65,8 @@
   <main>
     <nav aria-label="Reports navigation"><a href="{{ back_url }}">← Back to messages</a></nav>
     <h1>Reports</h1>
-    <p class="subtitle">The selected follow-up status replaces each action list's default status rule. A message may appear in more than one report.</p>
+    <p class="subtitle">Selected follow-up statuses replace the default status rules; Technician Required is always included in Technician Actions. A message may appear in more than one report.</p>
+    {% for message in get_flashed_messages() %}<p role="status">{{ message }}</p>{% endfor %}
     <form class="filters" method="get" action="{{ url_for('reports') }}">
       <input type="hidden" name="report" value="{{ selected_report }}">
       {% for key, value in calendar_args.items() %}{% for item in ([value] if value is string else value) %}<input type="hidden" name="{{ key }}" value="{{ item }}">{% endfor %}{% endfor %}
@@ -77,22 +85,45 @@
           {% endfor %}
         </div>
       </fieldset>
-      <div class="report-filter-column">
-        <label>From date<input type="date" name="report_date_from" value="{{ report_filters.report_date_from }}"></label>
-        <label>To date<input type="date" name="report_date_to" value="{{ report_filters.report_date_to }}"></label>
+      <fieldset class="report-filter-column"><legend>Report filters</legend>
+        <label>Transcript text
+          <input type="search" name="report_text" maxlength="1000" value="{{ report_filters.report_text }}" placeholder="Search transcript text">
+        </label>
+        <div class="report-date-fields">
+          <label>From date<input type="date" name="report_date_from" value="{{ report_filters.report_date_from }}"></label>
+          <label>To date<input type="date" name="report_date_to" value="{{ report_filters.report_date_to }}"></label>
+        </div>
         <label>Front Desk: later reception calls
           <select name="report_contacts">
             <option value="exclude" {% if report_filters.report_contacts == 'exclude' %}selected{% endif %}>Exclude matching messages</option>
             <option value="include" {% if report_filters.report_contacts == 'include' %}selected{% endif %}>Include matching messages</option>
           </select>
         </label>
-      </div>
+        <label>Saved report name
+          <input type="text" name="saved_report_name" maxlength="100" value="{{ saved_report_name }}" placeholder="Name this report">
+        </label>
+      </fieldset>
       <div class="report-filter-actions">
         <button type="submit">Apply filters</button>
         <a class="clear-report-filters" href="{{ url_for('reports', report=selected_report, **calendar_args) }}">Clear filters</a>
+        <button type="submit" formmethod="post" formaction="{{ url_for('save_report', **calendar_args) }}" name="csrf_token" value="{{ save_report_token }}">Save report</button>
         <button class="print-button" type="button" onclick="window.print()">Print report</button>
       </div>
     </form>
+    <details class="saved-reports">
+      <summary>Saved reports ({{ saved_reports|length }})</summary>
+      <p class="description">Save a report with an existing name to replace its filters.</p>
+      <ul class="saved-report-list">
+        {% for report_id, name in saved_reports %}
+        <li><a href="{{ url_for('open_saved_report', report_id=report_id, **calendar_args) }}">{{ name }}</a>
+          <form method="post" action="{{ url_for('delete_saved_report', report_id=report_id, **calendar_args) }}">
+            <input type="hidden" name="csrf_token" value="{{ delete_report_token }}">
+            <button type="submit" aria-label="Delete saved report {{ name }}">Delete</button>
+          </form>
+        </li>
+        {% else %}<li>No saved reports.</li>{% endfor %}
+      </ul>
+    </details>
     <nav class="report-tabs" aria-label="Action reports">
       {% for key, name, description, records in report_groups %}
       <a href="{{ url_for('reports', report=key, **report_tab_args) }}"{% if key == selected_report %} aria-current="page"{% endif %}>{{ name }} ({{ records|length }})</a>
@@ -108,7 +139,7 @@
       {% if report_filters.report_contacts == 'exclude' and not reception_calls_imported %}<p class="description">No call records have been imported; no messages can be excluded by reception calls.</p>{% endif %}
       {% endif %}
       {% set priority_labels = dict(priority_values) %}
-      <p class="description">Priority: {% for value in report_filters.report_priority %}{% if not loop.first %}, {% endif %}{{ 'Priority messages' if value == 'high' else 'Not provided' if value == 'missing' else priority_labels[value[6:]] }}{% else %}All priorities{% endfor %} · Follow-up: {% for value in report_filters.report_followup %}{% if not loop.first %}, {% endif %}{{ followup_labels[value] }}{% else %}All statuses{% endfor %} · Dates: {{ report_filters.report_date_from or 'Any' }} to {{ report_filters.report_date_to or 'Any' }}</p>
+      <p class="description">Priority: {% for value in report_filters.report_priority %}{% if not loop.first %}, {% endif %}{{ 'Priority messages' if value == 'high' else 'Not provided' if value == 'missing' else priority_labels[value[6:]] }}{% else %}All priorities{% endfor %} · Follow-up: {% for value in report_filters.report_followup %}{% if not loop.first %}, {% endif %}{{ followup_labels[value] }}{% else %}All statuses{% endfor %} · Dates: {{ report_filters.report_date_from or 'Any' }} to {{ report_filters.report_date_to or 'Any' }}{% if report_filters.report_text %} · Transcript contains: {{ report_filters.report_text }}{% endif %}</p>
       {% for record in records %}
       <article class="message" id="message-{{ record.record_id }}">
         <p><a href="{{ url_for('transcript_detail', record_id=record.record_id, **report_return_args) }}" data-nav-record="{{ record.record_id }}">{{ record.filename }}</a></p>

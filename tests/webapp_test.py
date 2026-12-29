@@ -1385,7 +1385,7 @@ def test_report_filters_compose_and_preserve_context(tmp_path):
     overridden_status = client.get("/reports", query_string={
         **filters, "report": "technician", "report_followup": "in_progress",
     }).get_data(as_text=True)
-    assert ">progress.txt</a>" in overridden_status and ">tech.txt</a>" not in overridden_status
+    assert ">progress.txt</a>" in overridden_status and ">tech.txt</a>" in overridden_status
     all_statuses = client.get("/reports", query_string={
         **filters, "report_followup": "",
     }).get_data(as_text=True)
@@ -1707,6 +1707,109 @@ def test_report_followup_selection_replaces_action_list_status_rules(tmp_path):
         r'href="([^"]+)"[^>]*>Front Desk Actions', completed
     ).group(1))
     assert ">completed.txt</a>" in client.get(tab).get_data(as_text=True)
+
+
+def test_report_transcript_filter_and_technician_status_are_preserved(tmp_path):
+    app = create_app(str(tmp_path), "admin", "secret")
+    client = _logged_in(app)
+    for name, status, text, metadata in (
+        ("tech", "technician_required", "Prescription renewal", ""),
+        ("progress", "in_progress", "Rx RENEWAL", ""),
+        ("other", "technician_required", "Other prescription", ""),
+        ("metadata", "in_progress", "Rx other", "Caller ID: renewal\n"),
+    ):
+        path = tmp_path / f"{name}.txt"
+        path.write_text(f"{metadata}\n\nTranscript:\n{text}", encoding="utf-8")
+        record_id = parse_transcript(path).record_id
+        assert client.post(f"/transcript/{record_id}/followup", data={
+            "status": status, "followup_token": webapp._action_token(app, record_id, "followup"),
+        }).status_code == 302
+    page = client.get("/reports", query_string={
+        "report": "technician", "report_followup": "in_progress", "report_text": "renewAL",
+    }).get_data(as_text=True)
+    assert ">tech.txt</a>" in page and ">progress.txt</a>" in page
+    assert ">other.txt</a>" not in page and ">metadata.txt</a>" not in page
+    assert page.index(">Front Desk Actions") < page.index(">Doctor Actions")
+    detail = html.unescape(re.search(r'href="([^"]+)"[^>]*>tech.txt</a>', page).group(1))
+    detail_page = client.get(detail).get_data(as_text=True)
+    back = html.unescape(re.search(r'href="([^"]+)">← Back to reports</a>', detail_page).group(1))
+    assert parse_qs(urlsplit(back).query)["report_text"] == ["renewAL"]
+    doctor = html.unescape(re.search(r'href="([^"]+)"[^>]*>Doctor Actions', page).group(1))
+    doctor_page = client.get(doctor).get_data(as_text=True)
+    assert ">progress.txt</a>" in doctor_page and ">tech.txt</a>" not in doctor_page
+
+
+def test_saved_report_presets_survive_restart_and_can_be_replaced_and_deleted(tmp_path):
+    (tmp_path / "message.txt").write_text(
+        "Voicemail date: November 05, 2026\nPriority: High\n\nTranscript:\nRx renewal",
+        encoding="utf-8",
+    )
+    app = create_app(str(tmp_path), "admin", "secret")
+    client = _logged_in(app)
+    record_id = parse_transcript(tmp_path / "message.txt").record_id
+    assert client.post(f"/transcript/{record_id}/followup", data={
+        "status": "new", "followup_token": webapp._action_token(app, record_id, "followup"),
+    }).status_code == 302
+    payload = {
+        "csrf_token": webapp._action_token(app, "global", "save-report"),
+        "saved_report_name": "Morning", "report": "doctor",
+        "report_priority": ["value:high", "value:normal"],
+        "report_followup": ["", "new", "in_progress"],
+        "report_date_from": "2026-11-01", "report_date_to": "2026-11-30",
+        "report_contacts": "include", "report_text": "renewal",
+    }
+    assert client.post("/reports/save", data={**payload, "csrf_token": "wrong"}).status_code == 400
+    assert client.post("/reports/save", data={**payload, "report_followup": "invalid"}).status_code == 400
+    assert client.post("/reports/save?date=2026-10-01", data=payload).status_code == 302
+    assert client.post("/reports/save", data={
+        **payload, "saved_report_name": "Second", "report": "technician",
+        "report_followup": "", "report_text": "different",
+    }).status_code == 302
+    restarted = create_app(str(tmp_path), "admin", "secret")
+    client = _logged_in(restarted)
+    page = client.get("/reports?date=2026-10-01").get_data(as_text=True)
+    saved_url = html.unescape(re.search(r'href="([^"]+)">Morning</a>', page).group(1))
+    opened = client.get(saved_url, follow_redirects=True)
+    assert b">message.txt</a>" in opened.data
+    assert b'name="saved_report_name" maxlength="100" value="Morning"' in opened.data
+    values = parse_qs(urlsplit(opened.request.url).query, keep_blank_values=True)
+    assert values["report"] == ["doctor"]
+    assert values["report_priority"] == ["value:high", "value:normal"]
+    assert values["report_followup"] == ["new", "in_progress"]
+    assert values["report_text"] == ["renewal"] and values["date"] == ["2026-10-01"]
+    assert values["report_date_from"] == ["2026-11-01"]
+    assert values["report_date_to"] == ["2026-11-30"]
+    assert values["report_contacts"] == ["include"]
+    second_url = html.unescape(re.search(r'href="([^"]+)">Second</a>', page).group(1))
+    second = client.get(second_url, follow_redirects=True)
+    second_values = parse_qs(urlsplit(second.request.url).query, keep_blank_values=True)
+    assert second_values["report"] == ["technician"]
+    assert second_values["report_followup"] == [""]
+    assert second_values["report_text"] == ["different"]
+    detail = html.unescape(re.search(
+        r'href="([^"]+)"[^>]*>message.txt</a>', opened.get_data(as_text=True)
+    ).group(1))
+    detail_page = client.get(detail).get_data(as_text=True)
+    back = html.unescape(re.search(r'href="([^"]+)">← Back to reports</a>', detail_page).group(1))
+    assert parse_qs(urlsplit(back).query)["saved_report_name"] == ["Morning"]
+    payload["csrf_token"] = webapp._action_token(restarted, "global", "save-report")
+    assert client.post("/reports/save", data={
+        **payload, "saved_report_name": "morning", "report_text": "different",
+    }).status_code == 302
+    page = client.get("/reports").get_data(as_text=True)
+    assert "Saved reports (2)" in page
+    assert b">message.txt</a>" not in client.get(saved_url, follow_redirects=True).data
+    report_id = int(urlsplit(saved_url).path.rsplit("/", 1)[-1])
+    assert client.post(f"/reports/saved/{report_id}/delete", data={
+        "csrf_token": "wrong",
+    }).status_code == 400
+    assert client.post(f"/reports/saved/{report_id}/delete", data={
+        "csrf_token": webapp._action_token(restarted, "global", "delete-report"),
+    }).status_code == 302
+    assert client.get(saved_url).status_code == 404
+    assert "Saved reports (1)" in client.get("/reports").get_data(as_text=True)
+    assert client.post("/reports/save", data={**payload, "saved_report_name": "Third"}).status_code == 302
+    assert client.get(saved_url).status_code == 404
 
 
 def test_front_desk_report_excludes_later_reception_contacts(tmp_path):
