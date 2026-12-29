@@ -1233,7 +1233,7 @@ def test_action_reports_and_technician_followup(tmp_path):
         "rx", "prescription", "completed", "tech"
     }
     assert {name for name in messages if f">{name}.txt</a>" in groups["Front Desk Actions"]} == set(messages)
-    assert {name for name in messages if f">{name}.txt</a>" in groups["Technician Actions"]} == set(messages)
+    assert {name for name in messages if f">{name}.txt</a>" in groups["Technician Actions"]} == {"tech"}
     assert f'#message-{ids["rx"]}"' in page
     assert f'#message-{ids["tech"]}"' in groups["Technician Actions"]
     assert f'id="message-{ids["tech"]}"' in client.get("/?date=undated").get_data(as_text=True)
@@ -1385,7 +1385,7 @@ def test_report_filters_compose_and_preserve_context(tmp_path):
     overridden_status = client.get("/reports", query_string={
         **filters, "report": "technician", "report_followup": "in_progress",
     }).get_data(as_text=True)
-    assert ">progress.txt</a>" in overridden_status and ">tech.txt</a>" in overridden_status
+    assert ">progress.txt</a>" not in overridden_status and ">tech.txt</a>" in overridden_status
     all_statuses = client.get("/reports", query_string={
         **filters, "report_followup": "",
     }).get_data(as_text=True)
@@ -1683,7 +1683,7 @@ def test_report_followup_selection_replaces_action_list_status_rules(tmp_path):
 
     for report, expected in (
         ("front_desk", {"progress", "plain"}),
-        ("technician", {"progress", "plain"}),
+        ("technician", set()),
         ("doctor", {"progress"}),
     ):
         page = client.get("/reports", query_string={
@@ -1727,7 +1727,9 @@ def test_report_transcript_filter_and_technician_status_are_preserved(tmp_path):
     page = client.get("/reports", query_string={
         "report": "technician", "report_followup": "in_progress", "report_text": "renewAL",
     }).get_data(as_text=True)
-    assert ">tech.txt</a>" in page and ">progress.txt</a>" in page
+    assert ">tech.txt</a>" in page and ">progress.txt</a>" not in page
+    assert 'value="technician_required" > Technician Required (required for this report)' in page
+    assert "Follow-up: Technician Required" in page
     assert ">other.txt</a>" not in page and ">metadata.txt</a>" not in page
     assert page.index(">Front Desk Actions") < page.index(">Doctor Actions")
     detail = html.unescape(re.search(r'href="([^"]+)"[^>]*>tech.txt</a>', page).group(1))
@@ -1737,6 +1739,14 @@ def test_report_transcript_filter_and_technician_status_are_preserved(tmp_path):
     doctor = html.unescape(re.search(r'href="([^"]+)"[^>]*>Doctor Actions', page).group(1))
     doctor_page = client.get(doctor).get_data(as_text=True)
     assert ">progress.txt</a>" in doctor_page and ">tech.txt</a>" not in doctor_page
+    assert "Follow-up: In progress" in doctor_page
+
+    for selected in ("", "technician_required", ["in_progress", "technician_required"]):
+        filtered = client.get("/reports", query_string={
+            "report": "technician", "report_followup": selected, "report_text": "renewAL",
+        }).get_data(as_text=True)
+        assert ">tech.txt</a>" in filtered and ">progress.txt</a>" not in filtered
+        assert "Technician Actions (1)" in filtered
 
 
 def test_saved_report_presets_survive_restart_and_can_be_replaced_and_deleted(tmp_path):
@@ -1897,10 +1907,18 @@ def test_front_desk_report_excludes_later_reception_contacts(tmp_path):
     detail_page = client.get(detail).get_data(as_text=True)
     back = html.unescape(re.search(r'href="([^"]+)">← Back to reports</a>', detail_page).group(1))
     assert parse_qs(urlsplit(back).query, keep_blank_values=True)["report_contacts"] == ["include"]
-    for report in ("doctor", "technician"):
-        assert report_names(client.get(f"/reports?report={report}&report_followup=").get_data(
-            as_text=True
-        )) == set(names)
+    assert report_names(client.get("/reports?report=doctor&report_followup=").get_data(
+        as_text=True
+    )) == set(names)
+    record_id = parse_transcript(tmp_path / "incoming.txt").record_id
+    assert client.post(f"/transcript/{record_id}/followup", data={
+        "status": "technician_required",
+        "followup_token": webapp._action_token(app, record_id, "followup"),
+    }).status_code == 302
+    for contacts in ("include", "exclude"):
+        assert report_names(client.get(
+            f"/reports?report=technician&report_followup=&report_contacts={contacts}"
+        ).get_data(as_text=True)) == {"incoming"}
     assert client.get(url + "&report_contacts=invalid").status_code == 400
 
 

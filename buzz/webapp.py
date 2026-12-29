@@ -1462,11 +1462,8 @@ def create_app(
               if (selected_status(record) if explicit_followup else record.followup_status == "new")
               and re.search(r"\b(?:rx|prescription)\b", record.transcript, re.IGNORECASE)]),
             ("technician", "Technician Actions",
-             ("Selected follow-up statuses and Technician Required are included." if explicit_followup else
-              "Follow-up status is Technician Required."),
-             [record for record in records
-              if record.followup_status == "technician_required"
-              or (explicit_followup and selected_status(record))]),
+             "Follow-up status must be Technician Required; the follow-up selection applies to the other reports.",
+             [record for record in records if record.followup_status == "technician_required"]),
         )
         return render_template(
             "reports.html", title=main_title, report_groups=report_groups,

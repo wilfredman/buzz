@@ -65,7 +65,7 @@
   <main>
     <nav aria-label="Reports navigation"><a href="{{ back_url }}">← Back to messages</a></nav>
     <h1>Reports</h1>
-    <p class="subtitle">Selected follow-up statuses replace the default status rules; Technician Required is always included in Technician Actions. A message may appear in more than one report.</p>
+    <p class="subtitle">Selected follow-up statuses replace the default status rules for Front Desk and Doctor Actions. Technician Actions always requires Technician Required, regardless of the follow-up selection. A message may appear in more than one report.</p>
     {% for message in get_flashed_messages() %}<p role="status">{{ message }}</p>{% endfor %}
     <form class="filters" method="get" action="{{ url_for('reports') }}">
       <input type="hidden" name="report" value="{{ selected_report }}">
@@ -81,7 +81,7 @@
         <input type="hidden" name="report_followup" value="">
         <div class="filter-options">
           {% for value, label in followup_labels.items() %}
-          <label><input type="checkbox" name="report_followup" value="{{ value }}" {% if value in report_filters.report_followup %}checked{% endif %}> {{ label }}</label>
+          <label><input type="checkbox" name="report_followup" value="{{ value }}" {% if value in report_filters.report_followup %}checked{% endif %}> {{ label }}{% if selected_report == 'technician' and value == 'technician_required' %} (required for this report){% endif %}</label>
           {% endfor %}
         </div>
       </fieldset>
@@ -139,7 +139,7 @@
       {% if report_filters.report_contacts == 'exclude' and not reception_calls_imported %}<p class="description">No call records have been imported; no messages can be excluded by reception calls.</p>{% endif %}
       {% endif %}
       {% set priority_labels = dict(priority_values) %}
-      <p class="description">Priority: {% for value in report_filters.report_priority %}{% if not loop.first %}, {% endif %}{{ 'Priority messages' if value == 'high' else 'Not provided' if value == 'missing' else priority_labels[value[6:]] }}{% else %}All priorities{% endfor %} · Follow-up: {% for value in report_filters.report_followup %}{% if not loop.first %}, {% endif %}{{ followup_labels[value] }}{% else %}All statuses{% endfor %} · Dates: {{ report_filters.report_date_from or 'Any' }} to {{ report_filters.report_date_to or 'Any' }}{% if report_filters.report_text %} · Transcript contains: {{ report_filters.report_text }}{% endif %}</p>
+      <p class="description">Priority: {% for value in report_filters.report_priority %}{% if not loop.first %}, {% endif %}{{ 'Priority messages' if value == 'high' else 'Not provided' if value == 'missing' else priority_labels[value[6:]] }}{% else %}All priorities{% endfor %} · Follow-up: {% if key == 'technician' %}Technician Required{% else %}{% for value in report_filters.report_followup %}{% if not loop.first %}, {% endif %}{{ followup_labels[value] }}{% else %}All statuses{% endfor %}{% endif %} · Dates: {{ report_filters.report_date_from or 'Any' }} to {{ report_filters.report_date_to or 'Any' }}{% if report_filters.report_text %} · Transcript contains: {{ report_filters.report_text }}{% endif %}</p>
       {% for record in records %}
       <article class="message" id="message-{{ record.record_id }}">
         <p><a href="{{ url_for('transcript_detail', record_id=record.record_id, **report_return_args) }}" data-nav-record="{{ record.record_id }}">{{ record.filename }}</a></p>

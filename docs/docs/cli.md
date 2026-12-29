@@ -667,9 +667,10 @@ date range. Transcript text is a case-insensitive substring match against the
 transcript itself, not its metadata.
 The initial priority selection includes all priorities. Select multiple priorities and follow-up statuses
 to match any selected value within each group; leave a group unchecked to include
-all values. Applying a follow-up filter replaces each list's default status rule,
-but Technician Actions also always includes Technician Required messages that
-match the other filters.
+all values. Applying a follow-up filter replaces the default status rule for
+Doctor and Front Desk Actions. Technician Actions requires Technician Required
+regardless of the follow-up selection, and still applies the priority, transcript
+text, and date filters. The follow-up selection is retained for the other reports.
 Use **Clear filters** to restore the selected report's default filters.
 Name the current report and choose **Save report** to keep its selected tab and
 filters. Multiple named reports can be opened or deleted under **Saved reports**;
