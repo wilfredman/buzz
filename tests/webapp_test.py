@@ -1240,7 +1240,7 @@ def test_action_reports_and_technician_followup(tmp_path):
     assert "Technician Required" in client.get(f"/transcript/{ids['tech']}").get_data(as_text=True)
     filtered = client.get("/api/transcripts?followup=technician_required").get_json()
     assert [record["filename"] for record in filtered] == ["tech.txt"]
-    assert 'value="technician_required" selected' in client.get(
+    assert 'name="followup" value="technician_required" checked' in client.get(
         "/?date=undated&followup=technician_required"
     ).get_data(as_text=True)
     restarted = _logged_in(create_app(str(tmp_path), "admin", "secret"))
@@ -1277,7 +1277,7 @@ def test_report_message_returns_to_selected_report(tmp_path, entry):
     })
     report = client.get(
         "/reports?report=front_desk&date=2026-10-01&sort=oldest"
-        "&report_priority=missing&report_followup=new"
+        "&report_priority=value:normal&report_followup=new&report_contacts=include"
         "&report_date_from=2026-11-01&report_date_to=2026-11-30"
     ).get_data(as_text=True)
     label = "message.txt" if entry == "detail" else "Manage follow-up"
@@ -1310,9 +1310,9 @@ def test_report_message_returns_to_selected_report(tmp_path, entry):
     assert url.path == "/reports"
     assert parse_qs(url.query, keep_blank_values=True) == {
         "report": ["front_desk"], "date": ["2026-10-01"], "sort": ["oldest"],
-        "report_priority": ["missing"], "report_date_from": ["2026-11-01"],
+        "report_priority": ["value:normal"], "report_date_from": ["2026-11-01"],
         "report_date_to": ["2026-11-30"],
-        "report_followup": ["new"],
+        "report_followup": ["new"], "report_contacts": ["include"],
     }
     assert url.fragment == f"message-{record.record_id}"
 
@@ -1342,8 +1342,23 @@ def test_report_filters_compose_and_preserve_context(tmp_path):
         }).status_code == 302
 
     default = client.get("/reports?report=technician").get_data(as_text=True)
-    assert '<option value="new" selected>New</option>' in default
-    assert 'aria-current="page">Technician Actions (0)</a>' in default
+    assert 'name="report_followup" value="technician_required" checked' in default
+    assert 'aria-current="page">Technician Actions (1)</a>' in default
+    assert ">tech.txt</a>" in default and ">start.txt</a>" not in default
+    doctor = client.get("/reports").get_data(as_text=True)
+    tab = html.unescape(re.search(r'href="([^"]+)"[^>]*>Technician Actions \(1\)', doctor).group(1))
+    assert "report_followup" not in parse_qs(urlsplit(tab).query, keep_blank_values=True)
+    tab_page = client.get(tab).get_data(as_text=True)
+    assert ">tech.txt</a>" in tab_page
+    detail = html.unescape(re.search(r'href="([^"]+)"[^>]*>tech.txt</a>', tab_page).group(1))
+    detail_page = client.get(detail).get_data(as_text=True)
+    back = html.unescape(re.search(r'href="([^"]+)">← Back to reports</a>', detail_page).group(1))
+    assert "report_followup" not in parse_qs(urlsplit(back).query, keep_blank_values=True)
+    assert ">tech.txt</a>" in client.get(back).get_data(as_text=True)
+    outside_range = client.get(
+        "/reports?report=technician&report_date_from=2026-11-07"
+    ).get_data(as_text=True)
+    assert "Technician Actions (0)" in outside_range and ">tech.txt</a>" not in outside_range
     filters = {
         "report": "doctor", "date": "2026-10-01", "priority": "missing",
         "report_priority": "value:high", "report_followup": "new",
@@ -1367,6 +1382,10 @@ def test_report_filters_compose_and_preserve_context(tmp_path):
         **filters, "report": "technician", "report_followup": "technician_required",
     }).get_data(as_text=True)
     assert ">tech.txt</a>" in tech and "Technician Actions (1)" in tech
+    overridden_status = client.get("/reports", query_string={
+        **filters, "report": "technician", "report_followup": "in_progress",
+    }).get_data(as_text=True)
+    assert ">progress.txt</a>" in overridden_status and ">tech.txt</a>" not in overridden_status
     all_statuses = client.get("/reports", query_string={
         **filters, "report_followup": "",
     }).get_data(as_text=True)
@@ -1393,6 +1412,243 @@ def test_report_filters_compose_and_preserve_context(tmp_path):
         {"report_date_from": "2026-11-08", "report_date_to": "2026-11-07"},
     ):
         assert client.get("/reports", query_string=invalid).status_code == 400
+
+
+def test_multiple_filter_values_and_navigation(tmp_path):
+    store = CallHistory(str(tmp_path))
+    store.save_business_lines({"Autoattendant": "9055550100"})
+    app = create_app(str(tmp_path), "admin", "secret")
+    client = _logged_in(app)
+    messages = (
+        ("high", "High", "new", "November 05, 2026"),
+        ("blank", "", "in_progress", "November 05, 2026"),
+        ("normal", "Normal", "completed", "November 05, 2026"),
+        ("completed", "High", "completed", "November 05, 2026"),
+        ("outside", "High", "new", "November 06, 2026"),
+    )
+    for name, priority, status, date in messages:
+        path = tmp_path / f"{name}.txt"
+        path.write_text(
+            f"Voicemail date: {date}\nPriority: {priority}\nCaller ID: 4165550101\n\n"
+            f"Transcript:\n{name} Rx.",
+            encoding="utf-8",
+        )
+        record_id = parse_transcript(path).record_id
+        assert client.post(f"/transcript/{record_id}/followup", data={
+            "status": status, "followup_token": webapp._action_token(app, record_id, "followup"),
+        }).status_code == 302
+
+    filters = {
+        "priority": ["value:high", "value:normal"], "followup": ["new", "in_progress"],
+        "date_from": "2026-11-05", "date_to": "2026-11-05",
+    }
+    api = client.get("/api/transcripts", query_string=filters)
+    assert {row["filename"] for row in api.json} == {"high.txt", "blank.txt"}
+    exact = client.get("/api/transcripts", query_string={
+        **filters, "priority": ["value:Normal", "missing"],
+    })
+    assert {row["filename"] for row in exact.json} == {"blank.txt"}
+    unfiltered = client.get("/api/transcripts", query_string={
+        "priority": "", "followup": "", "date_from": "2026-11-05", "date_to": "2026-11-05",
+    })
+    assert {row["filename"] for row in unfiltered.json} == {
+        "high.txt", "blank.txt", "normal.txt", "completed.txt",
+    }
+    for key in ("priority", "followup"):
+        assert client.get("/api/transcripts", query_string={
+            **filters, key: [filters[key][0], "invalid"],
+        }).status_code == 400
+    page = client.get("/", query_string={
+        **filters, "date": "2026-11-05", "month": "2026-11",
+    }).get_data(as_text=True)
+    assert "high Rx." in page and "blank Rx." in page
+    assert "normal Rx." not in page and "completed Rx." not in page
+    for key, values in (("priority", filters["priority"]), ("followup", filters["followup"])):
+        for value in values:
+            assert f'name="{key}" value="{value}" checked' in page
+            assert f'type="hidden" name="{key}" value="{value}"' in page
+    day = html.unescape(re.search(
+        r'href="([^"]+)"\s+aria-label="2026-11-05, 2 transcripts"', page
+    ).group(1))
+    assert parse_qs(urlsplit(day).query)["priority"] == filters["priority"]
+    assert parse_qs(urlsplit(day).query)["followup"] == filters["followup"]
+    action = html.unescape(re.search(
+        r'<form method="post" action="([^"]+/followup[^"]*)">', page
+    ).group(1))
+    action_id = action.split("/transcript/", 1)[1].split("/", 1)[0]
+    response = client.post(action, data={
+        "status": "in_progress", "followup_token": webapp._action_token(app, action_id, "followup"),
+    })
+    assert parse_qs(urlsplit(response.location).query)["priority"] == filters["priority"]
+    assert parse_qs(urlsplit(response.location).query)["followup"] == filters["followup"]
+
+    history_url = html.unescape(re.search(r'href="([^"]+)">Call history</a>', page).group(1))
+    history = client.get(history_url).get_data(as_text=True)
+    for key, values in (("priority", filters["priority"]), ("followup", filters["followup"])):
+        for value in values:
+            assert f'name="return_{key}" value="{value}"' in history
+    back = html.unescape(re.search(r'href="([^"]+)">← Back to transcripts</a>', history).group(1))
+    assert parse_qs(urlsplit(back).query)["priority"] == filters["priority"]
+    assert parse_qs(urlsplit(back).query)["followup"] == filters["followup"]
+
+    report_filters = {
+        "report": "doctor", "report_priority": ["value:high", "value:normal"],
+        "report_followup": ["", "new", "in_progress"],
+        "report_date_from": "2026-11-05", "report_date_to": "2026-11-05",
+        "priority": ["value:high", "value:normal"], "followup": ["new", "completed"],
+    }
+    report = client.get("/reports", query_string=report_filters).get_data(as_text=True)
+    assert ">high.txt</a>" in report and ">blank.txt</a>" in report
+    assert ">normal.txt</a>" not in report and ">completed.txt</a>" not in report
+    assert "Priority: High, Normal · Follow-up: New, In progress" in report
+    tab = html.unescape(re.search(r'href="([^"]+)"[^>]*>Front Desk Actions', report).group(1))
+    tab_args = parse_qs(urlsplit(tab).query, keep_blank_values=True)
+    assert tab_args["report_priority"] == ["value:high", "value:normal"]
+    assert tab_args["report_followup"] == ["new", "in_progress"]
+    assert tab_args["priority"] == ["value:high", "value:normal"]
+    detail_url = html.unescape(re.search(r'href="([^"]+)"[^>]*>high.txt</a>', report).group(1))
+    detail = client.get(detail_url).get_data(as_text=True)
+    for key, values in (("report_priority", ["value:high", "value:normal"]),
+                        ("report_followup", ["new", "in_progress"])):
+        for value in values:
+            assert f'name="return_{key}" value="{value}"' in detail
+    back = html.unescape(re.search(r'href="([^"]+)">← Back to reports</a>', detail).group(1))
+    back_args = parse_qs(urlsplit(back).query, keep_blank_values=True)
+    assert back_args["report_priority"] == ["value:high", "value:normal"]
+    assert back_args["report_followup"] == ["new", "in_progress"]
+
+    all_statuses = client.get("/reports?report=doctor&report_followup=").get_data(as_text=True)
+    assert ">completed.txt</a>" in all_statuses
+    tab = html.unescape(re.search(r'href="([^"]+)"[^>]*>Front Desk Actions', all_statuses).group(1))
+    assert parse_qs(urlsplit(tab).query, keep_blank_values=True)["report_followup"] == [""]
+    assert ">completed.txt</a>" not in client.get("/reports?report=doctor").get_data(as_text=True)
+    assert client.get("/reports?report_followup=new&report_followup=invalid").status_code == 400
+    assert client.get("/reports?report_priority=missing&report_priority=invalid").status_code == 400
+
+
+def test_configure_priority_and_followup_values(tmp_path):
+    for name, priority in (("original", "Hello"), ("blank", "")):
+        (tmp_path / f"{name}.txt").write_text(
+            f"Voicemail date: November 05, 2026\nPriority: {priority}\n\nTranscript:\nRx.",
+            encoding="utf-8",
+        )
+    app = create_app(str(tmp_path), "admin", "secret")
+    client = _logged_in(app)
+    token = webapp._action_token(app, "global", "filter-values")
+    record_id = parse_transcript(tmp_path / "original.txt").record_id
+    page = client.get("/?date=2026-11-05").get_data(as_text=True)
+    config_url = html.unescape(re.search(r'href="([^"]+)">Configure values</a>', page).group(1))
+    config = client.get(config_url).get_data(as_text=True)
+    assert "Medium" in config and "Hello" in config and "Normal" in config
+    assert 'aria-label="Delete priority Normal"' not in config
+    assert 'name="priority" value="missing"' not in page
+    assert 'name="priority" value="high"' not in page
+    assert client.get("/api/transcripts?priority=value:normal").json[0]["filename"] == "blank.txt"
+
+    def change(category, action, value):
+        return client.post(config_url, data={
+            "csrf_token": token, "category": category, "action": action, "value": value,
+        })
+
+    assert client.post(config_url, data={"category": "priority", "action": "delete",
+                                        "value": "hello"}).status_code == 400
+    assert change("priority", "delete", "normal").status_code == 409
+    assert change("priority", "delete", "hello").status_code == 302
+    assert {row["voicemail_priority"] for row in client.get("/api/transcripts").json} == {"Normal"}
+    assert "Priority: Hello" in (tmp_path / "original.txt").read_text(encoding="utf-8")
+    assert client.post(f"/transcript/{record_id}/priority", data={
+        "action": "save", "priority": "Hello",
+        "priority_token": webapp._action_token(app, record_id, "priority"),
+    }).status_code == 409
+    assert change("priority", "delete", "high").status_code == 302
+    assert 'value="value:high"' not in client.get("/?date=2026-11-05").get_data(as_text=True)
+    assert change("priority", "add", "High").status_code == 302
+    assert change("priority", "add", "high").status_code == 409
+
+    (tmp_path / "later.txt").write_text(
+        "Priority: HELLO\n\nTranscript:\nLater.", encoding="utf-8"
+    )
+    restarted = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+    assert {row["voicemail_priority"] for row in restarted.get("/api/transcripts").json} == {"Normal"}
+    assert client.post(f"/transcript/{record_id}/priority", data={
+        "action": "reset", "priority_token": webapp._action_token(app, record_id, "priority"),
+    }).status_code == 302
+    assert client.get(f"/transcript/{record_id}").status_code == 200
+    assert client.get("/api/transcripts?priority=value:hello").json == []
+    assert change("priority", "add", "Hello").status_code == 302
+    assert {row["filename"] for row in client.get("/api/transcripts?priority=value:hello").json} == {
+        "original.txt", "later.txt",
+    }
+
+    assert change("followup", "add", "Awaiting review").status_code == 302
+    assert change("followup", "add", "awaiting review").status_code == 409
+    assert change("followup", "add", "New").status_code == 409
+    config = client.get(config_url).get_data(as_text=True)
+    status = re.search(
+        r'<input type="hidden" name="value" value="(custom_[0-9a-f]+)">', config
+    ).group(1)
+    assert client.post(f"/transcript/{record_id}/followup", data={
+        "status": status, "followup_token": webapp._action_token(app, record_id, "followup"),
+    }).status_code == 302
+    assert "Follow-up: Awaiting review" in client.get(
+        "/", query_string={"date": "2026-11-05", "followup": status}
+    ).get_data(as_text=True)
+    assert "Awaiting review" in client.get(f"/transcript/{record_id}").get_data(as_text=True)
+    report = client.get("/reports", query_string={"report_followup": status}).get_data(as_text=True)
+    assert ">original.txt</a>" in report and "Follow-up: Awaiting review" in report
+    assert change("followup", "delete", status).status_code == 409
+    assert change("followup", "delete", "new").status_code == 400
+    assert client.post(f"/transcript/{record_id}/followup", data={
+        "status": "new", "followup_token": webapp._action_token(app, record_id, "followup"),
+    }).status_code == 302
+    assert change("followup", "delete", status).status_code == 302
+    assert client.get("/api/transcripts", query_string={"followup": status}).status_code == 400
+
+
+def test_medium_priority_is_not_highlighted(tmp_path):
+    for priority in ("Medium", "High"):
+        (tmp_path / f"{priority}.txt").write_text(
+            f"Voicemail date: November 05, 2026\nPriority: {priority}\n\nTranscript:\nMessage.",
+            encoding="utf-8",
+        )
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+    page = client.get("/?date=2026-11-05").get_data(as_text=True)
+    for priority, css in (("Medium", "transcript"), ("High", "transcript priority-message")):
+        record_id = parse_transcript(tmp_path / f"{priority}.txt").record_id
+        assert f'class="{css}" id="message-{record_id}"' in page
+    assert {row["filename"] for row in client.get("/api/transcripts?priority=high").json} == {
+        "High.txt"
+    }
+
+
+@pytest.mark.parametrize(
+    ("report", "default_status"),
+    [("doctor", "new"), ("front_desk", "new"), ("technician", "technician_required")],
+)
+def test_clear_report_filters_restores_defaults_and_calendar_context(tmp_path, report, default_status):
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+    calendar = {
+        "date": "2026-11-05", "priority": ["value:high", "value:normal"],
+        "followup": ["new", "completed"],
+    }
+    page = client.get("/reports", query_string={
+        **calendar, "report": report, "report_priority": ["value:high", "value:low"],
+        "report_followup": ["in_progress", "completed"], "report_contacts": "include",
+        "report_date_from": "2026-11-01", "report_date_to": "2026-11-30",
+    }).get_data(as_text=True)
+    link = html.unescape(re.search(
+        r'<a class="clear-report-filters" href="([^"]+)">Clear filters</a>', page
+    ).group(1))
+    assert parse_qs(urlsplit(link).query) == {
+        "report": [report], "date": [calendar["date"]],
+        "priority": calendar["priority"], "followup": calendar["followup"],
+    }
+    cleared = client.get(link).get_data(as_text=True)
+    assert f'name="report_followup" value="{default_status}" checked' in cleared
+    assert 'name="report_date_from" value=""' in cleared
+    assert 'name="report_date_to" value=""' in cleared
+    assert '<option value="exclude" selected>' in cleared
+    assert 'name="report_priority" value="value:high" checked' not in cleared
 
 
 def test_report_followup_selection_replaces_action_list_status_rules(tmp_path):
@@ -1451,6 +1707,214 @@ def test_report_followup_selection_replaces_action_list_status_rules(tmp_path):
         r'href="([^"]+)"[^>]*>Front Desk Actions', completed
     ).group(1))
     assert ">completed.txt</a>" in client.get(tab).get_data(as_text=True)
+
+
+def test_front_desk_report_excludes_later_reception_contacts(tmp_path):
+    app = create_app(str(tmp_path), "admin", "secret")
+    client = _logged_in(app)
+    names = (
+        "incoming", "outgoing", "transfer", "missed", "voicemail", "same_minute",
+        "before", "other_line", "no_time", "second_message", "no_caller",
+        "ambiguous", "transfer_voicemail", "unknown_duration", "outgoing_missed",
+    )
+    for index, name in enumerate(names):
+        caller = "" if name == "no_caller" else f"41655501{index:02d}"
+        if name == "second_message":
+            caller = "4165550100"
+        time = "" if name == "no_time" else (
+            "9:04 AM" if name == "second_message" else "9:00 AM"
+        )
+        (tmp_path / f"{name}.txt").write_text(
+            f"Caller ID: {caller}\nVoicemail date: December 21, 2026\n"
+            f"Voicemail time: {time}\n\nTranscript:\nRx message.",
+            encoding="utf-8",
+        )
+    store = CallHistory(str(tmp_path))
+    store.save_business_lines({"Autoattendant": "9055550100", "Receptionist": "9055550101"})
+    after = {"Start time": "2026-Dec-21 09:02:00 EST",
+             "End time": "2026-Dec-21 09:03:00 EST"}
+    store.import_csv(_call_csv(
+        {**after, "Caller": "4165550100", "Receiving number": "9055550101"},
+        {**after, "Caller": "9055550101", "Receiving number": "4165550101",
+         "Calling/Receiving": "Calling"},
+        {**after, "Caller": "4165550102", "Receiving number": "9055550100"},
+        {**after, "Caller": "9055550100", "Receiving number": "9055550101",
+         "Calling/Receiving": "Calling", "Start time": "2026-Dec-21 09:02:10 EST"},
+        {**after, "Caller": "4165550103", "Receiving number": "9055550101",
+         "Call duration": "00:00:00"},
+        {"Caller": "4165550104", "Receiving number": "9055550101",
+         "Start time": "2026-Dec-21 09:05:00 EST", "End time": "2026-Dec-21 09:06:00 EST"},
+        {"Caller": "9055550101", "Receiving number": "voicemail", "Calling/Receiving": "Calling",
+         "Start time": "2026-Dec-21 09:05:00 EST", "End time": "2026-Dec-21 09:06:00 EST"},
+        {"Caller": "4165550105", "Receiving number": "9055550101",
+         "Start time": "2026-Dec-21 09:00:30 EST", "End time": "2026-Dec-21 09:01:00 EST"},
+        {"Caller": "4165550106", "Receiving number": "9055550101",
+         "Start time": "2026-Dec-21 08:58:00 EST", "End time": "2026-Dec-21 08:59:00 EST"},
+        {**after, "Caller": "4165550107", "Receiving number": "9055550199"},
+        {**after, "Caller": "4165550108", "Receiving number": "9055550101"},
+        {"Caller": "4165550111", "Receiving number": "9055550100",
+         "Start time": "2026-Dec-21 09:07:00 EST", "End time": "2026-Dec-21 09:08:00 EST"},
+        {"Caller": "4165550199", "Receiving number": "9055550100",
+         "Start time": "2026-Dec-21 09:07:00 EST", "End time": "2026-Dec-21 09:08:00 EST"},
+        {"Caller": "9055550100", "Receiving number": "9055550101", "Calling/Receiving": "Calling",
+         "Start time": "2026-Dec-21 09:07:10 EST", "End time": "2026-Dec-21 09:08:00 EST"},
+        {"Caller": "4165550112", "Receiving number": "9055550100",
+         "Start time": "2026-Dec-21 09:09:00 EST", "End time": "2026-Dec-21 09:10:00 EST"},
+        {"Caller": "9055550100", "Receiving number": "9055550101", "Calling/Receiving": "Calling",
+         "Start time": "2026-Dec-21 09:09:10 EST", "End time": "2026-Dec-21 09:10:00 EST"},
+        {"Caller": "9055550101", "Receiving number": "voicemail", "Calling/Receiving": "Calling",
+         "Start time": "2026-Dec-21 09:09:10 EST", "End time": "2026-Dec-21 09:10:00 EST"},
+        {**after, "Caller": "4165550113", "Receiving number": "9055550101",
+         "Call duration": ""},
+        {**after, "Caller": "9055550101", "Receiving number": "4165550114",
+         "Calling/Receiving": "Calling", "Call duration": "00:00:00"},
+    ))
+
+    def report_names(page):
+        return {name for name in names if f">{name}.txt</a>" in page}
+
+    statuses = {row["filename"][:-4]: row["followup_status"]
+                for row in client.get("/api/transcripts").json}
+    assert statuses["incoming"] == statuses["transfer"] == "patient_called_reception"
+    assert statuses["outgoing"] == "called_patient"
+    for name in ("missed", "voicemail", "same_minute", "before", "other_line",
+                 "no_time", "second_message", "no_caller", "ambiguous",
+                 "transfer_voicemail", "unknown_duration"):
+        assert statuses[name] == "new"
+    url = "/reports?report=front_desk&report_followup="
+    page = client.get(url).get_data(as_text=True)
+    assert report_names(page) == set(names) - {"incoming", "outgoing", "transfer"}
+    assert 'value="exclude" selected' in page
+    default = client.get("/reports?report=front_desk").get_data(as_text=True)
+    assert ">incoming.txt</a>" not in default and ">missed.txt</a>" in default
+    included = client.get(url + "&report_contacts=include").get_data(as_text=True)
+    assert report_names(included) == set(names)
+    assert "Reception contacts: Included" in included
+    detail = html.unescape(re.search(r'href="([^"]+)"[^>]*>incoming.txt</a>', included).group(1))
+    detail_page = client.get(detail).get_data(as_text=True)
+    back = html.unescape(re.search(r'href="([^"]+)">← Back to reports</a>', detail_page).group(1))
+    assert parse_qs(urlsplit(back).query, keep_blank_values=True)["report_contacts"] == ["include"]
+    for report in ("doctor", "technician"):
+        assert report_names(client.get(f"/reports?report={report}&report_followup=").get_data(
+            as_text=True
+        )) == set(names)
+    assert client.get(url + "&report_contacts=invalid").status_code == 400
+
+
+def test_front_desk_report_explains_missing_call_data(tmp_path):
+    app = create_app(str(tmp_path), "admin", "secret")
+    client = _logged_in(app)
+    (tmp_path / "message.txt").write_text(
+        "Caller ID: 4165550100\nVoicemail date: December 21, 2026\n"
+        "Voicemail time: 8:00 AM\n\nTranscript:\nMessage.",
+        encoding="utf-8",
+    )
+    page = client.get("/reports?report=front_desk").get_data(as_text=True)
+    assert "Configure a receptionist line" in page and "No call records have been imported" in page
+    store = CallHistory(str(tmp_path))
+    store.import_csv(_call_csv({"Receiving number": "9055550101"}))
+    page = client.get("/reports?report=front_desk").get_data(as_text=True)
+    assert ">message.txt</a>" in page and "Configure a receptionist line" in page
+    store.save_business_lines({"Receptionist": "9055550101"})
+    assert ">message.txt</a>" not in client.get(
+        "/reports?report=front_desk"
+    ).get_data(as_text=True)
+
+
+@pytest.mark.parametrize("journal_mode", ["delete", "wal"])
+def test_reception_matching_reuses_classification_until_call_history_changes(
+    tmp_path, monkeypatch, journal_mode,
+):
+    app = create_app(str(tmp_path), "admin", "secret")
+    client = _logged_in(app)
+    store = CallHistory(str(tmp_path))
+    store.save_business_lines({"Receptionist": "9055550101"})
+    with sqlite3.connect(store.path) as db:
+        db.execute(f"PRAGMA journal_mode = {journal_mode}").fetchone()
+    (tmp_path / "message.txt").write_text(
+        "Caller ID: 4165550101\nVoicemail date: December 21, 2026\n"
+        "Voicemail time: 9:00 AM\n\nTranscript:\nMessage.", encoding="utf-8"
+    )
+    store.import_csv(_call_csv({
+        "Caller": "4165550199", "Receiving number": "9055550101",
+        "Start time": "2026-Dec-21 09:02:00 EST", "End time": "2026-Dec-21 09:03:00 EST",
+    }))
+    original = CallHistory._classify_calls
+    calls = []
+
+    def classify(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(CallHistory, "_classify_calls", staticmethod(classify))
+    assert b"Message." in client.get("/?date=2026-12-21").data
+    assert len(calls) == 1
+    assert b"message.txt" in client.get("/reports?report=front_desk&report_followup=").data
+    assert b"Message." in client.get("/?date=2026-12-21").data
+    assert len(calls) == 1
+
+    store.import_csv(_call_csv({
+        "Caller": "4165550101", "Receiving number": "9055550101",
+        "Start time": "2026-Dec-21 09:02:00 EST", "End time": "2026-Dec-21 09:03:00 EST",
+    }))
+    assert client.get("/api/transcripts").json[0]["followup_status"] == "patient_called_reception"
+    assert b">message.txt</a>" not in client.get(
+        "/reports?report=front_desk&report_followup="
+    ).data
+    assert len(calls) == 2
+    (tmp_path / "another.txt").write_text(
+        "Caller ID: 4165550101\nVoicemail date: December 21, 2026\n"
+        "Voicemail time: 9:00 AM\n\nTranscript:\nAnother message.", encoding="utf-8"
+    )
+    assert {row["followup_status"] for row in client.get("/api/transcripts").json} == {
+        "patient_called_reception",
+    }
+    assert len(calls) == 2
+    with sqlite3.connect(store.path) as db:
+        db.execute(
+            """UPDATE calls SET data = json_set(data, '$."Call duration"', '00:00:00')
+               WHERE caller_number = '4165550101'"""
+        )
+    assert b">message.txt</a>" in client.get(
+        "/reports?report=front_desk&report_followup="
+    ).data
+    assert len(calls) == 3
+    store.save_business_lines({"Receptionist": "9055550199"})
+    client.get("/reports?report=front_desk&report_followup=")
+    assert len(calls) == 4
+
+
+def test_reception_matching_does_not_cache_when_snapshot_version_changes(tmp_path, monkeypatch):
+    index = webapp.TranscriptIndex(str(tmp_path))
+    index.count()
+    store = CallHistory(str(tmp_path))
+    store.save_business_lines({"Receptionist": "9055550101"})
+    (tmp_path / "message.txt").write_text(
+        "Caller ID: 4165550101\nVoicemail date: December 21, 2026\n"
+        "Voicemail time: 9:00 AM\n\nTranscript:\nMessage.", encoding="utf-8"
+    )
+    store.import_csv(_call_csv({"Caller": "4165550199", "Receiving number": "9055550101"}))
+    original_version = index._call_history_version
+    original_classify = CallHistory._classify_calls
+    versions = []
+    classifications = []
+
+    def version(path):
+        identity, value = original_version(path)
+        versions.append(1)
+        return identity, value + 1 if len(versions) == 2 else value
+
+    def classify(*args, **kwargs):
+        classifications.append(1)
+        return original_classify(*args, **kwargs)
+
+    monkeypatch.setattr(index, "_call_history_version", version)
+    monkeypatch.setattr(CallHistory, "_classify_calls", staticmethod(classify))
+    assert index.count() == 1
+    assert len(classifications) == 1
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        assert list(executor.map(lambda _: index.count(), range(2))) == [1, 1]
+    assert len(classifications) == 2
 
 
 def test_insights_shows_selected_period_and_preserves_navigation(tmp_path):
@@ -2738,9 +3202,9 @@ def test_operator_priority_override_updates_views_filters_and_survives_restart(t
     assert client.post(url, data={
         "action": "save", "priority": "", "priority_token": token,
     }).status_code == 302
-    assert [row["filename"] for row in client.get(
-        "/api/transcripts?priority=missing"
-    ).get_json()] == ["message.txt"]
+    assert {row["filename"] for row in client.get(
+        "/api/transcripts?priority=value:normal"
+    ).get_json()} == {"message.txt", "other.txt"}
     assert client.post(url, data={"action": "reset", "priority_token": token}).status_code == 302
     assert client.get("/api/transcripts?priority=value:normal").get_json()[0][
         "voicemail_priority"
@@ -2809,7 +3273,7 @@ def test_custom_priority_choices_persist_and_can_be_removed(tmp_path, monkeypatc
     enabled_page = client.get("/?date=2026-11-05").data
     assert b"Define a priority" in enabled_page and b"Manage custom priorities" in enabled_page
     monkeypatch.setattr(webapp, "PRIORITY_MANAGEMENT_ENABLED", False)
-    assert client.get("/api/transcripts").get_json()[0]["voicemail_priority"] == ""
+    assert client.get("/api/transcripts").get_json()[0]["voicemail_priority"] == "Normal"
     assert client.post(add_url, data={
         "choice": "callback", "priority_choices_token": choice_token,
     }).status_code == 409
@@ -2829,8 +3293,8 @@ def test_custom_priority_choices_persist_and_can_be_removed(tmp_path, monkeypatc
     assert client.post("/priority-choices/remove?date=2026-11-05", data={
         "choice": "callback", "priority_choices_token": choice_token,
     }).location.endswith("/?date=2026-11-05")
-    assert client.get("/api/transcripts").get_json()[0]["voicemail_priority"] == "Callback"
-    assert b'value="value:Callback" selected' in client.get("/?date=2026-11-05").data
+    assert client.get("/api/transcripts").get_json()[0]["voicemail_priority"] == "Normal"
+    assert b'value="value:Callback"' not in client.get("/?date=2026-11-05").data
     assert client.post(url, data={
         "action": "save", "priority_choice": "value:", "priority_token": token,
     }).status_code == 302
@@ -2838,7 +3302,7 @@ def test_custom_priority_choices_persist_and_can_be_removed(tmp_path, monkeypatc
     assert client.post(url, data={
         "action": "save", "priority_choice": "reset", "priority_token": token,
     }).status_code == 302
-    assert client.get("/api/transcripts").get_json()[0]["voicemail_priority"] == ""
+    assert client.get("/api/transcripts").get_json()[0]["voicemail_priority"] == "Normal"
 
 
 def test_followup_dialog_on_message_list_preserves_note_and_context(tmp_path):
@@ -3110,7 +3574,7 @@ def test_priority_filter_and_date_range_compose_and_preserve_navigation(tmp_path
     assert b"first message." in page and b"last message." in page
     for name in (b"early", b"normal", b"late", b"undated"):
         assert name + b" message." not in page
-    assert b"Priority messages only (previously applied)" in page
+    assert b"A legacy priority filter is active." in page
     assert b'aria-label="2026-11-05, 1 transcripts"' in page
     assert b'aria-label="2026-11-06, 0 transcripts"' in page
     assert b'name="date_from" value="2026-11-05"' in page
@@ -3158,16 +3622,16 @@ def test_priority_choices_filter_each_value_and_missing_metadata(tmp_path):
     client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
     page = client.get("/?date=2026-11-05").data
     for option in (b"value:high", b"value:urgent", b"value:normal", b"value:low",
-                   b"value:unknown", b"value:expedited", b"missing"):
+                   b"value:unknown", b"value:expedited", b"value:medium"):
         assert b'value="' + option + b'"' in page
     assert page.count(b'value="value:high"') == 1
     for priority, expected in (
         ("value:high", {"high.txt", "high-case.txt"}),
         ("value:urgent", {"urgent.txt"}),
-        ("value:normal", {"normal.txt"}),
+        ("value:normal", {"normal.txt", "missing.txt"}),
         ("value:low", {"low.txt"}),
         ("value:unknown", {"unknown.txt"}),
-        ("missing", {"missing.txt"}),
+        ("missing", set()),
         ("value:expedited", {"custom.txt"}),
     ):
         response = client.get(f"/api/transcripts?priority={priority}")
@@ -3175,9 +3639,9 @@ def test_priority_choices_filter_each_value_and_missing_metadata(tmp_path):
         assert {record["filename"] for record in response.get_json()} == expected
     response = client.get("/api/transcripts", query_string={"priority": "value:élevé"})
     assert {record["filename"] for record in response.get_json()} == {"unicode.txt"}
-    assert b"Priority: Not provided" in page
+    assert b"Priority: Normal" in page
     absent = client.get("/?date=2026-11-05&priority=value:absent").data
-    assert b'value="value:absent" selected>absent (not currently present)' in absent
+    assert b'value="value:absent" checked> absent (not currently present)' in absent
 
 
 def test_individual_priority_composes_with_filters_and_navigation(tmp_path):
@@ -3200,7 +3664,7 @@ def test_individual_priority_composes_with_filters_and_navigation(tmp_path):
     page = client.get(f"/?{params}").data
     assert b"match message." in page
     assert b"other message." not in page and b"outside message." not in page
-    assert b'<option value="value:normal" selected>' in page
+    assert b'name="priority" value="value:normal" checked' in page
     assert b'value="value:urgent"' in page
     assert b'aria-label="2026-11-05, 1 transcripts"' in page
     assert b"priority=value:normal" in page
@@ -3249,10 +3713,10 @@ def test_combined_filters_and_clear_preserve_search_and_dates(tmp_path):
     fields.update(priority="value:urgent", followup="in_progress")
     page = client.get("/", query_string=fields, follow_redirects=True).get_data(as_text=True)
     form = page.split('<form class="followup-filter" method="get">', 1)[1].split("</form>", 1)[0]
-    assert '<select id="priority-select" name="priority">' in form
-    assert '<select id="followup-filter" name="followup">' in form
-    assert '<option value="value:urgent" selected>' in form
-    assert '<option value="in_progress" selected>' in form
+    assert '<legend>Priority type</legend>' in form
+    assert '<legend>Follow-up</legend>' in form
+    assert 'name="priority" value="value:urgent" checked' in form
+    assert 'name="followup" value="in_progress" checked' in form
     assert form.count('type="submit"') == 1 and ">Filter</button>" in form
     assert "Elevated priorities" not in form and "Unrecognized priority" not in form
     assert "Priority messages only</button>" not in page
@@ -3274,15 +3738,15 @@ def test_priority_choices_update_when_a_message_arrives(tmp_path):
         encoding="utf-8",
     )
     client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
-    assert b'value="value:urgent"' not in client.get("/?date=2026-11-05").data
+    assert b'value="value:expedited"' not in client.get("/?date=2026-11-05").data
     (tmp_path / "urgent.txt").write_text(
-        "Priority: Urgent\nVoicemail date: November 06, 2026\n\nTranscript:\nNew.",
+        "Priority: Expedited\nVoicemail date: November 06, 2026\n\nTranscript:\nNew.",
         encoding="utf-8",
     )
     page = client.get(
-        "/?date=2026-11-05&priority=value:urgent&find_latest=1", follow_redirects=True
+        "/?date=2026-11-05&priority=value:expedited&find_latest=1", follow_redirects=True
     ).data
-    assert b'value="value:urgent" selected' in page
+    assert b'name="priority" value="value:expedited" checked' in page
     assert b"Messages for 2026-11-06" in page
     assert b"New." in page and b"Existing." not in page
 
@@ -3602,6 +4066,157 @@ def test_called_patient_preserves_manual_changes_until_a_later_call(tmp_path, ma
     record = restarted.get("/api/transcripts").get_json()[0]
     assert record["followup_status"] == "called_patient"
     assert b"Try again." in restarted.get(f"/transcript/{record_id}").data
+
+
+def test_incoming_reception_calls_update_followup_and_preserve_manual_changes(tmp_path):
+    app = create_app(str(tmp_path), "admin", "secret")
+    client = _logged_in(app)
+    store = CallHistory(str(tmp_path))
+    store.save_business_lines({"Autoattendant": "9055550100", "Receptionist": "9055550101"})
+    message = tmp_path / "message.txt"
+    message.write_text(
+        "Caller ID: 4165550101\nVoicemail date: December 21, 2026\n"
+        "Voicemail time: 9:00 AM\n\nTranscript:\nMessage.", encoding="utf-8"
+    )
+    record_id = parse_transcript(message).record_id
+    outgoing = {
+        "Caller": "9055550101", "Receiving number": "4165550101", "Calling/Receiving": "Calling",
+        "Start time": "2026-Dec-21 09:02:00 EST", "End time": "2026-Dec-21 09:03:00 EST",
+    }
+    incoming = {
+        "Caller": "4165550101", "Receiving number": "9055550101",
+        "Start time": "2026-Dec-21 09:04:00 EST", "End time": "2026-Dec-21 09:05:00 EST",
+    }
+    store.import_csv(_call_csv(outgoing))
+    assert client.get("/api/transcripts").json[0]["followup_status"] == "called_patient"
+    store.import_csv(_call_csv(incoming))
+    assert client.get("/api/transcripts").json[0]["followup_status"] == "patient_called_reception"
+    page = client.get("/?date=2026-12-21&followup=patient_called_reception").get_data(as_text=True)
+    assert "Follow-up: Patient Called Reception" in page
+    assert 'name="followup" value="patient_called_reception" checked' in page
+    assert b"Status: Patient Called Reception" in client.get(f"/transcript/{record_id}").data
+    assert b"Patient Called Reception" in client.get(
+        "/reports?report=front_desk&report_followup=patient_called_reception&report_contacts=include"
+    ).data
+    assert client.post(f"/transcript/{record_id}/followup", data={
+        "status": "in_progress", "note": "Still needs review",
+        "followup_token": webapp._action_token(app, record_id, "followup"),
+    }).status_code == 302
+    store.import_csv(_call_csv(incoming))
+    restarted_app = create_app(str(tmp_path), "admin", "secret")
+    restarted = _logged_in(restarted_app)
+    assert restarted.get("/api/transcripts").json[0]["followup_status"] == "in_progress"
+    store.import_csv(_call_csv({
+        **incoming, "Start time": "2026-Dec-21 10:00:00 EST",
+        "End time": "2026-Dec-21 10:01:00 EST",
+    }))
+    assert restarted.get("/api/transcripts").json[0]["followup_status"] == "patient_called_reception"
+    assert b"Still needs review" in restarted.get(f"/transcript/{record_id}").data
+    assert restarted.post(f"/transcript/{record_id}/followup", data={
+        "status": "completed", "followup_token": webapp._action_token(restarted_app, record_id, "followup"),
+    }).status_code == 302
+    store.import_csv(_call_csv({
+        **incoming, "Start time": "2026-Dec-21 11:00:00 EST",
+        "End time": "2026-Dec-21 11:01:00 EST",
+    }))
+    assert restarted.get("/api/transcripts").json[0]["followup_status"] == "completed"
+    assert restarted.post(f"/transcript/{record_id}/followup", data={
+        "status": "new", "followup_token": webapp._action_token(restarted_app, record_id, "followup"),
+    }).status_code == 302
+    assert restarted.get("/api/transcripts").json[0]["followup_status"] == "new"
+    assert restarted.post(f"/transcript/{record_id}/followup", data={
+        "status": "patient_called_reception",
+        "followup_token": webapp._action_token(restarted_app, record_id, "followup"),
+    }).status_code == 302
+    assert restarted.get("/api/transcripts").json[0]["followup_status"] == "patient_called_reception"
+
+
+def test_incoming_followup_respects_call_order_and_protected_statuses(tmp_path):
+    app = create_app(str(tmp_path), "admin", "secret")
+    client = _logged_in(app)
+    for index, name in enumerate(
+        ("later_incoming", "later_outgoing", "completed", "technician", "in_progress")
+    ):
+        path = tmp_path / f"{name}.txt"
+        path.write_text(
+            f"Caller ID: 41655501{index:02d}\nVoicemail date: December 21, 2026\n"
+            "Voicemail time: 9:00 AM\n\nTranscript:\nMessage.", encoding="utf-8"
+        )
+        if name in ("completed", "technician", "in_progress"):
+            record_id = parse_transcript(path).record_id
+            assert client.post(f"/transcript/{record_id}/followup", data={
+                "status": {"completed": "completed", "technician": "technician_required",
+                           "in_progress": "in_progress"}[name],
+                "followup_token": webapp._action_token(app, record_id, "followup"),
+            }).status_code == 302
+    store = CallHistory(str(tmp_path))
+    store.save_business_lines({"Receptionist": "9055550101"})
+    def call(caller, receiving, direction, time):
+        return {
+            "Caller": caller, "Receiving number": receiving, "Calling/Receiving": direction,
+            "Start time": f"2026-Dec-21 {time}:00 EST",
+            "End time": f"2026-Dec-21 {time}:30 EST",
+        }
+    store.import_csv(_call_csv(
+        call("9055550101", "4165550100", "Calling", "09:02"),
+        call("4165550100", "9055550101", "Receiving", "09:03"),
+        call("4165550101", "9055550101", "Receiving", "09:02"),
+        call("9055550101", "4165550101", "Calling", "09:03"),
+        call("4165550102", "9055550101", "Receiving", "09:03"),
+        call("4165550103", "9055550101", "Receiving", "09:03"),
+        call("4165550104", "9055550101", "Receiving", "09:03"),
+    ))
+    statuses = {row["filename"]: row["followup_status"]
+                for row in client.get("/api/transcripts").json}
+    assert statuses == {
+        "later_incoming.txt": "patient_called_reception", "later_outgoing.txt": "called_patient",
+        "completed.txt": "completed", "technician.txt": "technician_required",
+        "in_progress.txt": "patient_called_reception",
+    }
+
+
+def test_incoming_call_import_immediately_updates_followup(tmp_path):
+    app = create_app(str(tmp_path), "admin", "secret")
+    client = _logged_in(app)
+    CallHistory(str(tmp_path)).save_business_lines({"Receptionist": "9055550101"})
+    (tmp_path / "message.txt").write_text(
+        "Caller ID: 4165550101\nVoicemail date: December 21, 2026\n"
+        "Voicemail time: 9:00 AM\n\nTranscript:\nMessage.", encoding="utf-8"
+    )
+    csv = _call_csv({
+        "Caller": "4165550101", "Receiving number": "9055550101",
+        "Start time": "2026-Dec-21 09:02:00 EST", "End time": "2026-Dec-21 09:03:00 EST",
+    })
+    assert client.post("/calls/import", data={
+        "csrf_token": webapp._action_token(app, "global", "import-calls"),
+        "csv": (io.BytesIO(csv), "calls.csv"),
+    }).status_code == 302
+    with sqlite3.connect(tmp_path / ".buzz-followup.sqlite3") as db:
+        assert db.execute("SELECT status FROM states").fetchall() == [("patient_called_reception",)]
+
+
+def test_followup_reset_does_not_reapply_an_old_incoming_reception_call(tmp_path):
+    path = tmp_path / "message.txt"
+    path.write_text(
+        "Caller ID: 4165550101\nVoicemail date: December 21, 2026\n"
+        "Voicemail time: 9:00 AM\n\nTranscript:\nMessage.", encoding="utf-8"
+    )
+    store = CallHistory(str(tmp_path))
+    store.save_business_lines({"Receptionist": "9055550101"})
+    store.import_csv(_call_csv({
+        "Caller": "4165550101", "Receiving number": "9055550101",
+        "Start time": "2026-Dec-21 09:02:00 EST", "End time": "2026-Dec-21 09:03:00 EST",
+    }))
+    app = create_app(str(tmp_path), "admin", "secret")
+    client = _logged_in(app)
+    page = client.get("/settings/followup-reset").get_data(as_text=True)
+    assert "1 completed follow-up can be reset" in page
+    preview = re.search(r'name="preview" value="([^"]+)"', page).group(1)
+    assert client.post("/settings/followup-reset", data={
+        "csrf_token": webapp._action_token(app, "global", "reset-completed-followup"),
+        "preview": preview, "confirm": "RESET",
+    }).status_code == 302
+    assert client.get("/api/transcripts").json[0]["followup_status"] == "new"
 
 
 def test_followup_status_notes_and_filters(tmp_path):

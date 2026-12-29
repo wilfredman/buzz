@@ -30,6 +30,7 @@
     .page-shell { width: min(100%, 1760px); margin: 0 auto; }
     .app-header {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
       gap: 1.5rem;
@@ -41,7 +42,7 @@
       gap: .75rem;
       margin: -.35rem 0 .9rem;
     }
-    .header-actions { display: flex; align-items: center; gap: .55rem; }
+    .header-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem; }
     .brand { display: flex; align-items: center; gap: .9rem; min-width: 0; }
     .brand-mark {
       display: grid;
@@ -178,17 +179,10 @@
       grid-template-columns: repeat(2, minmax(0, 1fr));
       gap: .4rem;
     }
-    .filter-fields label { display: block; min-width: 0; font-size: .82rem; font-weight: 700; }
-    .followup-filter select {
-      width: 100%;
-      min-width: 0;
-      padding: .25rem .4rem;
-      border: 1px solid #cbdadd;
-      border-radius: .65rem;
-      background: #fff;
-      color: #203348;
-      font-size: .875rem;
-    }
+    .filter-fields fieldset { min-width: 0; margin: 0; padding: .35rem; border: 1px solid #cbdadd; border-radius: .65rem; }
+    .filter-fields legend { font-size: .82rem; font-weight: 700; }
+    .filter-options { max-height: 10rem; overflow-y: auto; }
+    .filter-fields label { display: flex; align-items: baseline; gap: .3rem; font-size: .82rem; }
     .filter-actions { display: flex; gap: .4rem; margin-top: .4rem; }
     .followup-filter button {
       min-height: 2.25rem;
@@ -588,6 +582,7 @@
         <a class="settings-button" href="{{ url_for('insights', date=date, month=month, q=query, phone=phone, gmail_id=gmail_id, sort=sort_order, **filter_args) }}">Insights</a>
         <a class="settings-button" href="{{ url_for('reports', date=date, month=month, q=query, phone=phone, gmail_id=gmail_id, sort=sort_order, **filter_args) }}">Reports</a>
         <a class="settings-button" href="{{ url_for('settings', date=date, month=month, q=query, phone=phone, gmail_id=gmail_id, sort=sort_order, **filter_args) }}">Settings</a>
+        <a class="settings-button" href="{{ url_for('filter_values', date=date, month=month, q=query, phone=phone, gmail_id=gmail_id, sort=sort_order, **filter_args) }}">Configure values</a>
         <form class="logout-form" method="post" action="{{ url_for('logout') }}">
           <input type="hidden" name="csrf_token" value="{{ logout_token }}">
           <button type="submit">Sign out</button>
@@ -663,27 +658,22 @@
           {% if phone_day %}<input type="hidden" name="phone_day" value="1">{% endif %}
           <input type="hidden" name="find_latest" value="1">
           <div class="filter-fields">
-            <label for="priority-select">Priority type
-              <select id="priority-select" name="priority">
-                <option value="" {% if not priority %}selected{% endif %}>All priorities</option>
-                {% if priority == "high" %}<option value="high" selected>Priority messages only (previously applied)</option>{% endif %}
-                <option value="missing" {% if priority == "missing" %}selected{% endif %}>Not provided (blank)</option>
+            <fieldset><legend>Priority type</legend>
+              <div class="filter-options">
                 {% for value, label in priority_values %}
-                <option value="value:{{ value }}" {% if priority == "value:" ~ value %}selected{% endif %}>{{ label }}</option>
+                <label><input type="checkbox" name="priority" value="value:{{ value }}" {% if "value:" ~ value in priority %}checked{% endif %}> {{ label }}</label>
                 {% endfor %}
-              </select>
-            </label>
-            <label for="followup-filter">Follow-up
-              <select id="followup-filter" name="followup">
-                <option value="" {% if not followup_status %}selected{% endif %}>All statuses</option>
-                <option value="new" {% if followup_status == "new" %}selected{% endif %}>New</option>
-                <option value="in_progress" {% if followup_status == "in_progress" %}selected{% endif %}>In progress</option>
-                <option value="called_patient" {% if followup_status == "called_patient" %}selected{% endif %}>Called Patient</option>
-                <option value="technician_required" {% if followup_status == "technician_required" %}selected{% endif %}>Technician Required</option>
-                <option value="completed" {% if followup_status == "completed" %}selected{% endif %}>Completed</option>
-              </select>
-            </label>
+              </div>
+            </fieldset>
+            <fieldset><legend>Follow-up</legend>
+              <div class="filter-options">
+                {% for value, label in followup_labels.items() %}
+                <label><input type="checkbox" name="followup" value="{{ value }}" {% if value in followup_status %}checked{% endif %}> {{ label }}</label>
+                {% endfor %}
+              </div>
+            </fieldset>
           </div>
+          {% if "high" in priority or "missing" in priority %}<small>A legacy priority filter is active. Clear filters to remove it.</small>{% endif %}
           <div class="filter-actions">
             <button type="submit">Filter</button>
             <a class="clear-filters" href="{{ url_for('index', date=date, month=month, q=query, phone=phone, gmail_id=gmail_id, sort=sort_order, date_from=date_from, date_to=date_to, caller=caller or none, phone_day='1' if phone_day else none) }}">Clear Filters</a>
@@ -717,8 +707,8 @@
         <input type="hidden" name="date" value="{{ date }}">
         <input type="hidden" name="month" value="{{ month }}">
         <input type="hidden" name="find_latest" value="1">
-        {% if priority %}<input type="hidden" name="priority" value="{{ priority }}">{% endif %}
-        {% if followup_status %}<input type="hidden" name="followup" value="{{ followup_status }}">{% endif %}
+        {% for value in priority %}<input type="hidden" name="priority" value="{{ value }}">{% endfor %}
+        {% for value in followup_status %}<input type="hidden" name="followup" value="{{ value }}">{% endfor %}
         {% if caller %}<input type="hidden" name="caller" value="{{ caller }}">{% endif %}
         <label for="message-search">Find a message</label>
         <div class="search-controls">
@@ -770,7 +760,7 @@
             {% for record in group %}
             <section class="transcript{% if record.high_priority %} priority-message{% endif %}" id="message-{{ record.record_id }}" data-record-id="{{ record.record_id }}">
               <span class="priority-badge">Priority: {{ record.voicemail_priority or "Not provided" }}</span>
-              <span class="followup-badge {{ record.followup_status }}">Follow-up: {{ {"new": "New", "in_progress": "In progress", "called_patient": "Called Patient", "technician_required": "Technician Required", "completed": "Completed"}[record.followup_status] }}</span>
+              <span class="followup-badge {{ record.followup_status }}">Follow-up: {{ followup_labels[record.followup_status] }}</span>
               {% if record.followup_status == "called_patient" %}<small>A call attempt does not confirm an answer.</small>{% endif %}
               {% set show_list_actions = true %}
               {% include "_voicemail_metadata.html" %}
@@ -785,7 +775,6 @@
                   <input type="hidden" name="action" value="save">
                   <label for="priority-{{ record.record_id }}">Change priority</label>
                   <select id="priority-{{ record.record_id }}" name="priority_choice">
-                    <option value="value:" {% if not record.voicemail_priority %}selected{% endif %}>Not provided</option>
                     {% for value, label in edit_priorities %}
                     <option value="value:{{ label }}" {% if record.voicemail_priority.strip().casefold() == value %}selected{% endif %}>{{ label }}</option>
                     {% endfor %}
@@ -815,13 +804,12 @@
                   <input type="hidden" name="followup_token" value="{{ followup_tokens[record.record_id] }}">
                   <label for="followup-status-{{ record.record_id }}">Status</label>
                   <select id="followup-status-{{ record.record_id }}" name="status">
-                    <option value="new" {% if record.followup_status == "new" %}selected{% endif %}>New</option>
-                    <option value="in_progress" {% if record.followup_status == "in_progress" %}selected{% endif %}>In progress</option>
-                    <option value="called_patient" {% if record.followup_status == "called_patient" %}selected{% endif %}>Called Patient</option>
-                    <option value="technician_required" {% if record.followup_status == "technician_required" %}selected{% endif %}>Technician Required</option>
-                    <option value="completed" {% if record.followup_status == "completed" %}selected{% endif %}>Completed</option>
+                    {% for value, label in followup_labels.items() %}
+                    <option value="{{ value }}" {% if record.followup_status == value %}selected{% endif %}>{{ label }}</option>
+                    {% endfor %}
                   </select>
                   <p>Called Patient may be set from a matching outgoing call; it does not confirm an answer.</p>
+                  <p>Patient Called Reception may be set from a matching incoming call with positive duration; this does not confirm a conversation.</p>
                   <label for="followup-note-{{ record.record_id }}">Note (optional)</label>
                   <textarea id="followup-note-{{ record.record_id }}" name="note" rows="4" maxlength="2000">{{ record.followup_note }}</textarea>
                   <div>

@@ -139,13 +139,22 @@ def _call_activity_trend(
     )
 
 
-FOLLOWUP_STATUSES = ("new", "in_progress", "called_patient", "technician_required", "completed")
-DEFAULT_PRIORITIES = ("Low", "Normal", "High", "Urgent")
+FOLLOWUP_STATUSES = (
+    "new", "in_progress", "called_patient", "patient_called_reception",
+    "technician_required", "completed",
+)
+FOLLOWUP_LABELS = {
+    "new": "New", "in_progress": "In progress", "called_patient": "Called Patient",
+    "patient_called_reception": "Patient Called Reception",
+    "technician_required": "Technician Required", "completed": "Completed",
+}
+DEFAULT_PRIORITIES = ("Low", "Normal", "Medium", "High", "Urgent")
 PRIORITY_MANAGEMENT_ENABLED = False
-EFFECTIVE_PRIORITY = (
+SOURCE_PRIORITY = (
     "coalesce((SELECT priority FROM followup.priorities "
     "WHERE key = followup_key(path, data)), json_extract(data, '$.voicemail_priority'), '')"
 )
+EFFECTIVE_PRIORITY = f"effective_priority({SOURCE_PRIORITY})"
 
 
 def _normalize_priority(value: str | None) -> str:
@@ -155,7 +164,7 @@ def _normalize_priority(value: str | None) -> str:
 def _is_high_priority(value: str | None) -> bool:
     priority = _normalize_priority(value)
     return bool(priority) and priority not in {
-        "normal", "low", "none", "standard", "routine", "ordinary",
+        "normal", "medium", "low", "none", "standard", "routine", "ordinary",
     }
 
 
@@ -312,6 +321,39 @@ class TranscriptIndex:
         self.path = Path(user_cache_dir("Buzz")) / "transcript-indexes" / f"{root_id}.sqlite3"
         self.lock = threading.Lock()
         self.last_full_scan = 0.0
+        self._call_history_monitor: sqlite3.Connection | None = None
+        self._call_history_identity: tuple[int, int] | None = None
+        self._snapshot_call_version: tuple[tuple[int, int], int] | None = None
+        self._contact_cache_version: tuple[tuple[int, int], int] | None = None
+        self._contact_cache: tuple[dict[str, str], dict[str, str]] = ({}, {})
+
+    def _call_history_version(self, path: Path) -> tuple[tuple[int, int], int]:
+        stat = path.stat()
+        identity = (stat.st_dev, stat.st_ino)
+        if self._call_history_monitor is None or identity != self._call_history_identity:
+            if self._call_history_monitor is not None:
+                self._call_history_monitor.close()
+            # SQLite data_version is meaningful only across reads on one connection.
+            self._call_history_monitor = sqlite3.connect(
+                path.resolve().as_uri() + "?mode=ro", uri=True, check_same_thread=False,
+            )
+            self._call_history_identity = identity
+            self._contact_cache_version = None
+        version = self._call_history_monitor.execute("PRAGMA data_version").fetchone()[0]
+        return identity, version
+
+    def _reception_contact_maps(
+        self, db: sqlite3.Connection,
+    ) -> tuple[dict[str, str], dict[str, str]]:
+        path = self.root / ".buzz-call-history.sqlite3"
+        version = self._call_history_version(path)
+        if version == self._snapshot_call_version == self._contact_cache_version:
+            return self._contact_cache
+        contacts = CallHistory.reception_contact_maps(db)
+        if version == self._snapshot_call_version == self._call_history_version(path):
+            self._contact_cache_version = version
+            self._contact_cache = contacts
+        return contacts
 
     @contextmanager
     def _snapshot(self) -> Generator[sqlite3.Connection, None, None]:
@@ -347,16 +389,30 @@ class TranscriptIndex:
                     call_history_path = self.root / ".buzz-call-history.sqlite3"
                     has_call_history = call_history_path.exists()
                     if has_call_history:
+                        before_call_version = self._call_history_version(call_history_path)
                         db.execute(
                             "ATTACH DATABASE ? AS call_history",
                             (call_history_path.resolve().as_uri() + "?mode=ro",),
                         )
+                    else:
+                        if self._call_history_monitor is not None:
+                            self._call_history_monitor.close()
+                            self._call_history_monitor = None
+                        self._call_history_identity = None
+                        self._contact_cache_version = None
+                        self._snapshot_call_version = None
                     db.create_function("high_priority", 1, _is_high_priority)
                     db.create_function("normalize_priority", 1, _normalize_priority)
                     db.create_function("normalize_phone", 1, _normalized_phone_text)
                     db.create_function("followup_key", 2, self._followup_key)
                     with db:
                         db.execute("BEGIN IMMEDIATE")
+                        if has_call_history:
+                            current_call_version = self._call_history_version(call_history_path)
+                            self._snapshot_call_version = (
+                                current_call_version if current_call_version == before_call_version
+                                else None
+                            )
                         db.execute(
                             """CREATE TABLE IF NOT EXISTS transcripts (
                                 path TEXT PRIMARY KEY, record_id TEXT NOT NULL,
@@ -395,6 +451,28 @@ class TranscriptIndex:
                             """CREATE TABLE IF NOT EXISTS followup.priority_choices (
                                 normalized TEXT PRIMARY KEY, label TEXT NOT NULL
                             )"""
+                        )
+                        db.execute(
+                            """CREATE TABLE IF NOT EXISTS followup.retired_priorities (
+                                normalized TEXT PRIMARY KEY
+                            )"""
+                        )
+                        db.execute(
+                            """CREATE TABLE IF NOT EXISTS followup.followup_choices (
+                                status TEXT PRIMARY KEY, label TEXT NOT NULL,
+                                normalized TEXT NOT NULL UNIQUE
+                            )"""
+                        )
+                        retired = {
+                            row[0] for row in db.execute(
+                                "SELECT normalized FROM followup.retired_priorities"
+                            )
+                        }
+                        retired.add("")
+                        db.create_function(
+                            "effective_priority", 1,
+                            lambda value: "Normal" if _normalize_priority(value) in retired
+                            else value,
                         )
                         db.execute(
                             "CREATE TABLE IF NOT EXISTS followup.settings (key TEXT PRIMARY KEY)"
@@ -488,53 +566,79 @@ class TranscriptIndex:
             ((path,) for path in existing.keys() - found),
         )
 
-    def _mark_called_patients(self, db: sqlite3.Connection) -> None:
+    def _followup_call_context(self, db: sqlite3.Connection) -> tuple[set[str], dict[str, str]]:
         row = db.execute(
             "SELECT value FROM call_history.settings WHERE key = 'business_lines'"
         ).fetchone()
         business_numbers = (
             {phone_number(value) for value in json.loads(row[0]).values()} if row else set()
         )
+        return business_numbers, self._reception_contact_maps(db)[1]
+
+    @staticmethod
+    def _latest_followup_calls(
+        db: sqlite3.Connection, record: TranscriptRecord,
+        business_numbers: set[str], incoming: dict[str, str],
+    ) -> tuple[str, str]:
+        number = phone_number(record.caller_id)
+        after = _called_patient_after(record)
+        if not number or number in business_numbers or after is None:
+            return "", ""
+        cutoff = after.isoformat(sep=" ")
+        row = db.execute(
+            """SELECT start_time FROM call_history.calls
+               WHERE receiving_number = ? AND caller_number != receiving_number
+                   AND json_extract(data, '$."Calling/Receiving"') = 'Calling'
+                   AND start_time > ?
+               ORDER BY start_time DESC LIMIT 1""",
+            (number, cutoff),
+        ).fetchone()
+        incoming_start = incoming.get(number, "")
+        return row[0] if row else "", incoming_start if incoming_start > cutoff else ""
+
+    def _mark_called_patients(self, db: sqlite3.Connection) -> None:
         candidates = db.execute(
-            """SELECT data, followup_key(path, data) FROM transcripts
+            """SELECT data, followup_key(path, data),
+                      coalesce((SELECT status FROM followup.states
+                          WHERE key = followup_key(path, data)), 'new')
+               FROM transcripts
                WHERE coalesce((SELECT status FROM followup.states
-                   WHERE key = followup_key(path, data)), 'new') IN ('new', 'in_progress')"""
+                   WHERE key = followup_key(path, data)), 'new')
+                   IN ('new', 'in_progress', 'called_patient')"""
         ).fetchall()
-        for data, key in candidates:
+        if not candidates:
+            return
+        business_numbers, incoming = self._followup_call_context(db)
+        for data, key, status in candidates:
             record = TranscriptRecord(**json.loads(data))
-            number = phone_number(record.caller_id)
-            if not number or number in business_numbers:
+            outgoing_start, incoming_start = self._latest_followup_calls(
+                db, record, business_numbers, incoming
+            )
+            if incoming_start > outgoing_start:
+                latest, new_status = incoming_start, "patient_called_reception"
+            elif status != "called_patient":
+                latest, new_status = outgoing_start, "called_patient"
+            else:
                 continue
-            after = _called_patient_after(record)
-            if after is None:
-                continue
-            row = db.execute(
-                """SELECT start_time FROM call_history.calls
-                   WHERE receiving_number = ? AND caller_number != receiving_number
-                       AND json_extract(data, '$."Calling/Receiving"') = 'Calling'
-                       AND start_time > ?
-                   ORDER BY start_time DESC LIMIT 1""",
-                (number, after.isoformat(sep=" ")),
-            ).fetchone()
-            if row is None:
+            if not latest:
                 continue
             previous = db.execute(
                 "SELECT last_start FROM followup.called_patient_calls WHERE key = ?", (key,)
             ).fetchone()
-            if previous is not None and row[0] <= previous[0]:
+            if previous is not None and latest <= previous[0]:
                 continue
             updated = db.execute(
-                "INSERT INTO followup.states (key, status) VALUES (?, 'called_patient') "
+                "INSERT INTO followup.states (key, status) VALUES (?, ?) "
                 "ON CONFLICT(key) DO UPDATE SET status = excluded.status "
-                "WHERE status IN ('new', 'in_progress')",
-                (key,),
+                "WHERE status IN ('new', 'in_progress', 'called_patient')",
+                (key, new_status),
             )
             if not updated.rowcount:
                 continue
             db.execute(
                 "INSERT INTO followup.called_patient_calls (key, last_start) VALUES (?, ?) "
                 "ON CONFLICT(key) DO UPDATE SET last_start = excluded.last_start",
-                (key, row[0]),
+                (key, latest),
             )
 
     def reset_completed_without_voice_calls(
@@ -552,6 +656,7 @@ class TranscriptIndex:
             lines = json.loads(row[0]) if row else {}
             business_numbers = {phone_number(value) for value in lines.values()}
             fax = phone_number(lines.get("Fax", ""))
+            incoming = self._reception_contact_maps(db)[1]
             groups: dict[str, list[TranscriptRecord]] = {}
             for key, data in db.execute(
                 """SELECT followup_key(t.path, t.data), t.data FROM transcripts t
@@ -572,6 +677,9 @@ class TranscriptIndex:
                         unknown = True
                         continue
                     earliest, latest_time = window
+                    incoming_start = incoming.get(number, "")
+                    if incoming_start > latest_time.isoformat(sep=" "):
+                        latest = max(latest, incoming_start)
                     for start, caller, duration in db.execute(
                         """SELECT start_time, caller_number,
                                   json_extract(data, '$."Call duration"')
@@ -623,8 +731,8 @@ class TranscriptIndex:
     def _filters(
         query: str, date: str, phone: str, gmail_id: str = "",
         priority_only: bool = False, date_from: str = "", date_to: str = "",
-        followup_status: str = "",
-        priority_value: str = "",
+        followup_status: Sequence[str] = (),
+        priority_value: Sequence[str] = (),
         caller: str = "",
         expand_phone: bool = False,
     ) -> tuple[str, list[str]]:
@@ -667,13 +775,22 @@ class TranscriptIndex:
                 "instr(lower(json_extract(data, '$.gmail_message_id')), ?) = 1"
             )
             parameters.append(gmail_id)
-        if priority_only:
-            clauses.append(f"high_priority({EFFECTIVE_PRIORITY}) = 1")
+        priority_clauses = []
+        if priority_only or "high" in priority_value:
+            priority_clauses.append(f"high_priority({EFFECTIVE_PRIORITY}) = 1")
         if priority_value:
-            clauses.append(f"normalize_priority({EFFECTIVE_PRIORITY}) = ?")
-            parameters.append(
-                "" if priority_value == "missing" else priority_value.removeprefix("value:")
-            )
+            values = [
+                "" if value == "missing" else value.removeprefix("value:")
+                for value in priority_value if value != "high"
+            ]
+            if values:
+                placeholders = ", ".join("?" for _ in values)
+                priority_clauses.append(
+                    f"normalize_priority({EFFECTIVE_PRIORITY}) IN ({placeholders})"
+                )
+                parameters.extend(values)
+        if priority_clauses:
+            clauses.append(f"({' OR '.join(priority_clauses)})")
         if date_from:
             clauses.append("calendar_date >= ?")
             parameters.append(date_from)
@@ -681,11 +798,12 @@ class TranscriptIndex:
             clauses.append("calendar_date <= ?")
             parameters.append(date_to)
         if followup_status:
+            placeholders = ", ".join("?" for _ in followup_status)
             clauses.append(
                 "coalesce((SELECT status FROM followup.states "
-                "WHERE key = followup_key(path, data)), 'new') = ?"
+                f"WHERE key = followup_key(path, data)), 'new') IN ({placeholders})"
             )
-            parameters.append(followup_status)
+            parameters.extend(followup_status)
         return " AND ".join(clauses) if clauses else "1", parameters
 
     @staticmethod
@@ -715,8 +833,8 @@ class TranscriptIndex:
         self, query: str, phone: str, selected_date: datetime.date | None,
         gmail_id: str = "", priority_only: bool = False,
         date_from: str = "", date_to: str = "",
-        followup_status: str = "",
-        priority_value: str = "",
+        followup_status: Sequence[str] = (),
+        priority_value: Sequence[str] = (),
         caller: str = "",
         all_phone_dates: bool = False,
     ) -> tuple[list[TranscriptRecord], dict[datetime.date | None, int], int]:
@@ -767,8 +885,8 @@ class TranscriptIndex:
     def search(
         self, query: str, date: str, phone: str, gmail_id: str = "",
         priority_only: bool = False, date_from: str = "", date_to: str = "",
-        followup_status: str = "",
-        priority_value: str = "",
+        followup_status: Sequence[str] = (),
+        priority_value: Sequence[str] = (),
     ) -> list[TranscriptRecord]:
         where, parameters = self._filters(
             query, date, phone, gmail_id, priority_only, date_from, date_to, followup_status,
@@ -796,6 +914,14 @@ class TranscriptIndex:
         with self._snapshot() as db:
             return db.execute("SELECT COUNT(*) FROM transcripts").fetchone()[0]
 
+    def reception_contacts(self) -> dict[str, str]:
+        with self._snapshot() as db:
+            if "call_history" not in {row[1] for row in db.execute("PRAGMA database_list")}:
+                return {}
+            outgoing, incoming = self._reception_contact_maps(db)
+            return {number: max(outgoing.get(number, ""), incoming.get(number, ""))
+                    for number in outgoing.keys() | incoming.keys()}
+
     def count_range(self, date_from: str, date_to: str) -> int:
         with self._snapshot() as db:
             return db.execute(
@@ -803,38 +929,103 @@ class TranscriptIndex:
                 (date_from, date_to),
             ).fetchone()[0]
 
-    def priority_values(self) -> list[tuple[str, str]]:
-        with self._snapshot() as db:
-            values = [
-                row[0].strip()
-                for row in db.execute(
-                    f"SELECT DISTINCT {EFFECTIVE_PRIORITY} FROM transcripts"
-                )
-                if row[0] and row[0].strip()
-            ]
-        choices = {}
-        for value in sorted(values, key=lambda value: (_normalize_priority(value), value)):
-            choices.setdefault(_normalize_priority(value), value)
-        return list(choices.items())
-
     def saved_priority_choices(self) -> list[tuple[str, str]]:
         with self._snapshot() as db:
             return db.execute(
                 "SELECT normalized, label FROM followup.priority_choices ORDER BY normalized"
             ).fetchall()
 
+    def configured_priorities(self) -> list[tuple[str, str]]:
+        with self._snapshot() as db:
+            retired = {
+                row[0] for row in db.execute("SELECT normalized FROM followup.retired_priorities")
+            }
+            choices = {
+                _normalize_priority(label): label for label in DEFAULT_PRIORITIES
+                if _normalize_priority(label) not in retired
+            }
+            for value, label in db.execute(
+                "SELECT normalized, label FROM followup.priority_choices ORDER BY normalized"
+            ):
+                choices.setdefault(value, label)
+            for (label,) in db.execute(f"SELECT DISTINCT {EFFECTIVE_PRIORITY} FROM transcripts"):
+                if label and label.strip():
+                    choices.setdefault(_normalize_priority(label), label.strip())
+            return sorted(choices.items())
+
     def add_priority_choice(self, label: str) -> bool:
         with self._snapshot() as db:
-            return db.execute(
+            normalized = _normalize_priority(label)
+            retired = db.execute(
+                "DELETE FROM followup.retired_priorities WHERE normalized = ?", (normalized,)
+            ).rowcount
+            if not retired and normalized in map(_normalize_priority, DEFAULT_PRIORITIES):
+                return False
+            inserted = db.execute(
                 "INSERT INTO followup.priority_choices (normalized, label) VALUES (?, ?) "
                 "ON CONFLICT(normalized) DO NOTHING",
-                (_normalize_priority(label), label),
+                (normalized, label),
             ).rowcount > 0
+            return inserted or bool(retired)
 
     def remove_priority_choice(self, normalized: str) -> bool:
         with self._snapshot() as db:
-            return db.execute(
+            if normalized == "normal":
+                raise ValueError("Normal is required as the replacement priority.")
+            retired = db.execute(
+                "SELECT 1 FROM followup.retired_priorities WHERE normalized = ?", (normalized,)
+            ).fetchone()
+            exists = normalized in map(_normalize_priority, DEFAULT_PRIORITIES) or db.execute(
+                "SELECT 1 FROM followup.priority_choices WHERE normalized = ?", (normalized,)
+            ).fetchone() or db.execute(
+                f"SELECT 1 FROM transcripts WHERE normalize_priority({EFFECTIVE_PRIORITY}) = ? LIMIT 1",
+                (normalized,),
+            ).fetchone()
+            if retired or not exists:
+                return False
+            db.execute(
+                "INSERT INTO followup.priorities (key, priority) "
+                "SELECT DISTINCT followup_key(path, data), 'Normal' FROM transcripts "
+                f"WHERE normalize_priority({EFFECTIVE_PRIORITY}) = ? "
+                "ON CONFLICT(key) DO UPDATE SET priority = excluded.priority",
+                (normalized,),
+            )
+            db.execute(
                 "DELETE FROM followup.priority_choices WHERE normalized = ?", (normalized,)
+            )
+            db.execute(
+                "INSERT INTO followup.retired_priorities (normalized) VALUES (?)", (normalized,)
+            )
+            return True
+
+    def followup_labels(self) -> dict[str, str]:
+        with self._snapshot() as db:
+            return {
+                **FOLLOWUP_LABELS,
+                **dict(db.execute(
+                    "SELECT status, label FROM followup.followup_choices ORDER BY normalized"
+                )),
+            }
+
+    def add_followup_choice(self, label: str) -> bool:
+        normalized = label.casefold()
+        if normalized in (value.casefold() for value in FOLLOWUP_LABELS.values()):
+            return False
+        with self._snapshot() as db:
+            return db.execute(
+                "INSERT INTO followup.followup_choices (status, label, normalized) VALUES (?, ?, ?) "
+                "ON CONFLICT(normalized) DO NOTHING",
+                (f"custom_{uuid.uuid4().hex}", label, normalized),
+            ).rowcount > 0
+
+    def remove_followup_choice(self, status: str) -> bool:
+        with self._snapshot() as db:
+            if db.execute(
+                "SELECT 1 FROM followup.states WHERE status = ? LIMIT 1", (status,)
+            ).fetchone():
+                raise ValueError("This follow-up is in use. Change those messages before deleting it.")
+            return db.execute(
+                "DELETE FROM followup.followup_choices WHERE status = ?", (status,)
             ).rowcount > 0
 
     def remove(self, record: TranscriptRecord) -> None:
@@ -851,6 +1042,11 @@ class TranscriptIndex:
 
     def update_priority(self, record_id: str, priority: str | None) -> bool:
         with self._snapshot() as db:
+            if priority and db.execute(
+                "SELECT 1 FROM followup.retired_priorities WHERE normalized = ?",
+                (_normalize_priority(priority),),
+            ).fetchone():
+                raise ValueError("This priority has been deleted.")
             row = db.execute(
                 "SELECT followup_key(path, data) FROM transcripts WHERE record_id = ?",
                 (record_id,),
@@ -869,12 +1065,30 @@ class TranscriptIndex:
 
     def update_followup(self, record_id: str, status: str, note: str | None) -> bool:
         with self._snapshot() as db:
+            if status not in FOLLOWUP_STATUSES and not db.execute(
+                "SELECT 1 FROM followup.followup_choices WHERE status = ?", (status,)
+            ).fetchone():
+                raise ValueError("Invalid follow-up status.")
             row = db.execute(
-                "SELECT followup_key(path, data) FROM transcripts WHERE record_id = ?",
+                "SELECT followup_key(path, data), data FROM transcripts WHERE record_id = ?",
                 (record_id,),
             ).fetchone()
             if row is None:
                 return False
+            if status in ("new", "in_progress", "called_patient", "patient_called_reception") and (
+                "call_history" in {database[1] for database in db.execute("PRAGMA database_list")}
+            ):
+                business_numbers, incoming = self._followup_call_context(db)
+                latest = max(self._latest_followup_calls(
+                    db, TranscriptRecord(**json.loads(row[1])), business_numbers, incoming
+                ))
+                if latest:
+                    db.execute(
+                        """INSERT INTO followup.called_patient_calls (key, last_start) VALUES (?, ?)
+                           ON CONFLICT(key) DO UPDATE SET
+                               last_start = max(last_start, excluded.last_start)""",
+                        (row[0], latest),
+                    )
             if note is None:
                 db.execute(
                     "INSERT INTO followup.states (key, status) VALUES (?, ?) "
@@ -1036,6 +1250,50 @@ def create_app(
             backup_paths_token=_action_token(app, "global", "backup-paths"),
         )
 
+    @app.route("/filter-values", methods=["GET", "POST"])
+    def filter_values():
+        if request.method == "POST":
+            expected = _action_token(app, "global", "filter-values")
+            if not hmac.compare_digest(request.form.get("csrf_token", "").encode(), expected.encode()):
+                abort(400)
+            category = request.form.get("category", "")
+            action = request.form.get("action", "")
+            value = request.form.get("value", "").strip()
+            if category not in ("priority", "followup") or action not in ("add", "delete"):
+                abort(400)
+            if not value or len(value) > 100 or any(ord(char) < 32 or ord(char) == 127 for char in value):
+                abort(400, description="Value must be 1 to 100 characters without control characters.")
+            if action == "add":
+                added = (
+                    transcript_index.add_priority_choice(value) if category == "priority"
+                    else transcript_index.add_followup_choice(value)
+                )
+                if not added:
+                    return Response("This value already exists.", status=409)
+                flash("Value added.")
+            else:
+                try:
+                    if category == "priority":
+                        removed = transcript_index.remove_priority_choice(_normalize_priority(value))
+                    else:
+                        if value in FOLLOWUP_STATUSES:
+                            return Response("Built-in follow-up values cannot be deleted.", status=400)
+                        removed = transcript_index.remove_followup_choice(value)
+                except ValueError as exc:
+                    return Response(str(exc), status=409)
+                if not removed:
+                    abort(404)
+                flash("Value deleted.")
+            return redirect(url_for("filter_values", **_calendar_query_args()))
+        return render_template(
+            "filter_values.html", title=main_title,
+            calendar_args=_calendar_query_args(),
+            priorities=transcript_index.configured_priorities(),
+            followup_labels=transcript_index.followup_labels(),
+            built_in_followups=FOLLOWUP_STATUSES,
+            csrf_token=_action_token(app, "global", "filter-values"),
+        )
+
     @app.post("/settings/backup-paths")
     def update_backup_paths():
         expected = _action_token(app, "global", "backup-paths")
@@ -1093,43 +1351,62 @@ def create_app(
         selected_report = request.args.get("report", "doctor")
         if selected_report not in ("doctor", "front_desk", "technician"):
             return Response("Invalid report.", status=400)
+        followup_labels = transcript_index.followup_labels()
+        explicit_followup = "report_followup" in request.args
         try:
             priority, date_from, date_to, followup_status = _message_filters(
-                "report_", default_followup="new"
+                "report_",
+                default_followup="technician_required" if selected_report == "technician" else "new",
+                followup_values=followup_labels,
             )
         except ValueError as exc:
             return Response(str(exc), status=400)
+        report_contacts = request.args.get("report_contacts", "exclude")
+        if report_contacts not in ("exclude", "include"):
+            return Response("Invalid reception contacts filter.", status=400)
         report_filters = {
             "report_priority": priority, "report_date_from": date_from,
-            "report_date_to": date_to, "report_followup": followup_status,
+            "report_date_to": date_to, "report_followup": followup_status or "",
+            "report_contacts": report_contacts,
         }
-        explicit_followup = "report_followup" in request.args
         report_navigation_filters = {
             key: value for key, value in report_filters.items()
             if key != "report_followup" or explicit_followup
+            if key != "report_contacts" or key in request.args
         }
         records = sorted(
             transcript_index.search(
-                "", "", "", priority_only=priority == "high",
-                date_from=date_from, date_to=date_to, followup_status=followup_status,
-                priority_value="" if priority == "high" else priority,
+                "", "", "",
+                date_from=date_from, date_to=date_to,
+                followup_status=followup_status if explicit_followup else ("new", "technician_required"),
+                priority_value=priority,
             ),
             key=_record_timestamp, reverse=True,
         )
-        priority_values = dict(transcript_index.priority_values())
-        for value, label in transcript_index.saved_priority_choices():
-            priority_values.setdefault(value, label)
-        if priority.startswith("value:") and priority[6:] not in priority_values:
-            priority_values[priority[6:]] = f"{priority[6:]} (not currently present)"
+        priority_values = dict(transcript_index.configured_priorities())
+        for value in priority:
+            if value.startswith("value:") and value[6:] not in priority_values:
+                priority_values[value[6:]] = f"{value[6:]} (not currently present)"
+        contacts = transcript_index.reception_contacts() if report_contacts == "exclude" else {}
+
+        def contacted_after(record: TranscriptRecord) -> bool:
+            if not contacts:
+                return False
+            number = phone_number(record.caller_id)
+            after = _called_patient_after(record)
+            return bool(number and after and contacts.get(number, "") > after.isoformat(sep=" "))
+
         report_groups = (
             ("doctor", "Doctor Actions",
              ("The transcript contains Rx or prescription." if explicit_followup else
-              "Not completed and the transcript contains Rx or prescription."),
-             [record for record in records if (explicit_followup or record.followup_status != "completed")
+              "Follow-up status is New and the transcript contains Rx or prescription."),
+             [record for record in records if (explicit_followup or record.followup_status == "new")
               and re.search(r"\b(?:rx|prescription)\b", record.transcript, re.IGNORECASE)]),
             ("front_desk", "Front Desk Actions",
              "Messages matching the selected filters." if explicit_followup else "Follow-up status is New.",
-             [record for record in records if explicit_followup or record.followup_status == "new"]),
+             [record for record in records
+              if (explicit_followup or record.followup_status == "new")
+              and not contacted_after(record)]),
             ("technician", "Technician Actions",
              ("Messages matching the selected filters." if explicit_followup else
               "Follow-up status is Technician Required."),
@@ -1140,6 +1417,12 @@ def create_app(
             "reports.html", title=main_title, report_groups=report_groups,
             selected_report=selected_report, calendar_args=_calendar_query_args(),
             report_filters=report_filters, priority_values=sorted(priority_values.items()),
+            followup_labels=followup_labels,
+            reception_configured=bool(
+                call_history.business_lines().get("Receptionist")
+                or call_history.historical_business_line()
+            ),
+            reception_calls_imported=bool(call_history.summary()[0]),
             report_tab_args={**_calendar_query_args(), **report_navigation_filters},
             report_return_args={
                 "return_report": selected_report,
@@ -1314,13 +1597,16 @@ def create_app(
         all_phone_dates = bool(phone and not phone_day)
         gmail_id = request.args.get("gmail_id", "").strip().lower()
         sort_order = request.args.get("sort", "newest").strip().lower()
+        followup_labels = transcript_index.followup_labels()
         try:
             caller = request.args.get("caller", "").strip()
             if caller:
                 caller = _caller_number(caller)
                 if not caller:
                     raise ValueError("Invalid caller ID.")
-            priority, date_from, date_to, followup_status = _message_filters()
+            priority, date_from, date_to, followup_status = _message_filters(
+                followup_values=followup_labels
+            )
             selected_date = None if date == "undated" else _parse_calendar_date(date)
             month = request.args.get("month", "").strip()
             if month:
@@ -1334,8 +1620,8 @@ def create_app(
             return Response(str(exc), status=400)
 
         records, date_counts, total = transcript_index.calendar(
-            query, phone, selected_date, gmail_id, priority == "high", date_from, date_to,
-            followup_status, "" if priority == "high" else priority, caller, all_phone_dates,
+            query, phone, selected_date, gmail_id, False, date_from, date_to,
+            followup_status, priority, caller, all_phone_dates,
         )
         filter_args = {
             key: value for key, value in (
@@ -1384,21 +1670,18 @@ def create_app(
                 month_date.year, month_date.month
             )
         ]
-        priority_values = transcript_index.priority_values()
+        priority_values = transcript_index.configured_priorities()
         saved_priority_choices = transcript_index.saved_priority_choices()
-        edit_priorities = {
-            _normalize_priority(value): value for value in DEFAULT_PRIORITIES
-        }
-        for value, label in [*priority_values, *saved_priority_choices]:
-            edit_priorities.setdefault(value, label)
+        edit_priorities = dict(priority_values)
         filter_priorities = dict(priority_values)
         for value, label in saved_priority_choices:
             filter_priorities.setdefault(value, label)
         priority_values = sorted(filter_priorities.items())
-        if priority.startswith("value:") and not any(
-            value == priority[6:] for value, _ in priority_values
-        ):
-            priority_values.append((priority[6:], f"{priority[6:]} (not currently present)"))
+        for selected in priority:
+            if selected.startswith("value:") and not any(
+                value == selected[6:] for value, _ in priority_values
+            ):
+                priority_values.append((selected[6:], f"{selected[6:]} (not currently present)"))
         business_lines = call_history.business_lines()
         return render_template(
             "transcripts.html",
@@ -1428,6 +1711,7 @@ def create_app(
             date_from=date_from,
             date_to=date_to,
             followup_status=followup_status,
+            followup_labels=followup_labels,
             filter_args=filter_args,
             message_filter_args={**filter_args, **_report_return_args()},
             call_history_return_args=_call_history_return_args({
@@ -1501,6 +1785,7 @@ def create_app(
             report_calendar_args=_report_calendar_args(),
             message_return=request.args.get("message_return") == "1",
             message_calendar_args={**calendar_args, **_report_return_args()},
+            followup_labels=transcript_index.followup_labels(),
         )
 
     @app.get("/calls")
@@ -1612,8 +1897,11 @@ def create_app(
                 abort(400)
         else:
             abort(400)
-        if not transcript_index.update_priority(record_id, priority):
-            abort(404)
+        try:
+            if not transcript_index.update_priority(record_id, priority):
+                abort(404)
+        except ValueError as exc:
+            return Response(str(exc), status=409)
         if request.form.get("return_to") == "index":
             return redirect(url_for("index", **_calendar_query_args(), **_report_return_args()))
         return redirect(url_for("transcript_detail", record_id=record_id, **_calendar_query_args()))
@@ -1628,8 +1916,6 @@ def create_app(
         label = request.form.get("choice", "").strip()
         if not label or len(label) > 100 or any(ord(char) < 32 or ord(char) == 127 for char in label):
             abort(400, description="Priority must be 1 to 100 characters without control characters.")
-        if _normalize_priority(label) in map(_normalize_priority, DEFAULT_PRIORITIES):
-            abort(409, description="This priority already exists.")
         if not transcript_index.add_priority_choice(label):
             abort(409, description="This priority already exists.")
         return redirect(url_for("index", **_calendar_query_args()))
@@ -1642,8 +1928,11 @@ def create_app(
         ):
             abort(400)
         normalized = _normalize_priority(request.form.get("choice", ""))
-        if not normalized or not transcript_index.remove_priority_choice(normalized):
-            abort(404)
+        try:
+            if not normalized or not transcript_index.remove_priority_choice(normalized):
+                abort(404)
+        except ValueError as exc:
+            return Response(str(exc), status=400)
         return redirect(url_for("index", **_calendar_query_args()))
 
     @app.post("/transcript/<record_id>/followup")
@@ -1655,10 +1944,13 @@ def create_app(
             abort(400)
         status = request.form.get("status", "")
         note = request.form.get("note")
-        if status not in FOLLOWUP_STATUSES or (note is not None and len(note) > 2000):
+        if note is not None and len(note) > 2000:
             abort(400)
-        if not transcript_index.update_followup(record_id, status, note):
-            abort(404)
+        try:
+            if not transcript_index.update_followup(record_id, status, note):
+                abort(404)
+        except ValueError as exc:
+            return Response(str(exc), status=400)
         if request.form.get("return_to") == "detail":
             return redirect(url_for("transcript_detail", record_id=record_id, **_calendar_query_args()))
         return redirect(url_for("index", **_calendar_query_args(), **_report_return_args()))
@@ -1820,12 +2112,14 @@ def create_app(
         gmail_id = request.args.get("gmail_id", "").strip().lower()
         sort_order = request.args.get("sort", "newest").strip().lower()
         try:
-            priority, date_from, date_to, followup_status = _message_filters()
+            priority, date_from, date_to, followup_status = _message_filters(
+                followup_values=transcript_index.followup_labels()
+            )
         except ValueError as exc:
             return Response(str(exc), status=400)
         filtered = transcript_index.search(
-            query, date, phone, gmail_id, priority == "high", date_from, date_to,
-            followup_status, "" if priority == "high" else priority,
+            query, date, phone, gmail_id, False, date_from, date_to,
+            followup_status, priority,
         )
         filtered = _sort_records(filtered, sort_order)
         return jsonify([_record_to_dict(record) for record in filtered])
@@ -1859,23 +2153,30 @@ CALENDAR_QUERY_KEYS = (
 )
 
 
-def _calendar_query_args() -> dict[str, str]:
+def _query_arg(key: str) -> str | list[str]:
+    values = request.args.getlist(key)
+    return values[0] if len(values) == 1 else values
+
+
+def _calendar_query_args() -> dict[str, str | list[str]]:
     return {
-        key: request.args[key]
+        key: _query_arg(key)
         for key in CALENDAR_QUERY_KEYS
         if key in request.args
     }
 
 
-def _call_history_calendar_args() -> dict[str, str]:
+def _call_history_calendar_args() -> dict[str, str | list[str]]:
     return {
-        key: request.args[f"return_{key}"]
+        key: _query_arg(f"return_{key}")
         for key in CALENDAR_QUERY_KEYS
         if f"return_{key}" in request.args
     }
 
 
-def _call_history_return_args(calendar_args: dict[str, str]) -> dict[str, str]:
+def _call_history_return_args(
+    calendar_args: dict[str, str | list[str]],
+) -> dict[str, str | list[str]]:
     return {f"return_{key}": value for key, value in calendar_args.items()}
 
 
@@ -1884,43 +2185,54 @@ def _return_message() -> str:
     return message if re.fullmatch(r"[0-9a-f]{16}", message) else ""
 
 
-def _call_history_navigation_args(calendar_args: dict[str, str]) -> dict[str, str]:
+def _call_history_navigation_args(
+    calendar_args: dict[str, str | list[str]],
+) -> dict[str, str | list[str]]:
     args = _call_history_return_args(calendar_args)
     if message := _return_message():
         args["return_message"] = message
     return args
 
 
-def _report_return_args() -> dict[str, str]:
+def _report_return_args() -> dict[str, str | list[str]]:
     report = request.args.get("return_report", "")
     if report not in ("doctor", "front_desk", "technician"):
         return {}
     args = {"return_report": report, **_call_history_return_args(_call_history_calendar_args())}
     for key in REPORT_FILTER_KEYS:
         if f"return_{key}" in request.args:
-            args[f"return_{key}"] = request.args[f"return_{key}"]
+            args[f"return_{key}"] = _query_arg(f"return_{key}")
     if message := _return_message():
         args["return_message"] = message
     return args
 
 
-REPORT_FILTER_KEYS = ("report_priority", "report_date_from", "report_date_to", "report_followup")
+REPORT_FILTER_KEYS = (
+    "report_priority", "report_date_from", "report_date_to", "report_followup", "report_contacts",
+)
 
 
-def _report_calendar_args() -> dict[str, str]:
+def _report_calendar_args() -> dict[str, str | list[str]]:
     return {
         **_call_history_calendar_args(),
-        **{key: request.args[f"return_{key}"] for key in REPORT_FILTER_KEYS
+        **{key: _query_arg(f"return_{key}") for key in REPORT_FILTER_KEYS
            if f"return_{key}" in request.args},
     }
 
 
-def _message_filters(prefix: str = "", default_followup: str = "") -> tuple[str, str, str, str]:
-    priority = request.args.get(f"{prefix}priority", "").strip()
-    if priority.startswith("value:") and _normalize_priority(priority[6:]):
-        priority = "value:" + _normalize_priority(priority[6:])
-    elif priority not in ("", "high", "missing"):
-        raise ValueError("Invalid priority filter.")
+def _message_filters(
+    prefix: str = "", default_followup: str = "",
+    followup_values: Iterable[str] = FOLLOWUP_STATUSES,
+) -> tuple[list[str], str, str, list[str]]:
+    priorities = []
+    for raw in request.args.getlist(f"{prefix}priority"):
+        priority = raw.strip()
+        if priority.startswith("value:") and _normalize_priority(priority[6:]):
+            priority = "value:" + _normalize_priority(priority[6:])
+        elif priority not in ("", "high", "missing"):
+            raise ValueError("Invalid priority filter.")
+        if priority and priority not in priorities:
+            priorities.append(priority)
     date_from = request.args.get(f"{prefix}date_from", "").strip()
     date_to = request.args.get(f"{prefix}date_to", "").strip()
     if date_from:
@@ -1929,10 +2241,16 @@ def _message_filters(prefix: str = "", default_followup: str = "") -> tuple[str,
         _parse_calendar_date(date_to)
     if date_from and date_to and date_from > date_to:
         raise ValueError("Start date must not be after end date.")
-    followup_status = request.args.get(f"{prefix}followup", default_followup).strip()
-    if followup_status and followup_status not in FOLLOWUP_STATUSES:
-        raise ValueError("Invalid follow-up filter.")
-    return priority, date_from, date_to, followup_status
+    key = f"{prefix}followup"
+    raw_statuses = request.args.getlist(key) if key in request.args else [default_followup]
+    statuses = []
+    for raw in raw_statuses:
+        status = raw.strip()
+        if status and status not in followup_values:
+            raise ValueError("Invalid follow-up filter.")
+        if status and status not in statuses:
+            statuses.append(status)
+    return priorities, date_from, date_to, statuses
 
 
 def _parse_calendar_date(value: str) -> datetime.date:

@@ -612,18 +612,24 @@ transcript matches remain available. Filename searches ignore source directories
 and Buzz's Gmail message ID prefix. A date range or calendar day narrows the
 results; other search and follow-up filters still apply.
 Use **Priority type** to select a value found in the transcripts or defined by
-an operator, or **Not provided** for messages without a priority. Priority
-values are matched case-insensitively. Select a priority and follow-up status
-and click **Filter** to apply them together. **Clear Filters** resets both while
+an operator. Missing priorities are treated as **Normal**. Priority values
+are matched case-insensitively; **Medium** is not highlighted as elevated.
+Select any number of priorities and
+follow-up statuses and click **Filter** to apply them together. Messages match
+any selected value within each group and must match both groups; no selections
+in a group means all values. **Clear Filters** resets both while
 preserving the search, date range, and selected calendar day.
 Text and phone searches combine with these filters.
-Previously defined values remain available even when no message uses them.
-On each message, **Change priority** applies the selected value immediately; select
-**Not provided** to clear it or **Restore original priority** to undo an
-override. The change applies to the web app's displays, sorting, and filters
-without changing the transcript file.
+Open **Configure values** beside **Settings** to add and delete priority and
+follow-up values. Built-in follow-up values and the Normal priority are required.
+Deleting a priority changes matching messages to Normal and maps future imports
+and restored originals with that priority to Normal until the priority is added
+again. Custom follow-up values cannot be deleted while used by messages.
+On each message, **Change priority** applies the selected value immediately;
+**Restore original priority** removes the override, subject to the same Normal
+mapping. These changes do not modify transcript files.
 Use **Follow-up** to filter messages by New, In progress, Called Patient,
-Technician Required, or Completed.
+Patient Called Reception, Technician Required, Completed, or a configured value.
 Start or complete follow-up from the message list, or use **Edit follow-up**
 to change the status and save an optional note in a dialog. Follow-up status is
 independent of email priority. On first startup with this feature, existing
@@ -638,20 +644,45 @@ Completed messages are not changed automatically. A later manual
 status change is preserved for the same call, though a newer matching call can
 update a New or In progress message again.
 
+When an imported incoming call from the voicemail caller ID reaches reception
+after the voicemail with a positive duration, Buzz sets New or In progress
+messages to **Patient Called Reception**. Qualifying transfers from the
+autoattendant are included. A later incoming call also replaces Called Patient;
+if both directions are present when a New or In progress message is checked,
+the later call determines the status. Completed and Technician Required are
+preserved, as are manual changes until a newer qualifying call. Configure
+reception and import call records for this to work. Ambiguous routes, voicemail
+legs, zero or unknown durations, and calls in the voicemail's recorded minute
+are not treated as qualifying incoming calls. Positive duration and a matching
+number do not prove that the patient spoke to staff.
+
 Open **Reports** beside Insights and select the **Doctor Actions**, **Front Desk Actions**, or
-**Technician Actions** tab to see each list. Their default status rules are
-non-completed for Doctor Actions, New for Front Desk Actions, and Technician
-Required for Technician Actions. Doctor Actions also requires the transcript
+**Technician Actions** tab to see each list. The default follow-up selection is
+New for Doctor and Front Desk Actions, and Technician Required for Technician
+Actions. Doctor Actions also requires the transcript
 to contain the whole word "Rx" or "prescription" (case-insensitive). A message
 can appear in more than one report.
 Filter these lists by priority, follow-up status, and an inclusive date range.
-The initial selection is all priorities and New follow-ups, so Technician
-Actions is initially empty. Applying a follow-up filter replaces each list's
-default status rule; All statuses includes every status.
+The initial priority selection includes all priorities. Select multiple priorities and follow-up statuses
+to match any selected value within each group; leave a group unchecked to include
+all values. Applying a follow-up filter replaces each list's default status rule.
+Use **Clear filters** to restore the selected report's default filters.
 The Doctor Actions transcript keyword rule still applies. With no date range,
 undated messages are included; otherwise dates use voicemail date first,
 then received, email, or source-created date. Use **Print report** for a
 print-friendly report, or **Manage follow-up** to open a message on its calendar day.
+
+Front Desk Actions excludes messages when imported call records show a later
+positive-duration call between the voicemail's caller ID and reception,
+including calls transferred from the autoattendant. Configure the receptionist
+and autoattendant lines in call history and import the relevant records. Choose
+**Include matching messages** to show these messages subject to the other
+filters. This does not change follow-up status, but existing automatic call
+tracking may mark outgoing calls Called Patient; select All statuses to include
+them. Missing caller IDs, timestamps, or uncertain call outcomes do not cause
+exclusion; calls in the voicemail's
+recorded minute are not considered later. Shared numbers, incomplete imports,
+and positive call duration do not guarantee that the caller spoke to staff.
 
 For a one-time review, open **Settings → Review follow-ups**. After importing all
 relevant call records, preview and confirm a reset of Completed messages without a

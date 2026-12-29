@@ -640,14 +640,54 @@ class CallHistory:
         )
 
     def call_distribution(self, date_from: str, date_to: str) -> CallDistribution:
+        distribution, _, _ = self._call_distribution_and_reception_contacts(date_from, date_to)
+        return distribution
+
+    def reception_contacts(self) -> dict[str, str]:
+        _, outgoing, incoming = self._call_distribution_and_reception_contacts("", "")
+        return {number: max(outgoing.get(number, ""), incoming.get(number, ""))
+                for number in outgoing.keys() | incoming.keys()}
+
+    @staticmethod
+    def reception_incoming_contacts(db: sqlite3.Connection) -> dict[str, str]:
+        _, incoming = CallHistory.reception_contact_maps(db)
+        return incoming
+
+    @staticmethod
+    def reception_contact_maps(db: sqlite3.Connection) -> tuple[dict[str, str], dict[str, str]]:
+        settings = dict(db.execute(
+            "SELECT key, value FROM call_history.settings "
+            "WHERE key IN ('business_lines', 'historical_business_line')"
+        ))
+        lines = json.loads(settings.get("business_lines", "{}"))
+        history = json.loads(settings.get("historical_business_line", "{}"))
+        if not lines.get("Receptionist") and not history:
+            return {}, {}
+        rows = db.execute(
+            "SELECT caller_number, receiving_number, start_time, data FROM call_history.calls"
+        ).fetchall()
+        _, outgoing, incoming = CallHistory._classify_calls(rows, lines, history, "", "")
+        return outgoing, incoming
+
+    def _call_distribution_and_reception_contacts(
+        self, date_from: str, date_to: str,
+    ) -> tuple[CallDistribution, dict[str, str], dict[str, str]]:
         with closing(self._connect()) as db:
-            autoattendant, receptionist, activation_date = self._autoattendant_settings(db)
             lines = self.business_lines()
             history = self.historical_business_line()
             rows = db.execute(
                 "SELECT caller_number, receiving_number, start_time, data FROM calls"
             ).fetchall()
+        return self._classify_calls(rows, lines, history, date_from, date_to)
 
+    @staticmethod
+    def _classify_calls(
+        rows: list[tuple[str, str, str, str]], lines: dict[str, str],
+        history: dict[str, str], date_from: str, date_to: str,
+    ) -> tuple[CallDistribution, dict[str, str], dict[str, str]]:
+        autoattendant = lines.get("Autoattendant", "")
+        receptionist = lines.get("Receptionist", "")
+        activation_date = history.get("activation_date", "")
         incoming: dict[tuple[str, str, str], _CallGroup] = {}
         outgoing: dict[tuple[str, str, str], _CallGroup] = {}
         voicemail: dict[tuple[str, str, str], _CallGroup] = {}
@@ -813,6 +853,17 @@ class CallHistory:
             "Incoming · fax line": 0,
             "Incoming · other or unconfigured": 0,
         }
+        outgoing_contacts: dict[str, str] = {}
+        incoming_contacts: dict[str, str] = {}
+        business_numbers = set(lines.values())
+        if history:
+            business_numbers.add(history["number"])
+
+        def remember_contact(contacts: dict[str, str], number: str, start: str) -> None:
+            number = phone_number(number)
+            if number and number not in business_numbers:
+                contacts[number] = max(contacts.get(number, ""), start)
+
         for key, group in outgoing.items():
             if key in transfers or not in_range(group.start):
                 continue
@@ -826,6 +877,13 @@ class CallHistory:
             else:
                 label = "Outgoing · other or unconfigured"
             counts[label] += 1
+            values = durations[key]
+            if label == "Outgoing · receptionist" and len(values) == 1:
+                duration = next(iter(values))
+                if re.fullmatch(r"\d+:[0-5]\d:[0-5]\d", duration) and any(
+                    char in "123456789" for char in duration
+                ):
+                    remember_contact(outgoing_contacts, key[1], group.start)
         for root, group in incoming.items():
             if root in duplicate_incoming or not in_range(group.start):
                 continue
@@ -850,13 +908,15 @@ class CallHistory:
             else:
                 label = "Incoming · other or unconfigured"
             counts[label] += 1
+            if label == "Receptionist Answered call (Positive duration)":
+                remember_contact(incoming_contacts, root[0], group.start)
         return CallDistribution(
             counts=counts,
             unmatched_transfers=sum(
                 in_range(outgoing[key].start) for key in transfers if key not in linked_transfers
             ),
             unmatched_voicemails=unmatched_voicemails,
-        )
+        ), outgoing_contacts, incoming_contacts
 
     def fax_metrics(self, date_from: str = "", date_to: str = "") -> tuple[int, int] | None:
         fax = self.business_lines().get("Fax")

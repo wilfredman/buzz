@@ -55,13 +55,13 @@
   <p>Possible matches by phone number. Shared numbers may belong to different people.
     Possible transfers to reception are combined using their end times; other autoattendant calls remain visible.</p>
   <form method="get" action="{{ url_for('transcript_detail', record_id=record.record_id) }}">
-    {% for key, value in calendar_args.items() %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+    {% for key, value in calendar_args.items() %}{% for item in ([value] if value is string else value) %}<input type="hidden" name="{{ key }}" value="{{ item }}">{% endfor %}{% endfor %}
     {% if message_return %}<input type="hidden" name="message_return" value="1">{% endif %}
-    {% for key, value in report_return_args.items() %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+    {% for key, value in report_return_args.items() %}{% for item in ([value] if value is string else value) %}<input type="hidden" name="{{ key }}" value="{{ item }}">{% endfor %}{% endfor %}
     {% if call_history_phone %}
     <input type="hidden" name="call_history_phone" value="{{ call_history_phone }}">
     <input type="hidden" name="call_history_sort" value="{{ call_history_sort }}">
-    {% for key, value in call_history_return_args.items() %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+    {% for key, value in call_history_return_args.items() %}{% for item in ([value] if value is string else value) %}<input type="hidden" name="{{ key }}" value="{{ item }}">{% endfor %}{% endfor %}
     {% endif %}
     <label>Sort calls
       <select name="call_sort" onchange="this.form.requestSubmit()">
@@ -96,7 +96,7 @@
   {% endif %}
   <hr>
   <h2>Follow-up</h2>
-  <p>Status: {{ {"new": "New", "in_progress": "In progress", "called_patient": "Called Patient", "technician_required": "Technician Required", "completed": "Completed"}[record.followup_status] }}</p>
+  <p>Status: {{ followup_labels[record.followup_status] }}</p>
   {% if record.followup_note %}<pre>{{ record.followup_note }}</pre>{% endif %}
   <p>Edit follow-up from the message list.</p>
   <hr>

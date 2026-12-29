@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Configure values - {{ title }}</title>
+  <script>
+    if (localStorage.getItem("buzz-web-theme") === "light") {
+      document.documentElement.dataset.theme = "light";
+    }
+  </script>
+  <style>
+    :root {
+      color-scheme: light; font-family: system-ui, sans-serif;
+      --background: #f1f7f8; --panel: #fff; --border: #d3e2e4;
+      --text: #203348; --muted: #526e7b; --link: #167b7e;
+    }
+    html[data-theme="dark"] {
+      color-scheme: dark; --background: #101b26; --panel: #172833; --border: #314652;
+      --text: #e4eff4; --muted: #a7bbc6; --link: #75d1c9;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--background); color: var(--text); }
+    main { max-width: 760px; margin: auto; padding: 32px 20px 60px; }
+    a { color: var(--link); }
+    section { margin-top: 20px; padding: 20px; background: var(--panel); border: 1px solid var(--border); border-radius: .8rem; }
+    h2 { margin-top: 0; }
+    p { color: var(--muted); }
+    form, li { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+    ul { list-style: none; padding: 0; }
+    li { justify-content: space-between; padding: .5rem 0; border-top: 1px solid var(--border); }
+    input, button { padding: .5rem; border: 1px solid var(--border); border-radius: .4rem; background: var(--panel); color: var(--text); font: inherit; }
+    button { cursor: pointer; }
+    small { color: var(--muted); }
+  </style>
+</head>
+<body>
+  <main>
+    <a href="{{ url_for('index', **calendar_args) }}">← Back to messages</a>
+    <h1>Configure values</h1>
+    {% for message in get_flashed_messages() %}<p role="status">{{ message }}</p>{% endfor %}
+    <section>
+      <h2>Priority</h2>
+      <p>Deleting a priority changes matching messages to Normal. Future imports and restored originals with that priority also use Normal unless it is added again. Missing priorities use Normal.</p>
+      <form method="post" action="{{ url_for('filter_values', **calendar_args) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="category" value="priority">
+        <input type="hidden" name="action" value="add">
+        <label for="priority-value">New priority</label>
+        <input id="priority-value" name="value" maxlength="100" required>
+        <button type="submit">Add priority</button>
+      </form>
+      <ul>
+        {% for value, label in priorities %}
+        <li><span>{{ label }}{% if value == 'normal' %} <small>(required)</small>{% endif %}</span>
+          {% if value != 'normal' %}
+          <form method="post" action="{{ url_for('filter_values', **calendar_args) }}" onsubmit="return confirm('Delete this priority and change matching messages to Normal?');">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="category" value="priority">
+            <input type="hidden" name="action" value="delete">
+            <input type="hidden" name="value" value="{{ value }}">
+            <button type="submit" aria-label="Delete priority {{ label }}">Delete</button>
+          </form>
+          {% endif %}
+        </li>
+        {% endfor %}
+      </ul>
+    </section>
+    <section>
+      <h2>Follow-up</h2>
+      <p>Built-in values are required for automatic updates and reports. Custom values cannot be deleted while used by messages.</p>
+      <form method="post" action="{{ url_for('filter_values', **calendar_args) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="category" value="followup">
+        <input type="hidden" name="action" value="add">
+        <label for="followup-value">New follow-up</label>
+        <input id="followup-value" name="value" maxlength="100" required>
+        <button type="submit">Add follow-up</button>
+      </form>
+      <ul>
+        {% for value, label in followup_labels.items() %}
+        <li><span>{{ label }}{% if value in built_in_followups %} <small>(built-in)</small>{% endif %}</span>
+          {% if value not in built_in_followups %}
+          <form method="post" action="{{ url_for('filter_values', **calendar_args) }}" onsubmit="return confirm('Delete this follow-up value?');">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="category" value="followup">
+            <input type="hidden" name="action" value="delete">
+            <input type="hidden" name="value" value="{{ value }}">
+            <button type="submit" aria-label="Delete follow-up {{ label }}">Delete</button>
+          </form>
+          {% endif %}
+        </li>
+        {% endfor %}
+      </ul>
+    </section>
+  </main>
+</body>
+</html>

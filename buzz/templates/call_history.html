@@ -35,7 +35,7 @@
   {% for message in get_flashed_messages() %}<p role="status">{{ message }}</p>{% endfor %}
   <section>
     <form method="get" action="{{ url_for('calls') }}">
-      {% for key, value in call_history_return_args.items() %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+      {% for key, value in call_history_return_args.items() %}{% for item in ([value] if value is string else value) %}<input type="hidden" name="{{ key }}" value="{{ item }}">{% endfor %}{% endfor %}
       <label>Phone number
         <input type="tel" name="phone" value="{{ phone }}" required
           {% if phone_error %}aria-invalid="true" aria-describedby="phone-error"{% endif %}>
@@ -84,7 +84,7 @@
   <h2>Results for {{ phone }}</h2>
   <form method="get" action="{{ url_for('calls') }}">
     <input type="hidden" name="phone" value="{{ phone }}">
-    {% for key, value in call_history_return_args.items() %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+    {% for key, value in call_history_return_args.items() %}{% for item in ([value] if value is string else value) %}<input type="hidden" name="{{ key }}" value="{{ item }}">{% endfor %}{% endfor %}
     <label>Sort calls
       <select name="call_sort" onchange="this.form.requestSubmit()">
         <option value="newest" {% if call_sort_order == 'newest' %}selected{% endif %}>Newest first</option>

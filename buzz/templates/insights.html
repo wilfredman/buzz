@@ -111,7 +111,7 @@
     <h1>Call insights</h1>
     <p class="subtitle">Explore estimated call routes, voicemail and fax activity.</p>
     <form method="get">
-      {% for key, value in calendar_args.items() %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+      {% for key, value in calendar_args.items() %}{% for item in ([value] if value is string else value) %}<input type="hidden" name="{{ key }}" value="{{ item }}">{% endfor %}{% endfor %}
       <input type="hidden" name="group_by" value="{{ grouping }}">
       <label for="insights-from">From date
         <input id="insights-from" type="date" name="from_date" value="{{ date_from }}" required>
@@ -213,7 +213,7 @@
       <h2>Incoming call trends</h2>
       <p class="panel-subtitle">Compare estimated calls over the selected date range.</p>
       <form class="trend-controls" method="get">
-        {% for key, value in calendar_args.items() %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+        {% for key, value in calendar_args.items() %}{% for item in ([value] if value is string else value) %}<input type="hidden" name="{{ key }}" value="{{ item }}">{% endfor %}{% endfor %}
         <input type="hidden" name="from_date" value="{{ date_from }}">
         <input type="hidden" name="to_date" value="{{ date_to }}">
         <button type="submit" name="group_by" value="daily" aria-pressed="{{ 'true' if grouping == 'daily' else 'false' }}">Daily</button>
