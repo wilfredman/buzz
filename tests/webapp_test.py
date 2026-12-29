@@ -1327,6 +1327,51 @@ def test_report_message_returns_to_selected_report(tmp_path, entry):
     assert url.fragment == f"message-{record.record_id}"
 
 
+def test_report_header_link_preserves_context_after_transcript_detail(tmp_path):
+    path = tmp_path / "message.txt"
+    path.write_text(
+        "Voicemail date: November 05, 2026\n\nTranscript:\nPrescription refill.",
+        encoding="utf-8",
+    )
+    record = parse_transcript(path)
+    app = create_app(str(tmp_path), "admin", "secret")
+    client = _logged_in(app)
+    token = webapp._action_token(app, record.record_id, "followup")
+    client.post(f"/transcript/{record.record_id}/followup", data={
+        "status": "called_patient", "followup_token": token,
+    })
+    filters = {
+        "report": "doctor", "date": "2026-10-01", "sort": "oldest",
+        "report_followup": ["called_patient", "in_progress"],
+        "report_text": "prescription", "report_date_from": "2026-11-01",
+        "report_date_to": "2026-11-30",
+    }
+    report = client.get("/reports", query_string=filters).get_data(as_text=True)
+    manage = re.search(r'href="([^"]+)"[^>]*>Manage follow-up</a>', report)
+    assert manage is not None
+    messages = client.get(html.unescape(manage.group(1))).get_data(as_text=True)
+    detail_link = re.search(
+        r'href="([^"]+)"[^>]*\s+aria-label="View transcript details"', messages
+    )
+    assert detail_link is not None
+    detail = client.get(html.unescape(detail_link.group(1))).get_data(as_text=True)
+    back = re.search(r'href="([^"]+)">← Back to transcripts</a>', detail)
+    assert back is not None
+    messages = client.get(html.unescape(back.group(1))).get_data(as_text=True)
+    header = re.search(r'href="([^"]+)">Reports</a>', messages)
+    assert header is not None
+    url = urlsplit(html.unescape(header.group(1)))
+    assert url.path == "/reports"
+    assert parse_qs(url.query, keep_blank_values=True) == {
+        key: value if isinstance(value, list) else [value]
+        for key, value in filters.items()
+    }
+    assert url.fragment == f"message-{record.record_id}"
+    returned = client.get(url.geturl()).get_data(as_text=True)
+    assert 'aria-current="page">Doctor Actions (1)</a>' in returned
+    assert f'id="message-{record.record_id}"' in returned
+
+
 def test_report_filters_compose_and_preserve_context(tmp_path):
     app = create_app(str(tmp_path), "admin", "secret")
     client = _logged_in(app)
