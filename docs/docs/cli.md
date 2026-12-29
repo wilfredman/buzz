@@ -673,7 +673,7 @@ regardless of the follow-up selection, and still applies the priority, transcrip
 text, and date filters. The follow-up selection is retained for the other reports.
 Use **Clear filters** to restore the selected report's default filters.
 Name the current report and choose **Save report** to keep its selected tab and
-filters. Multiple named reports can be opened or deleted under **Saved reports**;
+filters. Multiple named reports can be opened or deleted under **Load existing reports**;
 opening one immediately applies its saved tab and filters and displays a confirmation.
 Saving an existing name replaces that report's filters.
 The Doctor Actions transcript keyword rule still applies. With no date range,

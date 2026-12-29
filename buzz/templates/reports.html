@@ -100,7 +100,7 @@
             <option value="include" {% if report_filters.report_contacts == 'include' %}selected{% endif %}>Include matching messages</option>
           </select>
         </label>
-        <label>Saved report name
+        <label>Report Name
           <input type="text" name="saved_report_name" maxlength="100" value="{{ saved_report_name }}" placeholder="Name this report">
         </label>
       </fieldset>
@@ -112,7 +112,7 @@
       </div>
     </form>
     <details class="saved-reports">
-      <summary>Saved reports ({{ saved_reports|length }})</summary>
+      <summary>Load existing reports ({{ saved_reports|length }})</summary>
       <p class="description">Save a report with an existing name to replace its filters.</p>
       <ul class="saved-report-list">
         {% for report_id, name in saved_reports %}

@@ -1788,6 +1788,7 @@ def test_saved_report_presets_survive_restart_and_can_be_replaced_and_deleted(tm
     restarted = create_app(str(tmp_path), "admin", "secret")
     client = _logged_in(restarted)
     page = client.get("/reports?date=2026-10-01").get_data(as_text=True)
+    assert "<label>Report Name" in page
     saved_url = html.unescape(re.search(r'href="([^"]+)">Morning</a>', page).group(1))
     opened = client.get(saved_url, follow_redirects=True)
     assert b">message.txt</a>" in opened.data
@@ -1817,7 +1818,7 @@ def test_saved_report_presets_survive_restart_and_can_be_replaced_and_deleted(tm
         **payload, "saved_report_name": "morning", "report_text": "different",
     }).status_code == 302
     page = client.get("/reports").get_data(as_text=True)
-    assert "Saved reports (2)" in page
+    assert "Load existing reports (2)" in page
     assert b">message.txt</a>" not in client.get(saved_url, follow_redirects=True).data
     report_id = int(urlsplit(saved_url).path.rsplit("/", 1)[-1])
     assert client.post(f"/reports/saved/{report_id}/delete", data={
@@ -1827,7 +1828,7 @@ def test_saved_report_presets_survive_restart_and_can_be_replaced_and_deleted(tm
         "csrf_token": webapp._action_token(restarted, "global", "delete-report"),
     }).status_code == 302
     assert client.get(saved_url).status_code == 404
-    assert "Saved reports (1)" in client.get("/reports").get_data(as_text=True)
+    assert "Load existing reports (1)" in client.get("/reports").get_data(as_text=True)
     assert client.post("/reports/save", data={**payload, "saved_report_name": "Third"}).status_code == 302
     assert client.get(saved_url).status_code == 404
 
