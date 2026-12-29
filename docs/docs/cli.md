@@ -638,14 +638,19 @@ Completed messages are not changed automatically. A later manual
 status change is preserved for the same call, though a newer matching call can
 update a New or In progress message again.
 
-Open **Reports** beside Insights for action lists covering all dates, including
-undated messages. Select the **Doctor Actions**, **Front Desk Actions**, or
+Open **Reports** beside Insights and select the **Doctor Actions**, **Front Desk Actions**, or
 **Technician Actions** tab to see each list. Doctor Actions shows non-completed
 messages whose transcript contains the whole word "Rx" or "prescription"
 (case-insensitive). Front Desk
 Actions shows New messages, and Technician Actions shows messages marked
-Technician Required. A message can appear in more than one report. Use
-**Manage follow-up** to open the message on its calendar day.
+Technician Required. A message can appear in more than one report.
+Filter these lists by priority, follow-up status, and an inclusive date range.
+The default is all priorities and New follow-ups; choose All statuses to see
+each list's full set of actions, including Technician Required. Filters narrow
+the list's existing rules, so some combinations have no matches. With no date
+range, undated messages are included; otherwise dates use voicemail date first,
+then received, email, or source-created date. Use **Print report** for a
+print-friendly report, or **Manage follow-up** to open a message on its calendar day.
 
 For a one-time review, open **Settings → Review follow-ups**. After importing all
 relevant call records, preview and confirm a reset of Completed messages without a

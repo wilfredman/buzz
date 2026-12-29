@@ -1213,7 +1213,7 @@ def test_action_reports_and_technician_followup(tmp_path):
     index = client.get("/?date=2026-11-05&sort=oldest").get_data(as_text=True)
     assert index.index(">Insights</a>") < index.index(">Reports</a>") < index.index(">Settings</a>")
     url = html.unescape(re.search(r'href="([^"]+)">Reports</a>', index).group(1))
-    page = client.get(url).get_data(as_text=True)
+    page = client.get(url + "&report_followup=").get_data(as_text=True)
     assert "date=2026-11-05" in html.unescape(page.split("← Back to messages")[0])
     tabs = {}
     for name in ("Doctor Actions", "Front Desk Actions", "Technician Actions"):
@@ -1256,7 +1256,7 @@ def test_action_reports_and_technician_followup(tmp_path):
         "status": "completed", "followup_token": webapp._action_token(app, ids["tech"], "followup"),
     }).status_code == 302
     restarted = _logged_in(create_app(str(tmp_path), "admin", "secret"))
-    page = restarted.get("/reports?report=technician").get_data(as_text=True)
+    page = restarted.get("/reports?report=technician&report_followup=").get_data(as_text=True)
     assert "Technician Actions (0)" in page
     assert ">tech.txt</a>" not in page
 
@@ -1279,6 +1279,8 @@ def test_report_message_returns_to_selected_report(tmp_path, entry):
     })
     report = client.get(
         "/reports?report=front_desk&date=2026-10-01&sort=oldest"
+        "&report_priority=missing&report_followup=new"
+        "&report_date_from=2026-11-01&report_date_to=2026-11-30"
     ).get_data(as_text=True)
     label = "message.txt" if entry == "detail" else "Manage follow-up"
     match = re.search(rf'href="([^"]+)"[^>]*>{label}</a>', report)
@@ -1308,10 +1310,91 @@ def test_report_message_returns_to_selected_report(tmp_path, entry):
     assert back is not None
     url = urlsplit(html.unescape(back.group(1)))
     assert url.path == "/reports"
-    assert parse_qs(url.query) == {
+    assert parse_qs(url.query, keep_blank_values=True) == {
         "report": ["front_desk"], "date": ["2026-10-01"], "sort": ["oldest"],
+        "report_priority": ["missing"], "report_date_from": ["2026-11-01"],
+        "report_date_to": ["2026-11-30"],
+        "report_followup": ["new"],
     }
     assert url.fragment == f"message-{record.record_id}"
+
+
+def test_report_filters_compose_and_preserve_context(tmp_path):
+    app = create_app(str(tmp_path), "admin", "secret")
+    client = _logged_in(app)
+    messages = {
+        "start": ("Voicemail date: November 05, 2026", "High", "new"),
+        "end": ("Email date: 2026-11-07 12:00:00", "High", "new"),
+        "outside": ("Voicemail date: November 08, 2026", "High", "new"),
+        "undated": ("", "High", "new"),
+        "normal": ("Voicemail date: November 06, 2026", "Normal", "new"),
+        "progress": ("Voicemail date: November 06, 2026", "High", "in_progress"),
+        "tech": ("Voicemail date: November 06, 2026", "High", "technician_required"),
+    }
+    ids = {}
+    for name, (date, priority, status) in messages.items():
+        path = tmp_path / f"{name}.txt"
+        path.write_text(
+            f"{date}\nPriority: {priority}\n\nTranscript:\n{name} Rx.",
+            encoding="utf-8",
+        )
+        ids[name] = parse_transcript(path).record_id
+        assert client.post(f"/transcript/{ids[name]}/followup", data={
+            "status": status, "followup_token": webapp._action_token(app, ids[name], "followup"),
+        }).status_code == 302
+
+    default = client.get("/reports?report=technician").get_data(as_text=True)
+    assert '<option value="new" selected>New</option>' in default
+    assert 'aria-current="page">Technician Actions (0)</a>' in default
+    filters = {
+        "report": "doctor", "date": "2026-10-01", "priority": "missing",
+        "report_priority": "value:high", "report_followup": "new",
+        "report_date_from": "2026-11-05", "report_date_to": "2026-11-07",
+    }
+    page = client.get("/reports", query_string=filters).get_data(as_text=True)
+    assert {name for name in messages if f">{name}.txt</a>" in page} == {"start", "end"}
+    assert "Priority: High" in page and "Print report" in page and "@media print" in page
+    assert "2026-11-05 to 2026-11-07" in page
+    tab = html.unescape(re.search(r'href="([^"]+)"[^>]*>Front Desk Actions', page).group(1))
+    assert {name for name in messages if f">{name}.txt</a>" in client.get(
+        tab
+    ).get_data(as_text=True)} == {"start", "end"}
+    detail = html.unescape(re.search(r'href="([^"]+)"[^>]*>start.txt</a>', page).group(1))
+    detail_page = client.get(detail).get_data(as_text=True)
+    back = html.unescape(re.search(r'href="([^"]+)">← Back to reports</a>', detail_page).group(1))
+    assert parse_qs(urlsplit(back).query, keep_blank_values=True) == {
+        key: [value] for key, value in filters.items()
+    }
+    tech = client.get("/reports", query_string={
+        **filters, "report": "technician", "report_followup": "technician_required",
+    }).get_data(as_text=True)
+    assert ">tech.txt</a>" in tech and "Technician Actions (1)" in tech
+    all_statuses = client.get("/reports", query_string={
+        **filters, "report_followup": "",
+    }).get_data(as_text=True)
+    assert {name for name in messages if f">{name}.txt</a>" in all_statuses} == {
+        "start", "end", "progress", "tech",
+    }
+    no_dates = client.get("/reports", query_string={
+        **filters, "report_date_from": "", "report_date_to": "",
+    }).get_data(as_text=True)
+    assert ">undated.txt</a>" in no_dates
+    assert client.post(f"/transcript/{ids['start']}/priority", data={
+        "action": "save", "priority": "Urgent",
+        "priority_token": webapp._action_token(app, ids["start"], "priority"),
+    }).status_code == 302
+    overridden = client.get("/reports", query_string=filters).get_data(as_text=True)
+    assert ">start.txt</a>" not in overridden and ">end.txt</a>" in overridden
+    urgent = client.get("/reports", query_string={
+        **filters, "report_priority": "value:urgent",
+    }).get_data(as_text=True)
+    assert ">start.txt</a>" in urgent and "Priority: Urgent" in urgent
+    for invalid in (
+        {"report_priority": "invalid"}, {"report_followup": "invalid"},
+        {"report_date_from": "2026-02-30"},
+        {"report_date_from": "2026-11-08", "report_date_to": "2026-11-07"},
+    ):
+        assert client.get("/reports", query_string=invalid).status_code == 400
 
 
 def test_insights_shows_selected_period_and_preserves_navigation(tmp_path):

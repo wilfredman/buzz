@@ -1093,9 +1093,29 @@ def create_app(
         selected_report = request.args.get("report", "doctor")
         if selected_report not in ("doctor", "front_desk", "technician"):
             return Response("Invalid report.", status=400)
+        try:
+            priority, date_from, date_to, followup_status = _message_filters(
+                "report_", default_followup="new"
+            )
+        except ValueError as exc:
+            return Response(str(exc), status=400)
+        report_filters = {
+            "report_priority": priority, "report_date_from": date_from,
+            "report_date_to": date_to, "report_followup": followup_status,
+        }
         records = sorted(
-            transcript_index.search("", "", ""), key=_record_timestamp, reverse=True
+            transcript_index.search(
+                "", "", "", priority_only=priority == "high",
+                date_from=date_from, date_to=date_to, followup_status=followup_status,
+                priority_value="" if priority == "high" else priority,
+            ),
+            key=_record_timestamp, reverse=True,
         )
+        priority_values = dict(transcript_index.priority_values())
+        for value, label in transcript_index.saved_priority_choices():
+            priority_values.setdefault(value, label)
+        if priority.startswith("value:") and priority[6:] not in priority_values:
+            priority_values[priority[6:]] = f"{priority[6:]} (not currently present)"
         report_groups = (
             ("doctor", "Doctor Actions", "Not completed and the transcript contains Rx or prescription.",
              [record for record in records if record.followup_status != "completed"
@@ -1108,9 +1128,12 @@ def create_app(
         return render_template(
             "reports.html", title=main_title, report_groups=report_groups,
             selected_report=selected_report, calendar_args=_calendar_query_args(),
+            report_filters=report_filters, priority_values=sorted(priority_values.items()),
+            report_tab_args={**_calendar_query_args(), **report_filters},
             report_return_args={
                 "return_report": selected_report,
                 **_call_history_return_args(_calendar_query_args()),
+                **{f"return_{key}": value for key, value in report_filters.items()},
             },
             back_url=url_for("index", **_calendar_query_args()),
             record_dates={
@@ -1425,7 +1448,7 @@ def create_app(
             reprocess_token=_action_token(app, "global", "reprocess"),
             logout_token=_action_token(app, "global", "logout"),
             report_return_args=_report_return_args(),
-            report_calendar_args=_call_history_calendar_args(),
+            report_calendar_args=_report_calendar_args(),
         )
 
     @app.get("/transcript/<record_id>")
@@ -1464,7 +1487,7 @@ def create_app(
             if request.args.get("call_history_phone") else
             _call_history_return_args(call_history_calendar_args),
             report_return_args=_report_return_args(),
-            report_calendar_args=_call_history_calendar_args(),
+            report_calendar_args=_report_calendar_args(),
             message_return=request.args.get("message_return") == "1",
             message_calendar_args={**calendar_args, **_report_return_args()},
         )
@@ -1862,26 +1885,40 @@ def _report_return_args() -> dict[str, str]:
     if report not in ("doctor", "front_desk", "technician"):
         return {}
     args = {"return_report": report, **_call_history_return_args(_call_history_calendar_args())}
+    for key in REPORT_FILTER_KEYS:
+        if f"return_{key}" in request.args:
+            args[f"return_{key}"] = request.args[f"return_{key}"]
     if message := _return_message():
         args["return_message"] = message
     return args
 
 
-def _message_filters() -> tuple[str, str, str, str]:
-    priority = request.args.get("priority", "").strip()
+REPORT_FILTER_KEYS = ("report_priority", "report_date_from", "report_date_to", "report_followup")
+
+
+def _report_calendar_args() -> dict[str, str]:
+    return {
+        **_call_history_calendar_args(),
+        **{key: request.args[f"return_{key}"] for key in REPORT_FILTER_KEYS
+           if f"return_{key}" in request.args},
+    }
+
+
+def _message_filters(prefix: str = "", default_followup: str = "") -> tuple[str, str, str, str]:
+    priority = request.args.get(f"{prefix}priority", "").strip()
     if priority.startswith("value:") and _normalize_priority(priority[6:]):
         priority = "value:" + _normalize_priority(priority[6:])
     elif priority not in ("", "high", "missing"):
         raise ValueError("Invalid priority filter.")
-    date_from = request.args.get("date_from", "").strip()
-    date_to = request.args.get("date_to", "").strip()
+    date_from = request.args.get(f"{prefix}date_from", "").strip()
+    date_to = request.args.get(f"{prefix}date_to", "").strip()
     if date_from:
         _parse_calendar_date(date_from)
     if date_to:
         _parse_calendar_date(date_to)
     if date_from and date_to and date_from > date_to:
         raise ValueError("Start date must not be after end date.")
-    followup_status = request.args.get("followup", "").strip()
+    followup_status = request.args.get(f"{prefix}followup", default_followup).strip()
     if followup_status and followup_status not in FOLLOWUP_STATUSES:
         raise ValueError("Invalid follow-up filter.")
     return priority, date_from, date_to, followup_status
