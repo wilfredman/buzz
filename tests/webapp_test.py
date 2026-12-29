@@ -3763,6 +3763,15 @@ def test_priority_choices_filter_each_value_and_missing_metadata(tmp_path):
     assert b"Priority: Normal" in page
     absent = client.get("/?date=2026-11-05&priority=value:absent").data
     assert b'value="value:absent" checked> absent (not currently present)' in absent
+    expected_order = ["urgent", "high", "medium", "low", "normal",
+                      "absent", "expedited", "unknown", "élevé"]
+    for path, field, legend in (
+        ("/?date=2026-11-05&priority=value:absent", "priority", "Priority type"),
+        ("/reports?report_priority=value:absent", "report_priority", "Priority"),
+    ):
+        page = client.get(path).get_data(as_text=True)
+        panel = re.search(rf"<fieldset><legend>{legend}</legend>(.*?)</fieldset>", page, re.S).group(1)
+        assert re.findall(rf'name="{field}" value="value:([^"]+)"', panel) == expected_order
 
 
 def test_individual_priority_composes_with_filters_and_navigation(tmp_path):

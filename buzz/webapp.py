@@ -150,6 +150,9 @@ FOLLOWUP_LABELS = {
     "technician_required": "Technician Required", "completed": "Completed",
 }
 DEFAULT_PRIORITIES = ("Low", "Normal", "Medium", "High", "Urgent")
+PRIORITY_FILTER_RANK = {
+    value: rank for rank, value in enumerate(("urgent", "high", "medium", "low", "normal"))
+}
 PRIORITY_MANAGEMENT_ENABLED = False
 SOURCE_PRIORITY = (
     "coalesce((SELECT priority FROM followup.priorities "
@@ -160,6 +163,11 @@ EFFECTIVE_PRIORITY = f"effective_priority({SOURCE_PRIORITY})"
 
 def _normalize_priority(value: str | None) -> str:
     return (value or "").strip().casefold()
+
+
+def _priority_filter_sort_key(choice: tuple[str, str]) -> tuple[int, str]:
+    value, _ = choice
+    return PRIORITY_FILTER_RANK.get(value, len(PRIORITY_FILTER_RANK)), value
 
 
 def _is_high_priority(value: str | None) -> bool:
@@ -1468,7 +1476,8 @@ def create_app(
         return render_template(
             "reports.html", title=main_title, report_groups=report_groups,
             selected_report=selected_report, calendar_args=_calendar_query_args(),
-            report_filters=report_filters, priority_values=sorted(priority_values.items()),
+            report_filters=report_filters,
+            priority_values=sorted(priority_values.items(), key=_priority_filter_sort_key),
             followup_labels=followup_labels,
             saved_reports=transcript_index.saved_reports(),
             saved_report_name=saved_report_name,
@@ -1784,12 +1793,10 @@ def create_app(
         filter_priorities = dict(priority_values)
         for value, label in saved_priority_choices:
             filter_priorities.setdefault(value, label)
-        priority_values = sorted(filter_priorities.items())
         for selected in priority:
-            if selected.startswith("value:") and not any(
-                value == selected[6:] for value, _ in priority_values
-            ):
-                priority_values.append((selected[6:], f"{selected[6:]} (not currently present)"))
+            if selected.startswith("value:"):
+                filter_priorities.setdefault(selected[6:], f"{selected[6:]} (not currently present)")
+        priority_values = sorted(filter_priorities.items(), key=_priority_filter_sort_key)
         business_lines = call_history.business_lines()
         return render_template(
             "transcripts.html",
