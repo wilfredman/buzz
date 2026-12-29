@@ -1195,7 +1195,8 @@ def test_action_reports_and_technician_followup(tmp_path):
         "completed": ("", "Rx completed."),
         "tech": ("", "Technician needed for prescription."),
         "plain": ("", "Please call me."),
-        "substring": ("", "prescriptions and forex."),
+        "plural": ("", "We cannot find our latest prescriptions."),
+        "embedded_rx": ("", "Please check the foRX information."),
         "metadata": ("Caller ID: Rx\n", "No matching words."),
     }
     ids = {}
@@ -1220,7 +1221,7 @@ def test_action_reports_and_technician_followup(tmp_path):
         match = re.search(rf'<a href="([^"]+)"[^>]*>{name} \(\d+\)</a>', page)
         assert match is not None
         tabs[name] = html.unescape(match.group(1))
-    assert 'aria-current="page">Doctor Actions (4)</a>' in page
+    assert 'aria-current="page">Doctor Actions (6)</a>' in page
     groups = {}
     for name, tab_url in tabs.items():
         tab_page = client.get(tab_url).get_data(as_text=True)
@@ -1230,10 +1231,19 @@ def test_action_reports_and_technician_followup(tmp_path):
         groups[name] = tab_page.split(f"<h2>{name} (", 1)[1].split("</section>", 1)[0]
     assert client.get("/reports?report=invalid").status_code == 400
     assert {name for name in messages if f">{name}.txt</a>" in groups["Doctor Actions"]} == {
-        "rx", "prescription", "completed", "tech"
+        "rx", "prescription", "completed", "tech", "plural", "embedded_rx"
     }
     assert {name for name in messages if f">{name}.txt</a>" in groups["Front Desk Actions"]} == set(messages)
     assert {name for name in messages if f">{name}.txt</a>" in groups["Technician Actions"]} == {"tech"}
+    default_doctor = client.get("/reports").get_data(as_text=True)
+    assert ">plural.txt</a>" in default_doctor
+    assert ">embedded_rx.txt</a>" in default_doctor
+    assert ">metadata.txt</a>" not in default_doctor
+    filtered_doctor = client.get(
+        "/reports?report_followup=new&report_text=prescription"
+    ).get_data(as_text=True)
+    assert ">plural.txt</a>" in filtered_doctor
+    assert ">embedded_rx.txt</a>" not in filtered_doctor
     assert f'#message-{ids["rx"]}"' in page
     assert f'#message-{ids["tech"]}"' in groups["Technician Actions"]
     assert f'id="message-{ids["tech"]}"' in client.get("/?date=undated").get_data(as_text=True)

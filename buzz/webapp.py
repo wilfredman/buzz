@@ -1464,11 +1464,11 @@ def create_app(
               if (selected_status(record) if explicit_followup else record.followup_status == "new")
               and not contacted_after(record)]),
             ("doctor", "Doctor Actions",
-             ("The transcript contains Rx or prescription." if explicit_followup else
-              "Follow-up status is New and the transcript contains Rx or prescription."),
+             ("The transcript contains Rx or prescription as a substring." if explicit_followup else
+              "Follow-up status is New and the transcript contains Rx or prescription as a substring."),
              [record for record in records
               if (selected_status(record) if explicit_followup else record.followup_status == "new")
-              and re.search(r"\b(?:rx|prescription)\b", record.transcript, re.IGNORECASE)]),
+              and re.search(r"rx|prescription", record.transcript, re.IGNORECASE)]),
             ("technician", "Technician Actions",
              "Follow-up status must be Technician Required; the follow-up selection applies to the other reports.",
              [record for record in records if record.followup_status == "technician_required"]),

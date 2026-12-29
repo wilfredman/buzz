@@ -660,8 +660,8 @@ Open **Reports** beside Insights and select the **Doctor Actions**, **Front Desk
 **Technician Actions** tab to see each list. The default follow-up selection is
 New for Doctor and Front Desk Actions, and Technician Required for Technician
 Actions. Doctor Actions also requires the transcript
-to contain the whole word "Rx" or "prescription" (case-insensitive). A message
-can appear in more than one report.
+to contain "Rx" or "prescription" as a case-insensitive substring, including
+within longer words. A message can appear in more than one report.
 Filter these lists by priority, follow-up status, transcript text, and an inclusive
 date range. Transcript text is a case-insensitive substring match against the
 transcript itself, not its metadata.
