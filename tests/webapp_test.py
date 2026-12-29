@@ -1220,7 +1220,7 @@ def test_action_reports_and_technician_followup(tmp_path):
         match = re.search(rf'<a href="([^"]+)"[^>]*>{name} \(\d+\)</a>', page)
         assert match is not None
         tabs[name] = html.unescape(match.group(1))
-    assert 'aria-current="page">Doctor Actions (3)</a>' in page
+    assert 'aria-current="page">Doctor Actions (4)</a>' in page
     groups = {}
     for name, tab_url in tabs.items():
         tab_page = client.get(tab_url).get_data(as_text=True)
@@ -1230,14 +1230,10 @@ def test_action_reports_and_technician_followup(tmp_path):
         groups[name] = tab_page.split(f"<h2>{name} (", 1)[1].split("</section>", 1)[0]
     assert client.get("/reports?report=invalid").status_code == 400
     assert {name for name in messages if f">{name}.txt</a>" in groups["Doctor Actions"]} == {
-        "rx", "prescription", "tech"
+        "rx", "prescription", "completed", "tech"
     }
-    assert {name for name in messages if f">{name}.txt</a>" in groups["Front Desk Actions"]} == {
-        "rx", "plain", "substring", "metadata"
-    }
-    assert {name for name in messages if f">{name}.txt</a>" in groups["Technician Actions"]} == {
-        "tech"
-    }
+    assert {name for name in messages if f">{name}.txt</a>" in groups["Front Desk Actions"]} == set(messages)
+    assert {name for name in messages if f">{name}.txt</a>" in groups["Technician Actions"]} == set(messages)
     assert f'#message-{ids["rx"]}"' in page
     assert f'#message-{ids["tech"]}"' in groups["Technician Actions"]
     assert f'id="message-{ids["tech"]}"' in client.get("/?date=undated").get_data(as_text=True)
@@ -1256,7 +1252,9 @@ def test_action_reports_and_technician_followup(tmp_path):
         "status": "completed", "followup_token": webapp._action_token(app, ids["tech"], "followup"),
     }).status_code == 302
     restarted = _logged_in(create_app(str(tmp_path), "admin", "secret"))
-    page = restarted.get("/reports?report=technician&report_followup=").get_data(as_text=True)
+    page = restarted.get(
+        "/reports?report=technician&report_followup=technician_required"
+    ).get_data(as_text=True)
     assert "Technician Actions (0)" in page
     assert ">tech.txt</a>" not in page
 
@@ -1395,6 +1393,64 @@ def test_report_filters_compose_and_preserve_context(tmp_path):
         {"report_date_from": "2026-11-08", "report_date_to": "2026-11-07"},
     ):
         assert client.get("/reports", query_string=invalid).status_code == 400
+
+
+def test_report_followup_selection_replaces_action_list_status_rules(tmp_path):
+    app = create_app(str(tmp_path), "admin", "secret")
+    client = _logged_in(app)
+    for name, status, text in (
+        ("new", "new", "Rx"),
+        ("progress", "in_progress", "Rx"),
+        ("completed", "completed", "Rx"),
+        ("plain", "in_progress", "Call back"),
+    ):
+        path = tmp_path / f"{name}.txt"
+        path.write_text(
+            f"Voicemail date: November 05, 2026\nPriority: High\n\nTranscript:\n{text}",
+            encoding="utf-8",
+        )
+        record_id = parse_transcript(path).record_id
+        assert client.post(f"/transcript/{record_id}/followup", data={
+            "status": status, "followup_token": webapp._action_token(app, record_id, "followup"),
+        }).status_code == 302
+
+    default = client.get("/reports").get_data(as_text=True)
+    tab = html.unescape(re.search(
+        r'href="([^"]+)"[^>]*>Technician Actions', default
+    ).group(1))
+    assert "report_followup" not in parse_qs(urlsplit(tab).query, keep_blank_values=True)
+    assert "Technician Actions (0)" in client.get(tab).get_data(as_text=True)
+    detail = html.unescape(re.search(r'href="([^"]+)"[^>]*>new.txt</a>', default).group(1))
+    detail_page = client.get(detail).get_data(as_text=True)
+    back = html.unescape(re.search(r'href="([^"]+)">← Back to reports</a>', detail_page).group(1))
+    assert "report_followup" not in parse_qs(urlsplit(back).query, keep_blank_values=True)
+
+    for report, expected in (
+        ("front_desk", {"progress", "plain"}),
+        ("technician", {"progress", "plain"}),
+        ("doctor", {"progress"}),
+    ):
+        page = client.get("/reports", query_string={
+            "report": report, "report_followup": "in_progress",
+            "report_priority": "value:high", "report_date_from": "2026-11-05",
+            "report_date_to": "2026-11-05",
+        }).get_data(as_text=True)
+        assert {name for name in ("new", "progress", "completed", "plain")
+                if f">{name}.txt</a>" in page} == expected
+
+    all_statuses = client.get(
+        "/reports?report=doctor&report_followup="
+    ).get_data(as_text=True)
+    assert ">completed.txt</a>" in all_statuses
+    assert ">plain.txt</a>" not in all_statuses
+    completed = client.get(
+        "/reports?report=doctor&report_followup=completed"
+    ).get_data(as_text=True)
+    assert ">completed.txt</a>" in completed
+    tab = html.unescape(re.search(
+        r'href="([^"]+)"[^>]*>Front Desk Actions', completed
+    ).group(1))
+    assert ">completed.txt</a>" in client.get(tab).get_data(as_text=True)
 
 
 def test_insights_shows_selected_period_and_preserves_navigation(tmp_path):

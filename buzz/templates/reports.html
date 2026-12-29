@@ -51,7 +51,7 @@
   <main>
     <nav aria-label="Reports navigation"><a href="{{ back_url }}">← Back to messages</a></nav>
     <h1>Reports</h1>
-    <p class="subtitle">Filters narrow each action list's existing rules. A message may appear in more than one report.</p>
+    <p class="subtitle">The selected follow-up status replaces each action list's default status rule. A message may appear in more than one report.</p>
     <form class="filters" method="get" action="{{ url_for('reports') }}">
       <input type="hidden" name="report" value="{{ selected_report }}">
       {% for key, value in calendar_args.items() %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}

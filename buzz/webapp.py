@@ -1103,6 +1103,11 @@ def create_app(
             "report_priority": priority, "report_date_from": date_from,
             "report_date_to": date_to, "report_followup": followup_status,
         }
+        explicit_followup = "report_followup" in request.args
+        report_navigation_filters = {
+            key: value for key, value in report_filters.items()
+            if key != "report_followup" or explicit_followup
+        }
         records = sorted(
             transcript_index.search(
                 "", "", "", priority_only=priority == "high",
@@ -1117,23 +1122,29 @@ def create_app(
         if priority.startswith("value:") and priority[6:] not in priority_values:
             priority_values[priority[6:]] = f"{priority[6:]} (not currently present)"
         report_groups = (
-            ("doctor", "Doctor Actions", "Not completed and the transcript contains Rx or prescription.",
-             [record for record in records if record.followup_status != "completed"
+            ("doctor", "Doctor Actions",
+             ("The transcript contains Rx or prescription." if explicit_followup else
+              "Not completed and the transcript contains Rx or prescription."),
+             [record for record in records if (explicit_followup or record.followup_status != "completed")
               and re.search(r"\b(?:rx|prescription)\b", record.transcript, re.IGNORECASE)]),
-            ("front_desk", "Front Desk Actions", "Follow-up status is New.",
-             [record for record in records if record.followup_status == "new"]),
-            ("technician", "Technician Actions", "Follow-up status is Technician Required.",
-             [record for record in records if record.followup_status == "technician_required"]),
+            ("front_desk", "Front Desk Actions",
+             "Messages matching the selected filters." if explicit_followup else "Follow-up status is New.",
+             [record for record in records if explicit_followup or record.followup_status == "new"]),
+            ("technician", "Technician Actions",
+             ("Messages matching the selected filters." if explicit_followup else
+              "Follow-up status is Technician Required."),
+             [record for record in records
+              if explicit_followup or record.followup_status == "technician_required"]),
         )
         return render_template(
             "reports.html", title=main_title, report_groups=report_groups,
             selected_report=selected_report, calendar_args=_calendar_query_args(),
             report_filters=report_filters, priority_values=sorted(priority_values.items()),
-            report_tab_args={**_calendar_query_args(), **report_filters},
+            report_tab_args={**_calendar_query_args(), **report_navigation_filters},
             report_return_args={
                 "return_report": selected_report,
                 **_call_history_return_args(_calendar_query_args()),
-                **{f"return_{key}": value for key, value in report_filters.items()},
+                **{f"return_{key}": value for key, value in report_navigation_filters.items()},
             },
             back_url=url_for("index", **_calendar_query_args()),
             record_dates={

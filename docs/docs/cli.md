@@ -639,16 +639,17 @@ status change is preserved for the same call, though a newer matching call can
 update a New or In progress message again.
 
 Open **Reports** beside Insights and select the **Doctor Actions**, **Front Desk Actions**, or
-**Technician Actions** tab to see each list. Doctor Actions shows non-completed
-messages whose transcript contains the whole word "Rx" or "prescription"
-(case-insensitive). Front Desk
-Actions shows New messages, and Technician Actions shows messages marked
-Technician Required. A message can appear in more than one report.
+**Technician Actions** tab to see each list. Their default status rules are
+non-completed for Doctor Actions, New for Front Desk Actions, and Technician
+Required for Technician Actions. Doctor Actions also requires the transcript
+to contain the whole word "Rx" or "prescription" (case-insensitive). A message
+can appear in more than one report.
 Filter these lists by priority, follow-up status, and an inclusive date range.
-The default is all priorities and New follow-ups; choose All statuses to see
-each list's full set of actions, including Technician Required. Filters narrow
-the list's existing rules, so some combinations have no matches. With no date
-range, undated messages are included; otherwise dates use voicemail date first,
+The initial selection is all priorities and New follow-ups, so Technician
+Actions is initially empty. Applying a follow-up filter replaces each list's
+default status rule; All statuses includes every status.
+The Doctor Actions transcript keyword rule still applies. With no date range,
+undated messages are included; otherwise dates use voicemail date first,
 then received, email, or source-created date. Use **Print report** for a
 print-friendly report, or **Manage follow-up** to open a message on its calendar day.
 
