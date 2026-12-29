@@ -67,6 +67,7 @@
     <h1>Reports</h1>
     <p class="subtitle">Selected follow-up statuses replace the default status rules for Front Desk and Doctor Actions. Technician Actions always requires Technician Required, regardless of the follow-up selection. A message may appear in more than one report.</p>
     {% for message in get_flashed_messages() %}<p role="status">{{ message }}</p>{% endfor %}
+    {% if report_loaded %}<p role="status">Loaded report "{{ saved_report_name }}" and applied its saved filters.</p>{% endif %}
     <form class="filters" method="get" action="{{ url_for('reports') }}">
       <input type="hidden" name="report" value="{{ selected_report }}">
       {% for key, value in calendar_args.items() %}{% for item in ([value] if value is string else value) %}<input type="hidden" name="{{ key }}" value="{{ item }}">{% endfor %}{% endfor %}

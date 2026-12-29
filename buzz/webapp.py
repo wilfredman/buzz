@@ -1481,6 +1481,7 @@ def create_app(
             followup_labels=followup_labels,
             saved_reports=transcript_index.saved_reports(),
             saved_report_name=saved_report_name,
+            report_loaded=request.args.get("report_loaded") == "1" and bool(saved_report_name),
             save_report_token=_action_token(app, "global", "save-report"),
             delete_report_token=_action_token(app, "global", "delete-report"),
             reception_configured=bool(
@@ -1540,7 +1541,8 @@ def create_app(
             abort(404)
         name, report, filters = saved
         return redirect(url_for(
-            "reports", report=report, saved_report_name=name, **_calendar_query_args(), **filters
+            "reports", report=report, saved_report_name=name, report_loaded="1",
+            **_calendar_query_args(), **filters
         ))
 
     @app.post("/reports/saved/<int:report_id>/delete")

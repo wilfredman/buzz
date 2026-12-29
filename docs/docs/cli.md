@@ -674,7 +674,8 @@ text, and date filters. The follow-up selection is retained for the other report
 Use **Clear filters** to restore the selected report's default filters.
 Name the current report and choose **Save report** to keep its selected tab and
 filters. Multiple named reports can be opened or deleted under **Saved reports**;
-saving an existing name replaces that report's filters.
+opening one immediately applies its saved tab and filters and displays a confirmation.
+Saving an existing name replaces that report's filters.
 The Doctor Actions transcript keyword rule still applies. With no date range,
 undated messages are included; otherwise dates use voicemail date first,
 then received, email, or source-created date. Use **Print report** for a

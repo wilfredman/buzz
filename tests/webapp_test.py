@@ -1832,6 +1832,49 @@ def test_saved_report_presets_survive_restart_and_can_be_replaced_and_deleted(tm
     assert client.get(saved_url).status_code == 404
 
 
+def test_loading_saved_report_applies_filters_and_confirms_selection(tmp_path):
+    app = create_app(str(tmp_path), "admin", "secret")
+    client = _logged_in(app)
+    for name, priority, status, date, text in (
+        ("match", "High", "new", "November 05, 2026", "Rx renewal"),
+        ("wrong_priority", "Normal", "new", "November 05, 2026", "Rx renewal"),
+        ("wrong_status", "High", "completed", "November 05, 2026", "Rx renewal"),
+        ("wrong_date", "High", "new", "October 05, 2026", "Rx renewal"),
+        ("wrong_text", "High", "new", "November 05, 2026", "Rx other"),
+    ):
+        path = tmp_path / f"{name}.txt"
+        path.write_text(
+            f"Voicemail date: {date}\nPriority: {priority}\n\nTranscript:\n{text}",
+            encoding="utf-8",
+        )
+        record_id = parse_transcript(path).record_id
+        assert client.post(f"/transcript/{record_id}/followup", data={
+            "status": status, "followup_token": webapp._action_token(app, record_id, "followup"),
+        }).status_code == 302
+
+    assert client.post("/reports/save", data={
+        "csrf_token": webapp._action_token(app, "global", "save-report"),
+        "saved_report_name": "Review", "report": "front_desk",
+        "report_priority": "value:high", "report_followup": ["", "new"],
+        "report_date_from": "2026-11-01", "report_date_to": "2026-11-30",
+        "report_contacts": "include", "report_text": "renewal",
+    }).status_code == 302
+    page = client.get("/reports").get_data(as_text=True)
+    saved_url = html.unescape(re.search(r'href="([^"]+)">Review</a>', page).group(1))
+    opened = client.get(saved_url, follow_redirects=True).get_data(as_text=True)
+    assert 'Loaded report "Review" and applied its saved filters.' in html.unescape(opened)
+    assert 'aria-current="page">Front Desk Actions (1)</a>' in opened
+    assert 'name="report_priority" value="value:high" checked' in opened
+    assert 'name="report_followup" value="new" checked' in opened
+    assert 'name="report_date_from" value="2026-11-01"' in opened
+    assert 'name="report_date_to" value="2026-11-30"' in opened
+    assert '<option value="include" selected>' in opened
+    assert 'name="report_text" maxlength="1000" value="renewal"' in opened
+    assert ">match.txt</a>" in opened
+    for name in ("wrong_priority", "wrong_status", "wrong_date", "wrong_text"):
+        assert f">{name}.txt</a>" not in opened
+
+
 def test_front_desk_report_excludes_later_reception_contacts(tmp_path):
     app = create_app(str(tmp_path), "admin", "secret")
     client = _logged_in(app)
