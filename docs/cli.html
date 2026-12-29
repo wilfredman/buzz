@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="generator" content="Docusaurus v2.4.1">
 <title data-rh="true">CLI | Buzz</title><meta data-rh="true" name="viewport" content="width=device-width,initial-scale=1"><meta data-rh="true" name="twitter:card" content="summary_large_image"><meta data-rh="true" property="og:image" content="https://chidiwilliams.github.io/buzz/img/favicon.ico"><meta data-rh="true" name="twitter:image" content="https://chidiwilliams.github.io/buzz/img/favicon.ico"><meta data-rh="true" property="og:url" content="https://chidiwilliams.github.io/buzz/docs/cli"><meta data-rh="true" name="docusaurus_locale" content="en"><meta data-rh="true" name="docsearch:language" content="en"><meta data-rh="true" name="docusaurus_version" content="current"><meta data-rh="true" name="docusaurus_tag" content="docs-default-current"><meta data-rh="true" name="docsearch:version" content="current"><meta data-rh="true" name="docsearch:docusaurus_tag" content="docs-default-current"><meta data-rh="true" property="og:title" content="CLI | Buzz"><meta data-rh="true" name="description" content="Commands"><meta data-rh="true" property="og:description" content="Commands"><link data-rh="true" rel="icon" href="/buzz/img/favicon.ico"><link data-rh="true" rel="canonical" href="https://chidiwilliams.github.io/buzz/docs/cli"><link data-rh="true" rel="alternate" href="https://chidiwilliams.github.io/buzz/docs/cli" hreflang="en-US"><link data-rh="true" rel="alternate" href="https://chidiwilliams.github.io/buzz/zh/docs/cli" hreflang="zh-CN"><link data-rh="true" rel="alternate" href="https://chidiwilliams.github.io/buzz/docs/cli" hreflang="x-default"><link rel="stylesheet" href="/buzz/assets/css/styles.5917496c.css">
-<link rel="preload" href="/buzz/assets/js/runtime~main.cb0b480d.js" as="script">
+<link rel="preload" href="/buzz/assets/js/runtime~main.701fd0b2.js" as="script">
 <link rel="preload" href="/buzz/assets/js/main.492a409c.js" as="script">
 </head>
 <body class="navigation-with-keyboard">
@@ -344,18 +344,24 @@ transcript matches remain available. Filename searches ignore source directories
 and Buzz&#x27;s Gmail message ID prefix. A date range or calendar day narrows the
 results; other search and follow-up filters still apply.
 Use <strong>Priority type</strong> to select a value found in the transcripts or defined by
-an operator, or <strong>Not provided</strong> for messages without a priority. Priority
-values are matched case-insensitively. Select a priority and follow-up status
-and click <strong>Filter</strong> to apply them together. <strong>Clear Filters</strong> resets both while
+an operator. Missing priorities are treated as <strong>Normal</strong>. Priority values
+are matched case-insensitively; <strong>Medium</strong> is not highlighted as elevated.
+Select any number of priorities and
+follow-up statuses and click <strong>Filter</strong> to apply them together. Messages match
+any selected value within each group and must match both groups; no selections
+in a group means all values. <strong>Clear Filters</strong> resets both while
 preserving the search, date range, and selected calendar day.
 Text and phone searches combine with these filters.
-Previously defined values remain available even when no message uses them.
-On each message, <strong>Change priority</strong> applies the selected value immediately; select
-<strong>Not provided</strong> to clear it or <strong>Restore original priority</strong> to undo an
-override. The change applies to the web app&#x27;s displays, sorting, and filters
-without changing the transcript file.
+Open <strong>Configure values</strong> beside <strong>Settings</strong> to add and delete priority and
+follow-up values. Built-in follow-up values and the Normal priority are required.
+Deleting a priority changes matching messages to Normal and maps future imports
+and restored originals with that priority to Normal until the priority is added
+again. Custom follow-up values cannot be deleted while used by messages.
+On each message, <strong>Change priority</strong> applies the selected value immediately;
+<strong>Restore original priority</strong> removes the override, subject to the same Normal
+mapping. These changes do not modify transcript files.
 Use <strong>Follow-up</strong> to filter messages by New, In progress, Called Patient,
-Technician Required, or Completed.
+Patient Called Reception, Technician Required, Completed, or a configured value.
 Start or complete follow-up from the message list, or use <strong>Edit follow-up</strong>
 to change the status and save an optional note in a dialog. Follow-up status is
 independent of email priority. On first startup with this feature, existing
@@ -368,20 +374,41 @@ incomplete records can make matches
 misleading. Only caller ID is used, not numbers extracted from the transcript.
 Completed messages are not changed automatically. A later manual
 status change is preserved for the same call, though a newer matching call can
-update a New or In progress message again.</p><p>Open <strong>Reports</strong> beside Insights and select the <strong>Doctor Actions</strong>, <strong>Front Desk Actions</strong>, or
-<strong>Technician Actions</strong> tab to see each list. Their default status rules are
-non-completed for Doctor Actions, New for Front Desk Actions, and Technician
-Required for Technician Actions. Doctor Actions also requires the transcript
+update a New or In progress message again.</p><p>When an imported incoming call from the voicemail caller ID reaches reception
+after the voicemail with a positive duration, Buzz sets New or In progress
+messages to <strong>Patient Called Reception</strong>. Qualifying transfers from the
+autoattendant are included. A later incoming call also replaces Called Patient;
+if both directions are present when a New or In progress message is checked,
+the later call determines the status. Completed and Technician Required are
+preserved, as are manual changes until a newer qualifying call. Configure
+reception and import call records for this to work. Ambiguous routes, voicemail
+legs, zero or unknown durations, and calls in the voicemail&#x27;s recorded minute
+are not treated as qualifying incoming calls. Positive duration and a matching
+number do not prove that the patient spoke to staff.</p><p>Open <strong>Reports</strong> beside Insights and select the <strong>Doctor Actions</strong>, <strong>Front Desk Actions</strong>, or
+<strong>Technician Actions</strong> tab to see each list. The default follow-up selection is
+New for Doctor and Front Desk Actions, and Technician Required for Technician
+Actions. Doctor Actions also requires the transcript
 to contain the whole word &quot;Rx&quot; or &quot;prescription&quot; (case-insensitive). A message
 can appear in more than one report.
 Filter these lists by priority, follow-up status, and an inclusive date range.
-The initial selection is all priorities and New follow-ups, so Technician
-Actions is initially empty. Applying a follow-up filter replaces each list&#x27;s
-default status rule; All statuses includes every status.
+The initial priority selection includes all priorities. Select multiple priorities and follow-up statuses
+to match any selected value within each group; leave a group unchecked to include
+all values. Applying a follow-up filter replaces each list&#x27;s default status rule.
+Use <strong>Clear filters</strong> to restore the selected report&#x27;s default filters.
 The Doctor Actions transcript keyword rule still applies. With no date range,
 undated messages are included; otherwise dates use voicemail date first,
 then received, email, or source-created date. Use <strong>Print report</strong> for a
-print-friendly report, or <strong>Manage follow-up</strong> to open a message on its calendar day.</p><p>For a one-time review, open <strong>Settings → Review follow-ups</strong>. After importing all
+print-friendly report, or <strong>Manage follow-up</strong> to open a message on its calendar day.</p><p>Front Desk Actions excludes messages when imported call records show a later
+positive-duration call between the voicemail&#x27;s caller ID and reception,
+including calls transferred from the autoattendant. Configure the receptionist
+and autoattendant lines in call history and import the relevant records. Choose
+<strong>Include matching messages</strong> to show these messages subject to the other
+filters. This does not change follow-up status, but existing automatic call
+tracking may mark outgoing calls Called Patient; select All statuses to include
+them. Missing caller IDs, timestamps, or uncertain call outcomes do not cause
+exclusion; calls in the voicemail&#x27;s
+recorded minute are not considered later. Shared numbers, incomplete imports,
+and positive call duration do not guarantee that the caller spoke to staff.</p><p>For a one-time review, open <strong>Settings → Review follow-ups</strong>. After importing all
 relevant call records, preview and confirm a reset of Completed messages without a
 later outgoing call with a nonzero duration. Configured fax-line calls do not
 count. Missing caller IDs or timestamps, uncertain call durations, and calls in
@@ -449,7 +476,7 @@ the plaintext JSON files</li><li>Uses the <code>small</code> Whisper model by de
 model and <code>--prompt</code> can guide recognition of names or letter sequences</li><li><code>--model-engine fasterwhisper</code> selects Faster Whisper with CPU int8 inference</li><li>For an existing Gmail message, <code>--reprocess-message-id</code> bypasses the
 processed-message cache and transcribes that exact message ID</li></ul><p>The service account needs Pub/Sub Admin permissions for the one-time setup.
 After setup, the listener can use a narrower Pub/Sub Subscriber role.</p></div></article><nav class="pagination-nav docusaurus-mt-lg" aria-label="Docs pages"><a class="pagination-nav__link pagination-nav__link--prev" href="/buzz/docs/preferences"><div class="pagination-nav__sublabel">Previous</div><div class="pagination-nav__label">Preferences</div></a><a class="pagination-nav__link pagination-nav__link--next" href="/buzz/docs/faq"><div class="pagination-nav__sublabel">Next</div><div class="pagination-nav__label">FAQ</div></a></nav></div></div><div class="col col--3"><div class="tableOfContents_bqdL thin-scrollbar theme-doc-toc-desktop"><ul class="table-of-contents table-of-contents__left-border"><li><a href="#commands" class="table-of-contents__link toc-highlight">Commands</a><ul><li><a href="#add" class="table-of-contents__link toc-highlight"><code>add</code></a></li><li><a href="#back-up-credentials-for-a-windows-installation" class="table-of-contents__link toc-highlight">Back up credentials for a Windows installation</a></li><li><a href="#back-up-and-restore-voicemail-data" class="table-of-contents__link toc-highlight">Back up and restore voicemail data</a></li><li><a href="#gmail" class="table-of-contents__link toc-highlight"><code>gmail</code></a></li><li><a href="#private-transcript-web-app" class="table-of-contents__link toc-highlight">Private transcript web app</a></li><li><a href="#gmail-event-listener-no-polling" class="table-of-contents__link toc-highlight">Gmail event listener (no polling)</a></li></ul></li></ul></div></div></div></div></main></div></div></div>
-<script src="/buzz/assets/js/runtime~main.cb0b480d.js"></script>
+<script src="/buzz/assets/js/runtime~main.701fd0b2.js"></script>
 <script src="/buzz/assets/js/main.492a409c.js"></script>
 </body>
 </html>
