@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 from concurrent.futures import TimeoutError as FutureTimeoutError
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -55,6 +56,76 @@ from buzz.transcriber.transcriber import (
 )
 
 
+class _ProcessedMessageIds:
+    def __init__(self, state_file: Path) -> None:
+        self.path = state_file.with_name(f"{state_file.stem}.processed.sqlite3")
+        legacy = state_file.with_name(f"{state_file.stem}.processed.json")
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with closing(self._connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            if version == 0:
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS processed_messages "
+                    "(message_id TEXT PRIMARY KEY NOT NULL)"
+                )
+                try:
+                    try:
+                        legacy_data = legacy.read_text(encoding="utf-8")
+                    except FileNotFoundError:
+                        legacy_data = None
+                    if legacy_data is not None:
+                        data = json.loads(legacy_data)
+                        if not isinstance(data, dict):
+                            raise ValueError("expected an object")
+                        ids = data.get("message_ids")
+                        if not isinstance(ids, list) or not all(
+                            isinstance(item, str) for item in ids
+                        ):
+                            raise ValueError("message_ids must be a list of strings")
+                        db.executemany(
+                            "INSERT OR IGNORE INTO processed_messages (message_id) VALUES (?)",
+                            ((message_id,) for message_id in ids),
+                        )
+                except OSError as exc:
+                    raise GmailError(
+                        f"Could not read processed Gmail message state: {exc}"
+                    ) from exc
+                except ValueError as exc:
+                    raise GmailError(f"Invalid processed Gmail message state: {exc}") from exc
+                db.execute("PRAGMA user_version = 1")
+            elif version != 1:
+                raise GmailError(f"Unsupported processed Gmail message database version: {version}")
+            else:
+                db.execute("SELECT message_id FROM processed_messages LIMIT 0")
+
+    def _connect(self) -> sqlite3.Connection:
+        return sqlite3.connect(self.path, timeout=30)
+
+    def __contains__(self, message_id: str) -> bool:
+        with closing(self._connect()) as db:
+            return db.execute(
+                "SELECT 1 FROM processed_messages WHERE message_id = ?", (message_id,)
+            ).fetchone() is not None
+
+    def unprocessed(self, message_ids: set[str]) -> set[str]:
+        with closing(self._connect()) as db, db:
+            db.execute("BEGIN")
+            return {
+                message_id for message_id in message_ids
+                if db.execute(
+                    "SELECT 1 FROM processed_messages WHERE message_id = ?", (message_id,)
+                ).fetchone() is None
+            }
+
+    def add(self, message_id: str) -> None:
+        with closing(self._connect()) as db, db:
+            db.execute(
+                "INSERT OR IGNORE INTO processed_messages (message_id) VALUES (?)",
+                (message_id,),
+            )
+
+
 class GmailHistoryProcessor:
     def __init__(
         self,
@@ -73,7 +144,7 @@ class GmailHistoryProcessor:
         self.model_size = model_size
         self.prompt = prompt
         self.model_engine = model_engine
-        self.processed_message_ids = self._read_processed_message_ids()
+        self.processed_message_ids = _ProcessedMessageIds(self.state_file)
         self._lock = threading.Lock()
         self.stop_event = threading.Event()
 
@@ -89,7 +160,7 @@ class GmailHistoryProcessor:
             message_ids = find_recent_voicemail_message_ids(
                 self.service, lookback_days=lookback_days
             )
-            new_message_ids = message_ids - self.processed_message_ids
+            new_message_ids = self.processed_message_ids.unprocessed(message_ids)
             if new_message_ids:
                 self._handle_message_ids(new_message_ids, queue, recovery=True)
 
@@ -130,7 +201,7 @@ class GmailHistoryProcessor:
                     if message_id:
                         message_ids.add(message_id)
 
-            new_message_ids = message_ids - self.processed_message_ids
+            new_message_ids = self.processed_message_ids.unprocessed(message_ids)
             if new_message_ids:
                 self._handle_message_ids(new_message_ids, queue)
 
@@ -146,7 +217,7 @@ class GmailHistoryProcessor:
         latest_message_ids = resolve_latest_message_ids(
             self.service, message_ids
         )
-        latest_message_ids -= self.processed_message_ids
+        latest_message_ids = self.processed_message_ids.unprocessed(latest_message_ids)
         for message_id in sorted(latest_message_ids):
             self._process_message(message_id)
 
@@ -156,7 +227,7 @@ class GmailHistoryProcessor:
         with self._lock:
             latest_message_ids = resolve_latest_message_ids(self.service, {message_id})
             queue.enqueue_messages(
-                latest_message_ids - self.processed_message_ids, urgent=not recovery
+                self.processed_message_ids.unprocessed(latest_message_ids), urgent=not recovery
             )
 
     def _process_message(self, message_id: str) -> None:
@@ -164,11 +235,6 @@ class GmailHistoryProcessor:
             return
         self._transcribe_messages({message_id})
         self.processed_message_ids.add(message_id)
-        try:
-            self._write_processed_message_ids()
-        except OSError:
-            self.processed_message_ids.discard(message_id)
-            raise
 
     def process_queued_message(self, message_id: str) -> None:
         with self._lock:
@@ -185,7 +251,6 @@ class GmailHistoryProcessor:
                     raise GmailError("Gmail message has no audio attachments to reprocess")
                 self._publish_reprocessed_transcripts(replacements, previous)
             self.processed_message_ids.add(message_id)
-            self._write_processed_message_ids()
 
     @staticmethod
     def _transcript_signature(path: Path) -> tuple[int, int, int, int, int]:
@@ -314,33 +379,6 @@ class GmailHistoryProcessor:
             raise GmailError(f"Could not read Gmail history state: {exc}") from exc
         except json.JSONDecodeError as exc:
             raise GmailError(f"Invalid Gmail history state: {exc}") from exc
-
-    def _read_processed_message_ids(self) -> set[str]:
-        processed_file = self.state_file.with_name(
-            f"{self.state_file.stem}.processed.json"
-        )
-        if not processed_file.exists():
-            return set()
-        try:
-            data = json.loads(processed_file.read_text(encoding="utf-8"))
-            return set(data.get("message_ids", []))
-        except OSError as exc:
-            raise GmailError(
-                f"Could not read processed Gmail message state: {exc}"
-            ) from exc
-        except json.JSONDecodeError as exc:
-            raise GmailError(
-                f"Invalid processed Gmail message state: {exc}"
-            ) from exc
-
-    def _write_processed_message_ids(self) -> None:
-        processed_file = self.state_file.with_name(
-            f"{self.state_file.stem}.processed.json"
-        )
-        self._atomic_write_json(
-            processed_file,
-            {"message_ids": sorted(self.processed_message_ids)},
-        )
 
     def _write_history_id(self, history_id: str) -> None:
         self._atomic_write_json(

@@ -442,6 +442,142 @@ def test_history_processor_keeps_failed_message_unprocessed(monkeypatch, tmp_pat
     assert "message-1" not in processor.processed_message_ids
 
 
+def test_processed_ids_migrate_once_and_survive_restart(monkeypatch, tmp_path):
+    state = tmp_path / "history.json"
+    legacy = tmp_path / "history.processed.json"
+    legacy.write_text(json.dumps({"message_ids": ["old-1", "old-2", "old-1"]}), encoding="utf-8")
+    processor = GmailHistoryProcessor(object(), str(state), str(tmp_path), FakeTaskRunner())
+    transcribed = []
+    monkeypatch.setattr(processor, "_transcribe_messages", lambda ids: transcribed.extend(ids))
+
+    processor.process_queued_message("old-1")
+    processor.process_queued_message("new")
+    assert transcribed == ["new"]
+    assert legacy.exists()
+
+    legacy.write_text("{invalid", encoding="utf-8")
+    restarted = GmailHistoryProcessor(object(), str(state), str(tmp_path), FakeTaskRunner())
+    assert all(
+        message_id in restarted.processed_message_ids for message_id in ("old-1", "old-2", "new")
+    )
+    monkeypatch.setattr(
+        restarted, "_transcribe_messages",
+        lambda ids: pytest.fail("A processed message was transcribed again"),
+    )
+    restarted.process_queued_message("new")
+
+
+@pytest.mark.parametrize("invalid", ["{invalid", "{}", '{"message_ids": [null]}'])
+def test_processed_ids_migration_failure_can_be_retried(tmp_path, invalid):
+    state = tmp_path / "history.json"
+    legacy = tmp_path / "history.processed.json"
+    legacy.write_text(invalid, encoding="utf-8")
+    with pytest.raises(GmailError, match="Invalid processed Gmail message state"):
+        GmailHistoryProcessor(object(), str(state), str(tmp_path), FakeTaskRunner())
+
+    legacy.write_text(json.dumps({"message_ids": ["old"]}), encoding="utf-8")
+    processor = GmailHistoryProcessor(object(), str(state), str(tmp_path), FakeTaskRunner())
+    assert "old" in processor.processed_message_ids
+
+
+def test_processed_ids_migration_reports_unreadable_legacy_file(monkeypatch, tmp_path):
+    legacy = tmp_path / "history.processed.json"
+    read_text = Path.read_text
+
+    def fail_read(path, *args, **kwargs):
+        if path == legacy:
+            raise PermissionError("access denied")
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", fail_read)
+    with pytest.raises(GmailError, match="Could not read processed Gmail message state"):
+        GmailHistoryProcessor(
+            object(), str(tmp_path / "history.json"), str(tmp_path), FakeTaskRunner(),
+        )
+
+
+def test_processed_ids_migration_rolls_back_partial_inserts(tmp_path):
+    state = tmp_path / "history.json"
+    legacy = tmp_path / "history.processed.json"
+    legacy.write_text(json.dumps({"message_ids": ["first", "second"]}), encoding="utf-8")
+    database = tmp_path / "history.processed.sqlite3"
+    with sqlite3.connect(database) as db:
+        db.execute("CREATE TABLE processed_messages (message_id TEXT PRIMARY KEY NOT NULL)")
+        db.execute(
+            "CREATE TRIGGER reject_second BEFORE INSERT ON processed_messages "
+            "WHEN NEW.message_id = 'second' BEGIN SELECT RAISE(FAIL, 'storage failure'); END"
+        )
+    with pytest.raises(sqlite3.IntegrityError, match="storage failure"):
+        GmailHistoryProcessor(object(), str(state), str(tmp_path), FakeTaskRunner())
+    with sqlite3.connect(database) as db:
+        assert db.execute("SELECT message_id FROM processed_messages").fetchall() == []
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 0
+        db.execute("DROP TRIGGER reject_second")
+    processor = GmailHistoryProcessor(object(), str(state), str(tmp_path), FakeTaskRunner())
+    assert all(message_id in processor.processed_message_ids for message_id in ("first", "second"))
+
+
+def test_backup_restores_processed_ids(monkeypatch, tmp_path):
+    from buzz.backup import create_backup, restore_backup
+
+    source = tmp_path / "source"
+    source.mkdir()
+    processor = GmailHistoryProcessor(
+        object(), str(source / ".gmail-history.json"), str(source), FakeTaskRunner(),
+    )
+    monkeypatch.setattr(processor, "_transcribe_messages", lambda ids: None)
+    processor.process_queued_message("processed")
+    archive = tmp_path / "backup.zip"
+    create_backup(source, archive)
+    target = tmp_path / "target"
+    restore_backup(archive, target)
+    restored = GmailHistoryProcessor(
+        object(), str(target / ".gmail-history.json"), str(target), FakeTaskRunner(),
+    )
+    assert "processed" in restored.processed_message_ids
+
+
+def test_processed_ids_write_failure_leaves_message_retryable(monkeypatch, tmp_path):
+    state = tmp_path / "history.json"
+    processor = GmailHistoryProcessor(object(), str(state), str(tmp_path), FakeTaskRunner())
+    database = tmp_path / "history.processed.sqlite3"
+    with sqlite3.connect(database) as db:
+        db.execute(
+            "CREATE TRIGGER reject_message BEFORE INSERT ON processed_messages "
+            "BEGIN SELECT RAISE(FAIL, 'storage failure'); END"
+        )
+    transcribed = []
+    monkeypatch.setattr(processor, "_transcribe_messages", lambda ids: transcribed.extend(ids))
+
+    with pytest.raises(sqlite3.IntegrityError, match="storage failure"):
+        processor.process_queued_message("message-1")
+    assert "message-1" not in processor.processed_message_ids
+    with sqlite3.connect(database) as db:
+        db.execute("DROP TRIGGER reject_message")
+    processor.process_queued_message("message-1")
+    assert transcribed == ["message-1", "message-1"]
+    assert "message-1" in processor.processed_message_ids
+
+
+def test_reconciliation_filters_large_candidate_set_using_persisted_ids(monkeypatch, tmp_path):
+    state = tmp_path / "history.json"
+    legacy = tmp_path / "history.processed.json"
+    legacy.write_text(
+        json.dumps({"message_ids": [f"old-{i}" for i in range(1100)]}), encoding="utf-8",
+    )
+    processor = GmailHistoryProcessor(object(), str(state), str(tmp_path), FakeTaskRunner())
+    monkeypatch.setattr(
+        "buzz.gmail_pubsub.find_recent_voicemail_message_ids",
+        lambda *args, **kwargs: {f"old-{i}" for i in range(1100)} | {"new"},
+    )
+    enqueued = []
+    queue = SimpleNamespace(
+        enqueue_resolutions=lambda ids, recovery: enqueued.append((ids, recovery)),
+    )
+    processor.reconcile_recent_voicemails(queue=queue)
+    assert enqueued == [({"new"}, True)]
+
+
 def test_history_processor_recovers_expired_history(monkeypatch, tmp_path):
     state_file = tmp_path / "history.json"
     state_file.write_text(

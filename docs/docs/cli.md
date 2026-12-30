@@ -203,6 +203,10 @@ It may also include unrelated files in that folder. Files outside it, Buzz
 configuration, and credentials are not included. Back up credentials separately
 as described above and note the Google Cloud project ID, website username, topic,
 subscription, and any customized service settings.
+Processed Gmail message IDs are stored in a `.processed.sqlite3` file next to
+the Gmail history state file. Existing `.processed.json` files are imported
+automatically and kept as a backup, but are no longer updated. Older Buzz
+versions cannot see IDs added to the database.
 Absolute source-audio paths recorded in transcripts still point to the original
 computer after restoring to a different folder.
 
