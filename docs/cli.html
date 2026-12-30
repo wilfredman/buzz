@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="generator" content="Docusaurus v2.4.1">
 <title data-rh="true">CLI | Buzz</title><meta data-rh="true" name="viewport" content="width=device-width,initial-scale=1"><meta data-rh="true" name="twitter:card" content="summary_large_image"><meta data-rh="true" property="og:image" content="https://chidiwilliams.github.io/buzz/img/favicon.ico"><meta data-rh="true" name="twitter:image" content="https://chidiwilliams.github.io/buzz/img/favicon.ico"><meta data-rh="true" property="og:url" content="https://chidiwilliams.github.io/buzz/docs/cli"><meta data-rh="true" name="docusaurus_locale" content="en"><meta data-rh="true" name="docsearch:language" content="en"><meta data-rh="true" name="docusaurus_version" content="current"><meta data-rh="true" name="docusaurus_tag" content="docs-default-current"><meta data-rh="true" name="docsearch:version" content="current"><meta data-rh="true" name="docsearch:docusaurus_tag" content="docs-default-current"><meta data-rh="true" property="og:title" content="CLI | Buzz"><meta data-rh="true" name="description" content="Commands"><meta data-rh="true" property="og:description" content="Commands"><link data-rh="true" rel="icon" href="/buzz/img/favicon.ico"><link data-rh="true" rel="canonical" href="https://chidiwilliams.github.io/buzz/docs/cli"><link data-rh="true" rel="alternate" href="https://chidiwilliams.github.io/buzz/docs/cli" hreflang="en-US"><link data-rh="true" rel="alternate" href="https://chidiwilliams.github.io/buzz/zh/docs/cli" hreflang="zh-CN"><link data-rh="true" rel="alternate" href="https://chidiwilliams.github.io/buzz/docs/cli" hreflang="x-default"><link rel="stylesheet" href="/buzz/assets/css/styles.5917496c.css">
-<link rel="preload" href="/buzz/assets/js/runtime~main.e5462a7c.js" as="script">
+<link rel="preload" href="/buzz/assets/js/runtime~main.c6687430.js" as="script">
 <link rel="preload" href="/buzz/assets/js/main.492a409c.js" as="script">
 </head>
 <body class="navigation-with-keyboard">
@@ -108,7 +108,7 @@ modification time otherwise.</p><h3 class="anchor anchorWithStickyNavbar_LWe7" i
 server at Windows sign-in, and can also start Caddy. Its tray menu shows service
 status and opens the website or service logs. It retries exited processes with
 increasing delays and restarts the web server after repeated failed authenticated
-health checks. Its tray menu also shows queued and retrying Gmail jobs. A running
+health checks. Its tray menu also shows queued and failed Gmail jobs. A running
 listener reports whether Gmail watch registration or renewal succeeded, failed,
 or expired. After a valid Pub/Sub notification arrives, it shows the last
 notification time in local time for the current listener run. Receipt confirms
@@ -139,18 +139,22 @@ interrupted. Before uninstalling, stop the services from the tray and remove
 <strong>Buzz Service Supervisor</strong> from the current user&#x27;s Windows startup entries.</p><p>The installer can configure the bundled version directly; the commands above
 are for a source checkout.</p><p>Gmail notifications and reprocess requests are saved in
 <code>.gmail-history.jobs.sqlite3</code> in the transcript folder before they are
-acknowledged or removed. Individual message-resolution jobs are saved before
-advancing the Gmail history checkpoint. New notifications take priority over
+acknowledged or removed. The listener watches for reprocess requests immediately
+and recovers requests left while it was stopped at startup, without polling the
+request folder. If a request cannot be saved, it remains in the folder for
+another request-file change or a listener restart. Individual message-resolution
+jobs are saved before advancing the Gmail history checkpoint. New notifications take priority over
 recovery; recovery resolves one candidate at a time, with regular opportunities
 for both recovery and transcription even when new work keeps arriving.
-Failed jobs retry automatically with increasing delays
-up to five minutes, and interrupted jobs resume after restart. Job errors are
-recorded in the listener log and queue. Keep this database with the existing
+The worker starts queued jobs as soon as it is notified of new work. Failed jobs
+wait until another Gmail notification or a listener restart before retrying;
+interrupted jobs also resume after restart. Job errors are recorded in the
+listener log and queue. Keep this database with the existing
 history and processed-message files when moving the transcript folder.
 The listener spaces Gmail API requests at least one second apart. When Gmail
 reports a rate limit, listener requests pause together for at least one minute,
 with increasing backoff for repeated limits; queued jobs remain saved. The
-supervisor shows a tray warning and job status while quota errors are retrying.
+supervisor shows a tray warning and job status when quota errors occur.
 Other applications and separate Buzz processes are not covered by this
 listener&#x27;s limiter and can still use the same Gmail quota.
 The listener loads its Whisper model in a separate worker at startup and reuses
@@ -404,6 +408,16 @@ Name the current report and choose <strong>Save report</strong> to keep its sele
 filters. Multiple named reports can be opened or deleted under <strong>Load existing reports</strong>;
 opening one immediately applies its saved tab and filters and displays a confirmation.
 Saving an existing name replaces that report&#x27;s filters.
+To keep the displayed message list, enter a result name and choose <strong>Save results</strong>.
+Each saved result has a timestamp and retains its message text, priority, follow-up
+status and note, even if those messages later change or no longer match the report.
+Open it under <strong>Saved results</strong> to review the saved list alongside current values.
+<strong>Manage follow-up</strong> changes the live message. Choose <strong>Save updated results as a new
+snapshot</strong> to retain the same list with current values in a separate timestamped
+copy; the original is unchanged. Messages that are no longer available retain
+their last saved contents in the new copy.
+Saved results contain copies of transcripts and notes: deleting a live transcript
+does not delete those copies. Delete saved results separately when no longer needed.
 The Doctor Actions transcript keyword rule still applies. With no date range,
 undated messages are included; otherwise dates use voicemail date first,
 then received, email, or source-created date. Use <strong>Print report</strong> for a
@@ -427,8 +441,8 @@ not prove a conversation. This does not change future automatic follow-up rules.
 email timestamp is used. Timestamps are compared as displayed, without time
 zone conversion. A voicemail time is only precise to the minute, so calls in
 that same minute are not automatically matched. Messages without a usable
-caller ID or sufficiently precise time are not updated automatically.</p><p>Follow-up statuses, notes, priority overrides, custom priority choices, and saved
-report filters are stored
+caller ID or sufficiently precise time are not updated automatically.</p><p>Follow-up statuses, notes, priority overrides, custom priority choices, saved
+report filters, and saved results are stored
 in <code>.buzz-followup.sqlite3</code> in the
 transcript folder, not in the disposable search index. Back up or move this
 database with the transcripts, stopping the web app first for a consistent
@@ -445,13 +459,22 @@ time by default, using the displayed wall-clock values without assuming a
 voicemail timezone. When the voicemail date or time is unavailable, the
 corresponding received, email, or source time is used; a date without any
 available time sorts at the start of that day. Transcripts without a usable
-date are available under <strong>Undated transcripts</strong>.</p><p>The web app caches transcript contents in a SQLite index under Buzz&#x27;s
+date are available under <strong>Undated transcripts</strong>.</p><p>The message page uses a live connection to check the current view when
+transcripts or follow-ups change. It shows a notice when new messages match;
+choose <strong>Refresh</strong> to update the list. Up to three message pages can receive
+live updates at once. If the connection is unavailable, the page displays a
+warning and reconnects automatically. The <code>--threads</code> setting must be at least
+two; live connections are limited to one fewer than the number of threads so
+that a worker remains available for other requests.</p><p>The web app caches transcript contents in a SQLite index under Buzz&#x27;s
 current-user cache directory, in <code>transcript-indexes</code>. The index contains
 private transcript text and should be protected like the original files.
-Each request checks for new, changed, or deleted TXT files without rereading
-unchanged files. A full recheck runs every five minutes to catch unusual edits
-that preserve file metadata. If necessary, stop the web app and delete its
-index file; Buzz recreates it from the transcripts on the next request.
+Filesystem notifications update the index for new, changed, or deleted TXT files.
+If too many file changes accumulate, Buzz uses a full recheck rather than
+retaining an unbounded list of paths. A full recheck also runs on the first request
+after five minutes to recover missed notifications and catch unusual edits that
+preserve file metadata. If the watcher stops, Buzz logs the problem and checks the
+folder on requests. If necessary, stop the web app and delete its index file;
+Buzz recreates it from the transcripts at startup.
 Calendar dates and record IDs are indexed; arbitrary substring searches still
 scan the cached text.</p><p>For Gmail listener transcripts with a message ID and source filename, use
 <strong>Download to play</strong> in the message list or <strong>Download to play original
@@ -486,7 +509,7 @@ the plaintext JSON files</li><li>Uses the <code>small</code> Whisper model by de
 model and <code>--prompt</code> can guide recognition of names or letter sequences</li><li><code>--model-engine fasterwhisper</code> selects Faster Whisper with CPU int8 inference</li><li>For an existing Gmail message, <code>--reprocess-message-id</code> bypasses the
 processed-message cache and transcribes that exact message ID</li></ul><p>The service account needs Pub/Sub Admin permissions for the one-time setup.
 After setup, the listener can use a narrower Pub/Sub Subscriber role.</p></div></article><nav class="pagination-nav docusaurus-mt-lg" aria-label="Docs pages"><a class="pagination-nav__link pagination-nav__link--prev" href="/buzz/docs/preferences"><div class="pagination-nav__sublabel">Previous</div><div class="pagination-nav__label">Preferences</div></a><a class="pagination-nav__link pagination-nav__link--next" href="/buzz/docs/faq"><div class="pagination-nav__sublabel">Next</div><div class="pagination-nav__label">FAQ</div></a></nav></div></div><div class="col col--3"><div class="tableOfContents_bqdL thin-scrollbar theme-doc-toc-desktop"><ul class="table-of-contents table-of-contents__left-border"><li><a href="#commands" class="table-of-contents__link toc-highlight">Commands</a><ul><li><a href="#add" class="table-of-contents__link toc-highlight"><code>add</code></a></li><li><a href="#back-up-credentials-for-a-windows-installation" class="table-of-contents__link toc-highlight">Back up credentials for a Windows installation</a></li><li><a href="#back-up-and-restore-voicemail-data" class="table-of-contents__link toc-highlight">Back up and restore voicemail data</a></li><li><a href="#gmail" class="table-of-contents__link toc-highlight"><code>gmail</code></a></li><li><a href="#private-transcript-web-app" class="table-of-contents__link toc-highlight">Private transcript web app</a></li><li><a href="#gmail-event-listener-no-polling" class="table-of-contents__link toc-highlight">Gmail event listener (no polling)</a></li></ul></li></ul></div></div></div></div></main></div></div></div>
-<script src="/buzz/assets/js/runtime~main.e5462a7c.js"></script>
+<script src="/buzz/assets/js/runtime~main.c6687430.js"></script>
 <script src="/buzz/assets/js/main.492a409c.js"></script>
 </body>
 </html>
