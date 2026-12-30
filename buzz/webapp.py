@@ -1833,7 +1833,7 @@ def create_app(
             message_filter_args={**filter_args, **_report_return_args()},
             call_history_return_args=_call_history_return_args({
                 **_calendar_query_args(), "date": date, "month": month,
-            }),
+            }, _report_return_args()),
             total=total,
             call_history_numbers={
                 record.record_id: _call_history_number(record, business_lines)
@@ -1897,7 +1897,7 @@ def create_app(
             calendar_args=calendar_args,
             call_history_return_args=_call_history_navigation_args(call_history_calendar_args)
             if request.args.get("call_history_phone") else
-            _call_history_return_args(call_history_calendar_args),
+            _call_history_return_args(call_history_calendar_args, _report_return_args()),
             report_return_args=_report_return_args(),
             report_calendar_args=_report_calendar_args(),
             message_return=request.args.get("message_return") == "1",
@@ -1944,6 +1944,7 @@ def create_app(
             phone_error=phone_error,
             call_sort_order=call_sort_order,
             calendar_args=calendar_args,
+            message_return_args={**calendar_args, **_call_history_report_args()},
             call_history_return_args=_call_history_navigation_args(calendar_args),
             return_message=_return_message(),
             business_lines=business_lines,
@@ -2293,8 +2294,26 @@ def _call_history_calendar_args() -> dict[str, str | list[str]]:
 
 def _call_history_return_args(
     calendar_args: dict[str, str | list[str]],
+    report_args: dict[str, str | list[str]] | None = None,
 ) -> dict[str, str | list[str]]:
-    return {f"return_{key}": value for key, value in calendar_args.items()}
+    return {
+        **{f"return_{key}": value for key, value in calendar_args.items()},
+        **{f"report_context_{key}": value for key, value in (report_args or {}).items()},
+    }
+
+
+def _call_history_report_args() -> dict[str, str | list[str]]:
+    if request.args.get("report_context_return_report") not in ("doctor", "front_desk", "technician"):
+        return {}
+    keys = (
+        "return_report", "return_message",
+        *(f"return_{key}" for key in CALENDAR_QUERY_KEYS),
+        *(f"return_{key}" for key in REPORT_FILTER_KEYS),
+    )
+    return {
+        key: _query_arg(f"report_context_{key}")
+        for key in keys if f"report_context_{key}" in request.args
+    }
 
 
 def _return_message() -> str:
@@ -2305,7 +2324,7 @@ def _return_message() -> str:
 def _call_history_navigation_args(
     calendar_args: dict[str, str | list[str]],
 ) -> dict[str, str | list[str]]:
-    args = _call_history_return_args(calendar_args)
+    args = _call_history_return_args(calendar_args, _call_history_report_args())
     if message := _return_message():
         args["return_message"] = message
     return args

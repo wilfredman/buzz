@@ -30,7 +30,7 @@
   </style>
 </head>
 <body>
-  <p><a href="{{ url_for('index', _anchor='message-' ~ return_message if return_message else none, **calendar_args) }}">← Back to transcripts</a></p>
+  <p><a href="{{ url_for('index', _anchor='message-' ~ return_message if return_message else none, **message_return_args) }}">← Back to transcripts</a></p>
   <h1>Call history</h1>
   {% for message in get_flashed_messages() %}<p role="status">{{ message }}</p>{% endfor %}
   <section>

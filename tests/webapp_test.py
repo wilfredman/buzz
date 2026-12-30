@@ -1372,6 +1372,79 @@ def test_report_header_link_preserves_context_after_transcript_detail(tmp_path):
     assert f'id="message-{record.record_id}"' in returned
 
 
+@pytest.mark.parametrize("entry", ["header", "message"])
+def test_report_context_survives_call_history(tmp_path, entry):
+    path = tmp_path / "message.txt"
+    path.write_text(
+        "Voicemail date: November 05, 2026\nCaller ID: 4165550101\n\n"
+        "Transcript:\nPrescription refill.", encoding="utf-8",
+    )
+    record = parse_transcript(path)
+    CallHistory(str(tmp_path)).save_business_lines({"Autoattendant": "9055550100"})
+    app = create_app(str(tmp_path), "admin", "secret")
+    client = _logged_in(app)
+    client.post(f"/transcript/{record.record_id}/followup", data={
+        "status": "called_patient",
+        "followup_token": webapp._action_token(app, record.record_id, "followup"),
+    })
+    filters = {
+        "report": "doctor", "date": "2026-10-01", "sort": "oldest",
+        "report_followup": ["called_patient", "in_progress"],
+        "report_text": "prescription", "report_date_from": "2026-11-01",
+        "report_date_to": "2026-11-30",
+    }
+
+    def link(page, pattern):
+        match = re.search(pattern, page)
+        assert match is not None
+        return html.unescape(match.group(1))
+
+    report = client.get("/reports", query_string=filters).get_data(as_text=True)
+    messages = client.get(link(
+        report, r'href="([^"]+)"[^>]*>Manage follow-up</a>'
+    )).get_data(as_text=True)
+    history_pattern = (
+        r'href="([^"]+)">Call history</a>' if entry == "header" else
+        r'href="([^"]+)"\s+aria-label="View call history for Caller ID"'
+    )
+    history = client.get(link(messages, history_pattern)).get_data(as_text=True)
+    search_form = re.search(r'<form method="get" action="([^"]+)">(.*?)</form>', history, re.S)
+    assert search_form is not None
+    fields = [
+        (key, html.unescape(value)) for key, value in re.findall(
+            r'<input type="hidden" name="([^"]+)" value="([^"]*)">', search_form.group(2)
+        ) if key != "call_sort"
+    ]
+    history = client.get(
+        html.unescape(search_form.group(1)),
+        query_string=[*fields, ("phone", "4165550101"), ("call_sort", "oldest")],
+    ).get_data(as_text=True)
+    detail = client.get(link(history, r'href="([^"]+)">View transcript</a>')).get_data(as_text=True)
+    history = client.get(link(
+        detail, r'href="([^"]+)">← Back to call history</a>'
+    )).get_data(as_text=True)
+    business_url = link(history, r'<form method="post" action="([^"]+/business-lines[^"]*)">')
+    updated = client.post(business_url, data={
+        "csrf_token": webapp._action_token(app, "global", "business-lines"),
+        "Autoattendant": "9055550100",
+    })
+    assert updated.status_code == 302
+    history = client.get(updated.location).get_data(as_text=True)
+    messages = client.get(link(
+        history, r'href="([^"]+)">← Back to transcripts</a>'
+    )).get_data(as_text=True)
+    report_url = urlsplit(link(messages, r'href="([^"]+)">← Back to reports</a>'))
+    assert report_url.path == "/reports"
+    assert parse_qs(report_url.query, keep_blank_values=True) == {
+        key: value if isinstance(value, list) else [value]
+        for key, value in filters.items()
+    }
+    assert report_url.fragment == f"message-{record.record_id}"
+    returned = client.get(report_url.geturl()).get_data(as_text=True)
+    assert 'aria-current="page">Doctor Actions (1)</a>' in returned
+    assert f'id="message-{record.record_id}"' in returned
+
+
 def test_report_filters_compose_and_preserve_context(tmp_path):
     app = create_app(str(tmp_path), "admin", "secret")
     client = _logged_in(app)
