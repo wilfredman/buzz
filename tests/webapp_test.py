@@ -1927,6 +1927,172 @@ def test_report_transcript_filter_and_technician_status_are_preserved(tmp_path):
         assert "Technician Actions (1)" in filtered
 
 
+def test_saved_report_results_keep_membership_and_live_updates(tmp_path):
+    path = tmp_path / "message.txt"
+    path.write_text(
+        "Voicemail date: November 05, 2026\nCaller ID: 4165550101\nPriority: High\n\n"
+        "Transcript:\nRx refill.", encoding="utf-8",
+    )
+    (tmp_path / "other.txt").write_text(
+        "Voicemail date: November 05, 2026\n\nTranscript:\nNot a prescription.",
+        encoding="utf-8",
+    )
+    record = parse_transcript(path)
+    CallHistory(str(tmp_path)).save_business_lines({"Autoattendant": "9055550100"})
+    app = create_app(str(tmp_path), "admin", "secret")
+    client = _logged_in(app)
+    followup_token = webapp._action_token(app, record.record_id, "followup")
+    client.post(f"/transcript/{record.record_id}/followup", data={
+        "status": "new", "followup_token": followup_token,
+    })
+    report = client.get(
+        "/reports?report=doctor&report_followup=new&report_text=refill&date=2026-10-01"
+    ).get_data(as_text=True)
+    form = re.search(
+        r'<form class="save-result" method="post" action="([^"]+)">(.*?)</form>', report, re.S
+    )
+    assert form is not None
+    ids = re.findall(r'name="record_id" value="([^"]+)"', form.group(2))
+    assert ids == [record.record_id]
+    save_url = html.unescape(form.group(1))
+    token = webapp._action_token(app, "global", "save-report-result")
+    payload = {
+        "csrf_token": token, "result_name": "Morning", "report": "doctor", "record_id": ids,
+    }
+    assert client.post(save_url, data={**payload, "csrf_token": "wrong"}).status_code == 400
+    assert client.post(save_url, data={**payload, "result_name": ""}).status_code == 400
+    assert client.post(save_url, data={**payload, "record_id": ["0" * 16]}).status_code == 409
+    response = client.post(save_url, data=payload)
+    assert response.status_code == 302
+    original_url = response.location
+    original = client.get(original_url).get_data(as_text=True)
+    assert re.search(r"Morning — \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d", original)
+    assert "Saved priority: High" in original and "Saved follow-up: New" in original
+    assert "Rx refill." in original and "other.txt" not in original
+
+    def link(page, label):
+        match = re.search(rf'href="([^"]+)"[^>]*>{re.escape(label)}</a>', page)
+        assert match is not None
+        return html.unescape(match.group(1))
+
+    messages = client.get(link(original, "Manage follow-up")).get_data(as_text=True)
+    caller_messages = client.get(link(messages, "View caller's messages")).get_data(as_text=True)
+    messages = client.get(link(caller_messages, "Back to calendar")).get_data(as_text=True)
+    history = client.get(link(messages, "Call history")).get_data(as_text=True)
+    messages = client.get(link(history, "← Back to transcripts")).get_data(as_text=True)
+    assert urlsplit(link(messages, "← Back to reports")).path == urlsplit(original_url).path
+    followup_url = html.unescape(re.search(
+        r'<form method="post" action="([^"]+/followup[^"]*)">', messages
+    ).group(1))
+    response = client.post(followup_url, data={
+        "status": "completed", "note": "Reviewed", "followup_token": followup_token,
+    })
+    messages = client.get(response.location).get_data(as_text=True)
+    priority_url = html.unescape(re.search(
+        r'<form class="priority-editor" method="post" action="([^"]+)"', messages
+    ).group(1))
+    response = client.post(priority_url, data={
+        "priority_token": webapp._action_token(app, record.record_id, "priority"),
+        "return_to": "index", "action": "save", "priority_choice": "value:Low",
+    })
+    messages = client.get(response.location).get_data(as_text=True)
+    restored_url = link(messages, "← Back to reports")
+    assert urlsplit(restored_url).path == urlsplit(original_url).path
+    assert urlsplit(restored_url).fragment == f"message-{record.record_id}"
+    original = client.get(restored_url).get_data(as_text=True)
+    report_back = urlsplit(link(original, "← Back to reports"))
+    assert report_back.path == "/reports"
+    assert parse_qs(report_back.query)["report_followup"] == ["new"]
+    assert parse_qs(report_back.query)["report_text"] == ["refill"]
+    assert parse_qs(report_back.query)["date"] == ["2026-10-01"]
+    assert "Saved priority: High" in original and "Saved follow-up: New" in original
+    assert "Current priority: Low" in original and "Current follow-up: Completed" in original
+    assert "No messages match this report." in client.get(
+        "/reports?report=doctor&report_followup=new&report_text=refill"
+    ).get_data(as_text=True)
+
+    update_url = html.unescape(re.search(
+        r'<form method="post" action="([^"]+/update[^"]*)">', original
+    ).group(1))
+    updated = client.post(update_url, data={"csrf_token": token})
+    assert updated.status_code == 302 and updated.location != original_url
+    updated_url = updated.location
+    version = client.get(updated_url).get_data(as_text=True)
+    assert "Saved priority: Low" in version and "Saved follow-up: Completed" in version
+    assert "Saved follow-up note: Reviewed" in version and "Rx refill." in version
+    assert "Saved follow-up: New" in client.get(original_url).get_data(as_text=True)
+
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+    page = client.get("/reports").get_data(as_text=True)
+    assert "Saved results (2)" in page
+    assert "Saved follow-up: New" in client.get(original_url).get_data(as_text=True)
+    assert "Saved follow-up: Completed" in client.get(updated_url).get_data(as_text=True)
+    path.unlink()
+    unavailable = client.get(updated_url).get_data(as_text=True)
+    assert "live message is no longer available" in unavailable and "Rx refill." in unavailable
+    update_url = html.unescape(re.search(
+        r'<form method="post" action="([^"]+/update[^"]*)">', unavailable
+    ).group(1))
+    token = webapp._action_token(client.application, "global", "save-report-result")
+    new_version = client.post(update_url, data={"csrf_token": token})
+    assert "Rx refill." in client.get(new_version.location).get_data(as_text=True)
+    result_id = urlsplit(original_url).path.rsplit("/", 1)[-1]
+    delete_url = f"/reports/results/{result_id}/delete"
+    assert client.post(delete_url, data={"csrf_token": "wrong"}).status_code == 400
+    delete_token = webapp._action_token(client.application, "global", "delete-report-result")
+    assert client.post(delete_url, data={"csrf_token": delete_token}).status_code == 302
+    assert client.get(original_url).status_code == 404
+    assert "Saved follow-up: Completed" in client.get(updated_url).get_data(as_text=True)
+
+
+def test_saved_report_results_support_empty_lists_and_validate_ids(tmp_path):
+    app = create_app(str(tmp_path), "admin", "secret")
+    client = _logged_in(app)
+    token = webapp._action_token(app, "global", "save-report-result")
+    payload = {"csrf_token": token, "result_name": "Empty", "report": "doctor"}
+    assert app.test_client().post("/reports/results", data=payload).status_code == 302
+    for invalid_ids in (["bad"], ["0" * 16, "0" * 16]):
+        assert client.post("/reports/results", data={
+            **payload, "record_id": invalid_ids,
+        }).status_code == 400
+    response = client.post("/reports/results", data=payload)
+    assert response.status_code == 302
+    page = client.get(response.location).get_data(as_text=True)
+    assert "No messages were in this saved result." in page
+    update_url = html.unescape(re.search(
+        r'<form method="post" action="([^"]+/update[^"]*)">', page
+    ).group(1))
+    assert client.post(update_url, data={"csrf_token": "wrong"}).status_code == 400
+    version = client.post(update_url, data={"csrf_token": token})
+    assert version.status_code == 302
+    assert "No messages were in this saved result." in client.get(version.location).get_data(as_text=True)
+    assert client.get("/reports/results/999999").status_code == 404
+
+
+def test_saved_report_results_accept_large_message_lists(tmp_path):
+    for index in range(650):
+        (tmp_path / f"message-{index:04}.txt").write_text(
+            "\nTranscript:\nRx refill.", encoding="utf-8",
+        )
+    app = create_app(str(tmp_path), "admin", "secret")
+    client = _logged_in(app)
+    page = client.get("/reports?report=doctor&report_followup=").get_data(as_text=True)
+    form = re.search(
+        r'<form class="save-result" method="post" action="([^"]+)">(.*?)</form>', page, re.S
+    )
+    assert form is not None
+    ids = re.findall(r'name="record_id" value="([^"]+)"', form.group(2))
+    assert len(ids) == 650
+    response = client.post(html.unescape(form.group(1)), data={
+        "csrf_token": webapp._action_token(app, "global", "save-report-result"),
+        "result_name": "Large", "report": "doctor", "record_id": ids,
+    })
+    assert response.status_code == 302
+    saved = client.get(response.location).get_data(as_text=True)
+    assert "650 messages" in saved
+    assert saved.count('class="message"') == 650
+
+
 def test_saved_report_presets_survive_restart_and_can_be_replaced_and_deleted(tmp_path):
     (tmp_path / "message.txt").write_text(
         "Voicemail date: November 05, 2026\nPriority: High\n\nTranscript:\nRx renewal",

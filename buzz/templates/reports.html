@@ -55,7 +55,7 @@
     @media print {
       :root, html[data-theme="dark"] { color-scheme: light; --background: #fff; --panel: #fff; --border: #777; --text: #000; --muted: #333; --link: #000; }
       main { max-width: none; padding: 0; }
-      nav, .filters, .saved-reports, .print-button, .manage-followup { display: none; }
+      nav, .filters, .saved-reports, .print-button, .manage-followup, .save-result { display: none; }
       .report { border: 0; padding: 0; }
       .message { break-inside: avoid; }
     }
@@ -125,6 +125,20 @@
         {% else %}<li>No saved reports.</li>{% endfor %}
       </ul>
     </details>
+    <details class="saved-reports">
+      <summary>Saved results ({{ saved_results|length }})</summary>
+      <p class="description">Each result is a separate, timestamped copy of the message list and its contents.</p>
+      <ul class="saved-report-list">
+        {% for result_id, name, saved_at in saved_results %}
+        <li><a href="{{ url_for('report_result', result_id=result_id, report=selected_report, **report_tab_args) }}">{{ name }} — {{ saved_at }}</a>
+          <form method="post" action="{{ url_for('delete_report_result', result_id=result_id, **calendar_args) }}" onsubmit="return confirm('Delete this saved result?');">
+            <input type="hidden" name="csrf_token" value="{{ delete_result_token }}">
+            <button type="submit" aria-label="Delete saved result {{ name }} {{ saved_at }}">Delete</button>
+          </form>
+        </li>
+        {% else %}<li>No saved results.</li>{% endfor %}
+      </ul>
+    </details>
     <nav class="report-tabs" aria-label="Action reports">
       {% for key, name, description, records in report_groups %}
       <a href="{{ url_for('reports', report=key, **report_tab_args) }}"{% if key == selected_report %} aria-current="page"{% endif %}>{{ name }} ({{ records|length }})</a>
@@ -134,6 +148,14 @@
     <section class="report">
       <h2>{{ name }} ({{ records|length }})</h2>
       <p class="description">{{ description }}</p>
+      <form class="save-result" method="post" action="{{ url_for('save_report_result', report=selected_report, **report_tab_args) }}">
+        <input type="hidden" name="csrf_token" value="{{ save_result_token }}">
+        <input type="hidden" name="report" value="{{ key }}">
+        {% for record in records %}<input type="hidden" name="record_id" value="{{ record.record_id }}">{% endfor %}
+        <label>Result name <input type="text" name="result_name" maxlength="100" value="{{ saved_report_name }}" required></label>
+        <button type="submit">Save results</button>
+      </form>
+      <p class="description">Saves the displayed message list, not changes to filters that have not been applied.</p>
       {% if key == 'front_desk' %}
       <p class="description">Reception contacts: {{ 'Included' if report_filters.report_contacts == 'include' else 'Excluded' }}. Matching uses caller ID and imported calls with positive duration after the voicemail. Shared numbers, incomplete imports, and call durations can be misleading.</p>
       {% if report_filters.report_contacts == 'exclude' and not reception_configured %}<p class="description">Configure a receptionist line in call history to match reception calls.</p>{% endif %}

@@ -478,6 +478,12 @@ class TranscriptIndex:
                                 report TEXT NOT NULL, filters TEXT NOT NULL
                             )"""
                         )
+                        db.execute(
+                            """CREATE TABLE IF NOT EXISTS followup.report_results (
+                                id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL,
+                                report TEXT NOT NULL, saved_at TEXT NOT NULL, records TEXT NOT NULL
+                            )"""
+                        )
                         retired = {
                             row[0] for row in db.execute(
                                 "SELECT normalized FROM followup.retired_priorities"
@@ -915,6 +921,22 @@ class TranscriptIndex:
             records = self._records(db, "record_id = ?", [record_id])
             return records[0] if records else None
 
+    @classmethod
+    def _records_by_id(
+        cls, db: sqlite3.Connection, record_ids: Sequence[str],
+    ) -> dict[str, TranscriptRecord]:
+        records = {}
+        for start in range(0, len(record_ids), 500):
+            batch = record_ids[start:start + 500]
+            placeholders = ", ".join("?" for _ in batch)
+            for record in cls._records(db, f"record_id IN ({placeholders})", batch):
+                records[record.record_id] = record
+        return records
+
+    def records_by_id(self, record_ids: Sequence[str]) -> dict[str, TranscriptRecord]:
+        with self._snapshot() as db:
+            return self._records_by_id(db, record_ids)
+
     def direct_phone_records(self, number: str) -> list[TranscriptRecord]:
         with self._snapshot() as db:
             db.create_function("call_history_phone", 1, phone_number)
@@ -1049,6 +1071,66 @@ class TranscriptIndex:
         with self._snapshot() as db:
             return bool(db.execute(
                 "DELETE FROM followup.saved_reports WHERE id = ?", (report_id,)
+            ).rowcount)
+
+    def report_results(self) -> list[tuple[int, str, str]]:
+        with self._snapshot() as db:
+            return db.execute(
+                "SELECT id, name, saved_at FROM followup.report_results ORDER BY id DESC"
+            ).fetchall()
+
+    def report_result(self, result_id: int) -> tuple[str, str, str, list[dict[str, Any]]] | None:
+        with self._snapshot() as db:
+            row = db.execute(
+                "SELECT name, report, saved_at, records FROM followup.report_results WHERE id = ?",
+                (result_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return row[0], row[1], row[2], json.loads(row[3])
+
+    def save_report_result(
+        self, name: str, report: str, record_ids: list[str],
+        previous: list[dict[str, Any]] | None = None,
+    ) -> int:
+        with self._snapshot() as db:
+            current = self._records_by_id(db, record_ids)
+            old = {item["record_id"]: item for item in previous or []}
+            if any(record_id not in current and record_id not in old for record_id in record_ids):
+                raise ValueError("A message is no longer available. Reload the report and try again.")
+            labels = {
+                **FOLLOWUP_LABELS,
+                **dict(db.execute("SELECT status, label FROM followup.followup_choices")),
+            }
+            records = []
+            for record_id in record_ids:
+                record = current.get(record_id)
+                if record is None:
+                    records.append(old[record_id])
+                else:
+                    item = {
+                        key: getattr(record, key) for key in (
+                            "record_id", "filename", "voicemail_date", "received_date",
+                            "email_date", "source_created", "caller_name", "caller_id",
+                            "extracted_phone", "voicemail_priority", "followup_status",
+                            "followup_note", "transcript",
+                        )
+                    }
+                    item["followup_label"] = labels.get(record.followup_status, record.followup_status)
+                    records.append(item)
+            saved_at = datetime.datetime.now().astimezone().isoformat(timespec="microseconds")
+            cursor = db.execute(
+                "INSERT INTO followup.report_results (name, report, saved_at, records) "
+                "VALUES (?, ?, ?, ?)",
+                (name, report, saved_at, json.dumps(records, ensure_ascii=False)),
+            )
+            assert cursor.lastrowid is not None
+            return cursor.lastrowid
+
+    def delete_report_result(self, result_id: int) -> bool:
+        with self._snapshot() as db:
+            return bool(db.execute(
+                "DELETE FROM followup.report_results WHERE id = ?", (result_id,)
             ).rowcount)
 
     def add_followup_choice(self, label: str) -> bool:
@@ -1202,6 +1284,9 @@ def create_app(
     def require_login() -> Response | None:
         if request.endpoint == "import_calls":
             request.max_content_length = 64 * 1024 * 1024
+        elif request.endpoint == "save_report_result":
+            request.max_content_length = 4 * 1024 * 1024
+            request.max_form_memory_size = 4 * 1024 * 1024
         if request.endpoint in {"login", "static"}:
             return None
         if request.endpoint == "health" and health_token:
@@ -1480,10 +1565,13 @@ def create_app(
             priority_values=sorted(priority_values.items(), key=_priority_filter_sort_key),
             followup_labels=followup_labels,
             saved_reports=transcript_index.saved_reports(),
+            saved_results=transcript_index.report_results(),
             saved_report_name=saved_report_name,
             report_loaded=request.args.get("report_loaded") == "1" and bool(saved_report_name),
             save_report_token=_action_token(app, "global", "save-report"),
             delete_report_token=_action_token(app, "global", "delete-report"),
+            save_result_token=_action_token(app, "global", "save-report-result"),
+            delete_result_token=_action_token(app, "global", "delete-report-result"),
             reception_configured=bool(
                 call_history.business_lines().get("Receptionist")
                 or call_history.historical_business_line()
@@ -1553,6 +1641,78 @@ def create_app(
         if not transcript_index.delete_saved_report(report_id):
             abort(404)
         flash("Saved report deleted.")
+        return redirect(url_for("reports", **_calendar_query_args()))
+
+    @app.post("/reports/results")
+    def save_report_result():
+        expected = _action_token(app, "global", "save-report-result")
+        if not hmac.compare_digest(request.form.get("csrf_token", "").encode(), expected.encode()):
+            abort(400)
+        name = request.form.get("result_name", "").strip()
+        report = request.form.get("report", "")
+        record_ids = request.form.getlist("record_id")
+        if not name or len(name) > 100 or any(char in name for char in "\0\r\n"):
+            return Response("Enter a result name of at most 100 characters.", status=400)
+        if report not in ("doctor", "front_desk", "technician"):
+            return Response("Invalid report.", status=400)
+        if len(set(record_ids)) != len(record_ids) or any(
+            not re.fullmatch(r"[0-9a-f]{16}", record_id) for record_id in record_ids
+        ):
+            return Response("Invalid result messages.", status=400)
+        try:
+            result_id = transcript_index.save_report_result(name, report, record_ids)
+        except ValueError as exc:
+            return Response(str(exc), status=409)
+        return redirect(url_for("report_result", result_id=result_id, **_report_page_args(report)))
+
+    @app.get("/reports/results/<int:result_id>")
+    def report_result(result_id: int):
+        result = transcript_index.report_result(result_id)
+        if result is None:
+            return abort(404)
+        name, report, saved_at, records = result
+        current = transcript_index.records_by_id([item["record_id"] for item in records])
+        report_page_args = _report_page_args(report)
+        return render_template(
+            "report_result.html", result_id=result_id, name=name, report=report,
+            saved_at=saved_at, records=records, current=current,
+            followup_labels=transcript_index.followup_labels(),
+            report_page_args=report_page_args,
+            report_return_args={
+                "return_report": report_page_args["report"], "return_snapshot": str(result_id),
+                **_call_history_return_args(_calendar_query_args()),
+                **{f"return_{key}": report_page_args[key] for key in REPORT_FILTER_KEYS
+                   if key in report_page_args},
+            },
+            record_dates={
+                record_id: day.isoformat() if day else "undated"
+                for record_id, record in current.items() for day in [_record_date(record)]
+            },
+            save_result_token=_action_token(app, "global", "save-report-result"),
+        )
+
+    @app.post("/reports/results/<int:result_id>/update")
+    def update_report_result(result_id: int):
+        expected = _action_token(app, "global", "save-report-result")
+        if not hmac.compare_digest(request.form.get("csrf_token", "").encode(), expected.encode()):
+            abort(400)
+        result = transcript_index.report_result(result_id)
+        if result is None:
+            return abort(404)
+        name, report, _, records = result
+        new_id = transcript_index.save_report_result(
+            name, report, [item["record_id"] for item in records], records,
+        )
+        return redirect(url_for("report_result", result_id=new_id, **_report_page_args(report)))
+
+    @app.post("/reports/results/<int:result_id>/delete")
+    def delete_report_result(result_id: int):
+        expected = _action_token(app, "global", "delete-report-result")
+        if not hmac.compare_digest(request.form.get("csrf_token", "").encode(), expected.encode()):
+            abort(400)
+        if not transcript_index.delete_report_result(result_id):
+            abort(404)
+        flash("Saved result deleted.")
         return redirect(url_for("reports", **_calendar_query_args()))
 
     @app.get("/insights")
@@ -2306,7 +2466,7 @@ def _call_history_report_args() -> dict[str, str | list[str]]:
     if request.args.get("report_context_return_report") not in ("doctor", "front_desk", "technician"):
         return {}
     keys = (
-        "return_report", "return_message",
+        "return_report", "return_message", "return_snapshot",
         *(f"return_{key}" for key in CALENDAR_QUERY_KEYS),
         *(f"return_{key}" for key in REPORT_FILTER_KEYS),
     )
@@ -2335,6 +2495,9 @@ def _report_return_args() -> dict[str, str | list[str]]:
     if report not in ("doctor", "front_desk", "technician"):
         return {}
     args = {"return_report": report, **_call_history_return_args(_call_history_calendar_args())}
+    snapshot = request.args.get("return_snapshot", "")
+    if re.fullmatch(r"[1-9][0-9]{0,18}", snapshot):
+        args["return_snapshot"] = snapshot
     for key in REPORT_FILTER_KEYS:
         if f"return_{key}" in request.args:
             args[f"return_{key}"] = _query_arg(f"return_{key}")
@@ -2347,6 +2510,16 @@ REPORT_FILTER_KEYS = (
     "report_priority", "report_date_from", "report_date_to", "report_followup", "report_contacts",
     "report_text", "saved_report_name",
 )
+
+
+def _report_page_args(default_report: str) -> dict[str, str | list[str]]:
+    report = request.args.get("report", default_report)
+    if report not in ("doctor", "front_desk", "technician"):
+        abort(400, description="Invalid report.")
+    return {
+        "report": report, **_calendar_query_args(),
+        **{key: _query_arg(key) for key in REPORT_FILTER_KEYS if key in request.args},
+    }
 
 
 def _report_calendar_args() -> dict[str, str | list[str]]:

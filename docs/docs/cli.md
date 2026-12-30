@@ -676,6 +676,16 @@ Name the current report and choose **Save report** to keep its selected tab and
 filters. Multiple named reports can be opened or deleted under **Load existing reports**;
 opening one immediately applies its saved tab and filters and displays a confirmation.
 Saving an existing name replaces that report's filters.
+To keep the displayed message list, enter a result name and choose **Save results**.
+Each saved result has a timestamp and retains its message text, priority, follow-up
+status and note, even if those messages later change or no longer match the report.
+Open it under **Saved results** to review the saved list alongside current values.
+**Manage follow-up** changes the live message. Choose **Save updated results as a new
+snapshot** to retain the same list with current values in a separate timestamped
+copy; the original is unchanged. Messages that are no longer available retain
+their last saved contents in the new copy.
+Saved results contain copies of transcripts and notes: deleting a live transcript
+does not delete those copies. Delete saved results separately when no longer needed.
 The Doctor Actions transcript keyword rule still applies. With no date range,
 undated messages are included; otherwise dates use voicemail date first,
 then received, email, or source-created date. Use **Print report** for a
@@ -707,8 +717,8 @@ zone conversion. A voicemail time is only precise to the minute, so calls in
 that same minute are not automatically matched. Messages without a usable
 caller ID or sufficiently precise time are not updated automatically.
 
-Follow-up statuses, notes, priority overrides, custom priority choices, and saved
-report filters are stored
+Follow-up statuses, notes, priority overrides, custom priority choices, saved
+report filters, and saved results are stored
 in `.buzz-followup.sqlite3` in the
 transcript folder, not in the disposable search index. Back up or move this
 database with the transcripts, stopping the web app first for a consistent

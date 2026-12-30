@@ -562,7 +562,11 @@
 <body>
   <div class="page-shell">
     {% if report_return_args %}
+    {% if report_return_args.get('return_snapshot') %}
+    {% set reports_url = url_for('report_result', result_id=report_return_args['return_snapshot'], report=report_return_args['return_report'], _anchor='message-' ~ report_return_args['return_message'] if report_return_args.get('return_message') else none, **report_calendar_args) %}
+    {% else %}
     {% set reports_url = url_for('reports', report=report_return_args['return_report'], _anchor='message-' ~ report_return_args['return_message'] if report_return_args.get('return_message') else none, **report_calendar_args) %}
+    {% endif %}
     {% else %}
     {% set reports_url = url_for('reports', date=date, month=month, q=query, phone=phone, gmail_id=gmail_id, sort=sort_order, **filter_args) %}
     {% endif %}

@@ -32,7 +32,11 @@
   {% if call_history_phone %}
   <p><a href="{{ url_for('calls', phone=call_history_phone, call_sort=call_history_sort, _anchor='message-' ~ record.record_id, **call_history_return_args) }}">← Back to call history</a></p>
   {% elif report_return_args and not message_return %}
+  {% if report_return_args.get('return_snapshot') %}
+  <p><a href="{{ url_for('report_result', result_id=report_return_args['return_snapshot'], report=report_return_args['return_report'], _anchor='message-' ~ record.record_id, **report_calendar_args) }}">← Back to reports</a></p>
+  {% else %}
   <p><a href="{{ url_for('reports', report=report_return_args['return_report'], _anchor='message-' ~ record.record_id, **report_calendar_args) }}">← Back to reports</a></p>
+  {% endif %}
   {% else %}
   <p><a href="{{ url_for('index', _anchor='message-' ~ record.record_id if message_return else none, **message_calendar_args) }}">← Back to transcripts</a></p>
   {% endif %}

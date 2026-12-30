@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ name }} — {{ saved_at }}</title>
+  <script>
+    if (localStorage.getItem("buzz-web-theme") === "light") {
+      document.documentElement.dataset.theme = "light";
+    }
+  </script>
+  <style>
+    :root { color-scheme: light; background: #f1f7f8; color: #203348; font-family: system-ui, sans-serif; }
+    body { margin: 2rem auto; max-width: 1400px; padding: 0 1rem; }
+    a { color: #167b7e; }
+    .message { border: 1px solid #b9cdcf; border-radius: .6rem; padding: 1rem; margin: 1rem 0; background: #fff; }
+    .transcript { white-space: pre-wrap; overflow-wrap: anywhere; }
+    button { font: inherit; padding: .5rem; cursor: pointer; }
+    html[data-theme="dark"] { color-scheme: dark; background: #101b26; color: #dce8ed; }
+    html[data-theme="dark"] a { color: #75d1c9; }
+    html[data-theme="dark"] .message { background: #172833; border-color: #314652; }
+    @media print { nav, form, .manage-followup { display: none; } .message { break-inside: avoid; } }
+  </style>
+</head>
+<body>
+  <nav><a href="{{ url_for('reports', **report_page_args) }}">← Back to reports</a></nav>
+  <h1>{{ name }} — {{ saved_at }}</h1>
+  <p>Saved {{ report|replace('_', ' ')|title }} results: {{ records|length }} messages.
+    The saved text and values do not change; current values come from the live messages.</p>
+  <form method="post" action="{{ url_for('update_report_result', result_id=result_id, **report_page_args) }}">
+    <input type="hidden" name="csrf_token" value="{{ save_result_token }}">
+    <button type="submit">Save updated results as a new snapshot</button>
+  </form>
+  {% for saved in records %}
+  {% set record = current.get(saved.record_id) %}
+  <article class="message" id="message-{{ saved.record_id }}">
+    <h2>{{ saved.filename }}</h2>
+    <p>Saved voicemail date: {{ saved.voicemail_date or saved.received_date or saved.email_date or saved.source_created or "Not provided" }}
+      · Caller: {{ saved.caller_name or saved.caller_id or "Not provided" }}
+      · Phone: {{ saved.extracted_phone or saved.caller_id or "Not provided" }}</p>
+    <p>Saved priority: {{ saved.voicemail_priority or "Not provided" }} · Saved follow-up: {{ saved.followup_label }}</p>
+    {% if saved.followup_note %}<p>Saved follow-up note: {{ saved.followup_note }}</p>{% endif %}
+    <p class="transcript">{{ saved.transcript }}</p>
+    {% if record %}
+    <p>Current priority: {{ record.voicemail_priority or "Not provided" }} · Current follow-up: {{ followup_labels.get(record.followup_status, record.followup_status) }}</p>
+    <a class="manage-followup" href="{{ url_for('index', date=record_dates[record.record_id], return_message=record.record_id, _anchor='message-' ~ record.record_id, **report_return_args) }}" data-nav-record="{{ record.record_id }}">Manage follow-up</a>
+    {% else %}
+    <p>The live message is no longer available. Its saved contents are retained here.</p>
+    {% endif %}
+  </article>
+  {% else %}
+  <p>No messages were in this saved result.</p>
+  {% endfor %}
+  {% include "_navigation_scroll.html" %}
+</body>
+</html>
