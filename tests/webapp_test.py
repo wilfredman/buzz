@@ -5080,6 +5080,141 @@ def test_index_reuses_unchanged_files_and_tracks_changes(tmp_path, monkeypatch):
     assert len(reads) == 3
 
 
+def test_message_requests_check_transcript_folder_once(tmp_path, monkeypatch):
+    transcript = tmp_path / "voicemail.txt"
+    transcript.write_text(
+        "Voicemail date: November 05, 2026\n\nTranscript:\nFirst message.",
+        encoding="utf-8",
+    )
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+    original_paths = webapp.transcript_paths
+    checks = []
+
+    def track_paths(directory):
+        checks.append(directory)
+        return original_paths(directory)
+
+    monkeypatch.setattr(webapp, "transcript_paths", track_paths)
+    with client.application.app_context():
+        page = client.get("/?date=2026-11-05")
+        assert b"First message." in page.data
+        assert len(checks) == 1
+
+        transcript.write_text(
+            "Voicemail date: November 05, 2026\n\nTranscript:\nUpdated message.",
+            encoding="utf-8",
+        )
+        page = client.get("/?date=2026-11-05")
+        assert b"Updated message." in page.data
+        assert len(checks) == 2
+
+        transcript.unlink()
+        page = client.get("/?date=2026-11-05")
+        assert b"Updated message." not in page.data
+        assert len(checks) == 3
+
+
+def test_failed_snapshot_retries_refresh_in_same_request(tmp_path, monkeypatch):
+    (tmp_path / "voicemail.txt").write_text("Message", encoding="utf-8")
+    index = webapp.TranscriptIndex(str(tmp_path))
+    app = create_app(str(tmp_path), "admin", "secret")
+    original_refresh = index._refresh
+    checks = []
+
+    def track_refresh(db, full_scan):
+        checks.append(full_scan)
+        original_refresh(db, full_scan)
+
+    monkeypatch.setattr(index, "_refresh", track_refresh)
+    with app.test_request_context():
+        with pytest.raises(ValueError, match="abort transaction"):
+            with index._snapshot():
+                raise ValueError("abort transaction")
+        assert index.count() == 1
+        assert checks == [True, True]
+
+
+def test_live_message_events_detect_files_and_followup_changes(tmp_path):
+    transcript = tmp_path / "existing.txt"
+    transcript.write_text("Transcript:\nExisting message.", encoding="utf-8")
+    app = create_app(str(tmp_path), "admin", "secret")
+    client = _logged_in(app)
+    events = app.extensions["transcript_events"]
+    response = client.get("/api/message-events", buffered=False)
+    try:
+        assert response.status_code == 200
+        assert response.mimetype == "text/event-stream"
+        assert next(response.response) == b"data: changed\n\n"
+        record_id = parse_transcript(transcript).record_id
+        assert client.post(f"/transcript/{record_id}/followup", data={
+            "status": "in_progress", "note": "",
+            "followup_token": webapp._action_token(app, record_id, "followup"),
+        }).status_code == 302
+        assert next(response.response) == b"data: changed\n\n"
+
+        revision = events.revision
+        (tmp_path / "voicemail.txt").write_text("Transcript:\nNew message.", encoding="utf-8")
+        assert events.wait(revision, 5) != revision
+        assert next(response.response) == b"data: changed\n\n"
+    finally:
+        response.close()
+        events.close()
+
+
+def test_live_message_events_ignore_staging_and_other_files(tmp_path):
+    from watchdog.events import DirModifiedEvent, FileCreatedEvent, FileMovedEvent
+
+    events = webapp.TranscriptEvents(str(tmp_path), 3)
+    staged = tmp_path / ".buzz-gmail-reprocess-pending" / "message.txt"
+    events.on_any_event(FileCreatedEvent(str(staged)))
+    events.on_any_event(FileCreatedEvent(str(tmp_path / "other.sqlite3")))
+    events.on_any_event(DirModifiedEvent(str(tmp_path)))
+    assert events.revision == 0
+
+    events.on_any_event(FileMovedEvent(str(staged), str(tmp_path / "message.txt")))
+    assert events.revision == 1
+
+
+def test_live_message_events_require_auth_and_limit_connections(tmp_path):
+    app = create_app(str(tmp_path), "admin", "secret", max_live_pages=3)
+    assert app.test_client().get("/api/message-events").status_code == 401
+    client = _logged_in(app)
+    events = app.extensions["transcript_events"]
+    responses = []
+    try:
+        for _ in range(3):
+            response = client.get("/api/message-events", buffered=False)
+            responses.append(response)
+            assert response.status_code == 200
+        assert client.get("/api/message-events").status_code == 503
+        assert client.get("/health").status_code == 200
+        responses.pop().close()
+        replacement = client.get("/api/message-events", buffered=False)
+        responses.append(replacement)
+        assert replacement.status_code == 200
+    finally:
+        for response in responses:
+            response.close()
+        events.close()
+
+
+def test_live_message_events_end_after_logout(tmp_path):
+    app = create_app(str(tmp_path), "admin", "secret")
+    client = _logged_in(app)
+    events = app.extensions["transcript_events"]
+    response = client.get("/api/message-events", buffered=False)
+    try:
+        assert next(response.response) == b"data: changed\n\n"
+        assert client.post("/logout", data={
+            "csrf_token": webapp._action_token(app, "global", "logout"),
+        }).status_code == 302
+        events.publish()
+        assert next(response.response, None) is None
+    finally:
+        response.close()
+        events.close()
+
+
 def test_index_detects_backfilled_caller_id_with_preserved_mtime(tmp_path, monkeypatch):
     from buzz.gmail_priority import backfill_caller_ids
 
@@ -5479,7 +5614,8 @@ def test_calendar_defaults_to_today_and_groups_selected_day(tmp_path):
     assert b'<details class="reprocess-panel">' in response.data
     assert b'data-record-id="' in response.data
     assert b'id="new-message-notice"' in response.data
-    assert b'window.setInterval(checkForNewMessages, 30000)' in response.data
+    assert b'new EventSource("/api/message-events")' in response.data
+    assert b'window.setInterval(checkForNewMessages, 30000)' not in response.data
     assert b"if (!playing)" not in response.data
     assert b">Search</button>" in response.data
     assert b"Search selected day" not in response.data

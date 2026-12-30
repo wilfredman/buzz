@@ -853,7 +853,20 @@
     );
     let newMessageCount = 0;
     let checking = false;
+    let checkPending = false;
     let checkFailed = false;
+    let connectionFailed = false;
+    let messageNoticeText = "";
+    let updateTimer;
+    let retryTimer;
+    let retryDelay = 1000;
+
+    function updateNoticeText() {
+      const warning = connectionFailed
+        ? "Live message updates are unavailable. Reconnecting…"
+        : checkFailed ? "Could not check for new messages." : "";
+      noticeText.textContent = [messageNoticeText, warning].filter(Boolean).join(" ");
+    }
 
     document.querySelectorAll("[data-open-dialog]").forEach(button => {
       button.addEventListener("click", () => document.getElementById(button.dataset.openDialog).showModal());
@@ -886,7 +899,10 @@
     });
 
     async function checkForNewMessages() {
-      if (checking || document.visibilityState === "hidden") return;
+      if (checking) {
+        checkPending = true;
+        return;
+      }
       checking = true;
       try {
         const response = await fetch(window.location.href, { cache: "no-store" });
@@ -904,35 +920,69 @@
             received += 1;
           }
         });
+        clearTimeout(retryTimer);
+        retryTimer = undefined;
+        retryDelay = 1000;
+        checkFailed = false;
         if (received) {
           newMessageCount += received;
           {% if followup_status %}
-          noticeText.textContent = newMessageCount === 1
+          messageNoticeText = newMessageCount === 1
             ? "A message now matches this follow-up filter."
             : `${newMessageCount} messages now match this follow-up filter.`;
           {% else %}
-          noticeText.textContent = newMessageCount === 1
+          messageNoticeText = newMessageCount === 1
             ? "A new message has arrived."
             : `${newMessageCount} new messages have arrived.`;
           {% endif %}
           notice.hidden = false;
-        } else if (checkFailed && newMessageCount === 0) {
+        } else if (!connectionFailed && newMessageCount === 0) {
           notice.hidden = true;
         }
-        checkFailed = false;
+        updateNoticeText();
       } catch (error) {
         console.error("Could not check for new messages.", error);
-        if (!checkFailed && newMessageCount === 0) {
-          noticeText.textContent = "Could not check for new messages.";
-          notice.hidden = false;
-        }
         checkFailed = true;
+        updateNoticeText();
+        notice.hidden = false;
+        if (retryTimer === undefined) {
+          retryTimer = setTimeout(() => {
+            retryTimer = undefined;
+            checkForNewMessages();
+          }, retryDelay);
+          retryDelay = Math.min(retryDelay * 2, 30000);
+        }
       } finally {
         checking = false;
+        if (checkPending) {
+          checkPending = false;
+          checkForNewMessages();
+        }
       }
     }
 
-    window.setInterval(checkForNewMessages, 30000);
+    function connectMessageUpdates() {
+      const updates = new EventSource({{ url_for('message_events')|tojson }});
+      updates.onmessage = () => {
+        clearTimeout(updateTimer);
+        updateTimer = setTimeout(checkForNewMessages, 250);
+      };
+      updates.onopen = () => {
+        connectionFailed = false;
+        updateNoticeText();
+        if (!checkFailed && newMessageCount === 0) notice.hidden = true;
+      };
+      updates.onerror = () => {
+        console.error("Live message updates disconnected.");
+        connectionFailed = true;
+        updateNoticeText();
+        notice.hidden = false;
+        if (updates.readyState === EventSource.CLOSED) {
+          setTimeout(connectMessageUpdates, 3000);
+        }
+      };
+    }
+    connectMessageUpdates();
   </script>
   {% include "_navigation_scroll.html" %}
 </body>

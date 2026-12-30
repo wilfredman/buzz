@@ -26,8 +26,8 @@ from pathlib import Path
 from typing import Any
 
 from flask import (
-    Flask, Response, abort, flash, jsonify, redirect, render_template, request, send_file,
-    session, url_for,
+    Flask, Response, abort, flash, has_request_context, jsonify, redirect, render_template,
+    request, send_file, session, url_for,
 )
 from platformdirs import user_cache_dir
 from waitress import serve
@@ -45,6 +45,7 @@ from buzz.store.keyring_store import get_secret
 from buzz.transcript_text import (
     extract_voicemail_names, parse_transcript_text, transcript_paths,
 )
+from buzz.transcript_events import TranscriptEvents
 from buzz.transcriber.transcriber import SUPPORTED_EXTENSIONS
 
 
@@ -369,7 +370,12 @@ class TranscriptIndex:
         with self.lock:
             if not self.root.is_dir():
                 raise WebAppError(f"Transcript directory does not exist: {self.root}")
-            full_scan = (
+            refreshed_indexes = (
+                request.environ.setdefault("buzz.refreshed_transcript_indexes", set())
+                if has_request_context() else None
+            )
+            refresh_needed = refreshed_indexes is None or self not in refreshed_indexes
+            full_scan = refresh_needed and (
                 not self.last_full_scan
                 or time.monotonic() - self.last_full_scan >= self.FULL_RESCAN_SECONDS
             )
@@ -498,7 +504,8 @@ class TranscriptIndex:
                         db.execute(
                             "CREATE TABLE IF NOT EXISTS followup.settings (key TEXT PRIMARY KEY)"
                         )
-                        self._refresh(db, full_scan)
+                        if refresh_needed:
+                            self._refresh(db, full_scan)
                         if not db.execute(
                             "SELECT 1 FROM followup.settings WHERE key = 'initialized'"
                         ).fetchone():
@@ -512,6 +519,8 @@ class TranscriptIndex:
                         yield db
                 if full_scan:
                     self.last_full_scan = time.monotonic()
+                if refreshed_indexes is not None:
+                    refreshed_indexes.add(self)
             except (OSError, sqlite3.Error) as exc:
                 raise WebAppError(f"Could not update transcript index: {exc}") from exc
 
@@ -1237,6 +1246,7 @@ def create_app(
     source_directory: str | None = None,
     health_token: str = "",
     title: str | None = None,
+    max_live_pages: int = 3,
 ) -> Flask:
     if not username or not password:
         raise WebAppError(
@@ -1262,6 +1272,8 @@ def create_app(
     transcript_index = TranscriptIndex(transcript_directory)
     transcript_index.count()
     call_history = CallHistory(transcript_directory)
+    transcript_events = TranscriptEvents(transcript_directory, max_live_pages)
+    app.extensions["transcript_events"] = transcript_events
     backup_locations = BackupLocations()
     auth_lock = threading.Lock()
     failed_attempts: deque[float] = deque()
@@ -1301,7 +1313,46 @@ def create_app(
 
     @app.after_request
     def protect_private_responses(response: Response) -> Response:
+        if request.method == "POST" and response.status_code < 400 and request.endpoint in {
+            "filter_values", "reset_completed_followups", "import_calls", "update_business_lines",
+            "update_priority", "add_priority_choice", "remove_priority_choice", "update_followup",
+            "delete_transcript",
+        }:
+            transcript_events.publish()
         response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.get("/api/message-events")
+    def message_events():
+        subscription = transcript_events.subscribe()
+        if subscription is None:
+            return Response("Too many live message pages", status=503)
+        client, revision = subscription
+        token = session.get("auth_id")
+
+        def stream():
+            nonlocal revision
+            try:
+                yield "data: changed\n\n"
+                while True:
+                    next_revision = transcript_events.wait(revision, 15)
+                    with auth_lock:
+                        if active_sessions.get(token, 0) <= time.monotonic():
+                            return
+                    if not transcript_events.is_running():
+                        app.logger.error("Transcript filesystem watcher stopped unexpectedly")
+                        return
+                    if next_revision != revision:
+                        revision = next_revision
+                        yield "data: changed\n\n"
+                    else:
+                        yield ": keepalive\n\n"
+            finally:
+                transcript_events.unsubscribe(client)
+
+        response = Response(stream(), mimetype="text/event-stream")
+        response.headers["X-Accel-Buffering"] = "no"
+        response.call_on_close(lambda: transcript_events.unsubscribe(client))
         return response
 
     @app.route("/login", methods=["GET", "POST"])
@@ -2951,17 +3002,21 @@ def run_web_app(argv: list[str]) -> int:
             source_directory=args.source_directory,
             health_token=os.environ.get("BUZZ_WEB_HEALTH_TOKEN", ""),
             title=args.title,
+            max_live_pages=max(0, min(3, args.threads - 1)),
         )
-        if args.debug:
-            app.run(host=args.host, port=args.port, debug=True)
-        else:
-            serve(
-                app,
-                host=args.host,
-                port=args.port,
-                threads=args.threads,
-                url_scheme="http",
-            )
+        try:
+            if args.debug:
+                app.run(host=args.host, port=args.port, debug=True)
+            else:
+                serve(
+                    app,
+                    host=args.host,
+                    port=args.port,
+                    threads=args.threads,
+                    url_scheme="http",
+                )
+        finally:
+            app.extensions["transcript_events"].close()
     except (WebAppError, OSError) as exc:
         logging.exception("Transcript web server failed")
         print(f"Error: {exc}")

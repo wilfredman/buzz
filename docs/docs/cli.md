@@ -739,12 +739,20 @@ corresponding received, email, or source time is used; a date without any
 available time sorts at the start of that day. Transcripts without a usable
 date are available under **Undated transcripts**.
 
+The message page uses a live connection to check the current view when
+transcripts or follow-ups change. It shows a notice when new messages match;
+choose **Refresh** to update the list. Up to three message pages can receive
+live updates at once. If the connection is unavailable, the page displays a
+warning and reconnects automatically. The `--threads` setting must be at least
+two; live connections are limited to one fewer than the number of threads so
+that a worker remains available for other requests.
+
 The web app caches transcript contents in a SQLite index under Buzz's
 current-user cache directory, in `transcript-indexes`. The index contains
 private transcript text and should be protected like the original files.
-Each request checks for new, changed, or deleted TXT files without rereading
-unchanged files. A full recheck runs every five minutes to catch unusual edits
-that preserve file metadata. If necessary, stop the web app and delete its
+Each request checks for new, changed, or deleted TXT files at most once without
+rereading unchanged files. A full recheck runs every five minutes to catch unusual
+edits that preserve file metadata. If necessary, stop the web app and delete its
 index file; Buzz recreates it from the transcripts on the next request.
 Calendar dates and record IDs are indexed; arbitrary substring searches still
 scan the cached text.
