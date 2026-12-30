@@ -10,6 +10,7 @@ import shutil
 import sqlite3
 import wave
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -2836,6 +2837,38 @@ def test_call_history_reports_unavailable_audio_probe(tmp_path, monkeypatch, cap
     assert "Could not read voicemail recording duration" in caplog.text
 
 
+def test_duration_batch_caches_local_audio_and_isolates_missing_recordings(tmp_path, monkeypatch):
+    audio = tmp_path / "voicemail.wav"
+    audio.write_bytes(b"recording")
+    transcript = tmp_path / "message.txt"
+    transcript.write_text(f"Source file: {audio}\n\nTranscript:\nMessage.", encoding="utf-8")
+    record_id = parse_transcript(transcript).record_id
+    missing_id = "0" * 16
+    probes = []
+
+    def probe(path):
+        probes.append(path)
+        return "00:00:02"
+
+    monkeypatch.setattr(webapp, "_recording_duration", probe)
+    app = create_app(str(tmp_path), "admin", "secret")
+    assert app.test_client().get("/api/transcript-durations").status_code == 401
+    client = _logged_in(app)
+    query = [("record_id", record_id), ("record_id", missing_id)]
+    assert client.get("/api/transcript-durations", query_string=query).json == {
+        record_id: "00:00:02", missing_id: None,
+    }
+    assert client.get(f"/transcript/{record_id}/duration").json == {"duration": "00:00:02"}
+    assert len(probes) == 1
+    audio.write_bytes(b"a different recording")
+    assert client.get("/api/transcript-durations", query_string=query).json[record_id] == "00:00:02"
+    assert len(probes) == 2
+    assert client.get("/api/transcript-durations?record_id=invalid").status_code == 400
+    assert client.get(
+        "/api/transcript-durations", query_string=[("record_id", record_id)] * 26,
+    ).status_code == 400
+
+
 @pytest.mark.parametrize("sort_order", ["newest", "oldest"])
 def test_transcript_returns_to_originating_call_history(tmp_path, sort_order):
     (tmp_path / "message.txt").write_text(
@@ -3376,7 +3409,21 @@ def test_health_token_does_not_grant_transcript_access(tmp_path):
     headers = {"X-Buzz-Health-Token": "test-token"}
     assert client.get("/health").status_code == 401
     assert client.get("/health", headers=headers).status_code == 200
+    assert client.get("/health/live").status_code == 401
+    assert client.get("/health/live", headers=headers).get_json() == {"status": "ok"}
     assert client.get("/api/transcripts", headers=headers).status_code == 401
+
+
+def test_lightweight_health_does_not_access_transcript_index(tmp_path, monkeypatch):
+    client = create_app(str(tmp_path), "admin", "secret", health_token="test-token").test_client()
+
+    def fail(*args):
+        raise AssertionError("liveness must not scan transcripts")
+
+    monkeypatch.setattr(webapp.TranscriptIndex, "count", fail)
+    assert client.get("/health/live", headers={"X-Buzz-Health-Token": "test-token"}).json == {
+        "status": "ok",
+    }
 
 
 def test_session_expires(tmp_path, monkeypatch):
@@ -5080,7 +5127,7 @@ def test_index_reuses_unchanged_files_and_tracks_changes(tmp_path, monkeypatch):
     assert len(reads) == 3
 
 
-def test_message_requests_check_transcript_folder_once(tmp_path, monkeypatch):
+def test_message_requests_refresh_changed_files_without_folder_scans(tmp_path, monkeypatch):
     transcript = tmp_path / "voicemail.txt"
     transcript.write_text(
         "Voicemail date: November 05, 2026\n\nTranscript:\nFirst message.",
@@ -5095,23 +5142,164 @@ def test_message_requests_check_transcript_folder_once(tmp_path, monkeypatch):
         return original_paths(directory)
 
     monkeypatch.setattr(webapp, "transcript_paths", track_paths)
+    events = client.application.extensions["transcript_events"]
     with client.application.app_context():
         page = client.get("/?date=2026-11-05")
         assert b"First message." in page.data
-        assert len(checks) == 1
+        assert not checks
 
+        revision = events.revision
         transcript.write_text(
             "Voicemail date: November 05, 2026\n\nTranscript:\nUpdated message.",
             encoding="utf-8",
         )
+        assert events.wait(revision, 5) != revision
         page = client.get("/?date=2026-11-05")
         assert b"Updated message." in page.data
-        assert len(checks) == 2
+        assert not checks
 
+        revision = events.revision
         transcript.unlink()
+        assert events.wait(revision, 5) != revision
         page = client.get("/?date=2026-11-05")
         assert b"Updated message." not in page.data
-        assert len(checks) == 3
+        assert not checks
+
+
+def test_index_retries_changes_after_failed_snapshot_and_scans_if_watcher_stops(
+    tmp_path, monkeypatch, caplog,
+):
+    from watchdog.events import FileModifiedEvent
+
+    transcript = tmp_path / "message.txt"
+    transcript.write_text("Old message.", encoding="utf-8")
+    events = webapp.TranscriptEvents(str(tmp_path), 3)
+    events.start()
+    index = webapp.TranscriptIndex(str(tmp_path), events)
+    try:
+        assert index.search("", "", "")[0].transcript == "Old message."
+        transcript.write_text("Updated message.", encoding="utf-8")
+        events.on_any_event(FileModifiedEvent(str(transcript)))
+        refresh_paths = index._refresh_paths
+        monkeypatch.setattr(
+            index, "_refresh_paths",
+            lambda *args: (_ for _ in ()).throw(sqlite3.OperationalError("disk unavailable")),
+        )
+        with pytest.raises(webapp.WebAppError, match="disk unavailable"):
+            index.count()
+        monkeypatch.setattr(index, "_refresh_paths", refresh_paths)
+        assert index.search("", "", "")[0].transcript == "Updated message."
+
+        events.close()
+        transcript.write_text("Changed while stopped.", encoding="utf-8")
+        assert index.search("", "", "")[0].transcript == "Changed while stopped."
+        assert "watcher stopped; scanning on requests" in caplog.text
+    finally:
+        events.close()
+
+
+def test_index_recovery_scan_finds_a_missed_filesystem_event(tmp_path, monkeypatch):
+    class MissedEvents:
+        def is_running(self):
+            return True
+
+        def take_changes(self):
+            return set(), False
+
+        def restore_changes(self, paths, full_scan):
+            raise AssertionError("unexpected snapshot failure")
+
+    transcript = tmp_path / "message.txt"
+    transcript.write_text("Old message.", encoding="utf-8")
+    clock = [1000.0]
+    monkeypatch.setattr(webapp.time, "monotonic", lambda: clock[0])
+    index = webapp.TranscriptIndex(str(tmp_path), MissedEvents())
+    assert index.search("", "", "")[0].transcript == "Old message."
+    transcript.write_text("New message.", encoding="utf-8")
+    assert index.search("", "", "")[0].transcript == "Old message."
+    clock[0] += index.FULL_RESCAN_SECONDS
+    assert index.search("", "", "")[0].transcript == "New message."
+    index.close()
+
+
+def test_direct_record_lookups_check_files_before_delayed_watcher_events(tmp_path, monkeypatch):
+    transcript = tmp_path / "message.txt"
+    transcript.write_text("Old message.", encoding="utf-8")
+    events = webapp.TranscriptEvents(str(tmp_path), 3)
+    events.start()
+    index = webapp.TranscriptIndex(str(tmp_path), events)
+    try:
+        record_id = index.search("", "", "")[0].record_id
+        monkeypatch.setattr(events, "take_changes", lambda: (set(), False))
+        transcript.write_text("Updated message.", encoding="utf-8")
+        assert index.get(record_id).transcript == "Updated message."
+        transcript.unlink()
+        assert index.records_by_id([record_id]) == {}
+    finally:
+        events.close()
+        index.close()
+
+
+def test_directory_move_forces_index_recovery_scan(tmp_path):
+    from watchdog.events import DirMovedEvent
+
+    source = tmp_path / "old"
+    source.mkdir()
+    (source / "message.txt").write_text("Message.", encoding="utf-8")
+    destination = tmp_path / "new"
+    events = webapp.TranscriptEvents(str(tmp_path), 3)
+    events.start()
+    index = webapp.TranscriptIndex(str(tmp_path), events)
+    try:
+        assert Path(index.search("", "", "")[0].path) == source / "message.txt"
+        source.rename(destination)
+        events.on_any_event(DirMovedEvent(str(source), str(destination)))
+        assert Path(index.search("", "", "")[0].path) == destination / "message.txt"
+    finally:
+        events.close()
+        index.close()
+
+
+def test_followup_matching_repeats_only_when_inputs_change(tmp_path, monkeypatch):
+    transcript = tmp_path / "message.txt"
+    transcript.write_text(
+        "Caller ID: 4165550101\nVoicemail date: December 21, 2026\n"
+        "Voicemail time: 9:00 AM\n\nTranscript:\nMessage.", encoding="utf-8",
+    )
+    store = CallHistory(str(tmp_path))
+    store.save_business_lines({"Receptionist": "9055550101"})
+    index = webapp.TranscriptIndex(str(tmp_path))
+    matches = []
+    original = index._mark_called_patients
+
+    def match(db):
+        matches.append(1)
+        original(db)
+
+    monkeypatch.setattr(index, "_mark_called_patients", match)
+    index.count()
+    assert index.update_followup(parse_transcript(transcript).record_id, "new", "") is True
+    index.count()
+    index.count()
+    before = len(matches)
+    index.count()
+    assert len(matches) == before
+
+    store.import_csv(_call_csv({
+        "Caller": "9055550101", "Receiving number": "4165550101",
+        "Calling/Receiving": "Calling", "Start time": "2026-Dec-21 10:00:00 EST",
+    }))
+    assert index.search("", "", "")[0].followup_status == "called_patient"
+    assert len(matches) == before + 1
+    index.count()
+    before = len(matches)
+    index.count()
+    assert len(matches) == before
+
+    with sqlite3.connect(index.followup_path) as db:
+        db.execute("UPDATE states SET status = 'new'")
+    index.count()
+    assert len(matches) == before + 1
 
 
 def test_failed_snapshot_retries_refresh_in_same_request(tmp_path, monkeypatch):
@@ -5628,6 +5816,43 @@ def test_calendar_defaults_to_today_and_groups_selected_day(tmp_path):
     assert b"Yesterday only" in response.data
     assert b"First today" not in response.data
     assert b"Second today" not in response.data
+
+
+@pytest.mark.parametrize("query", [
+    "date=2026-11-05",
+    "date=2026-11-05&q=refill",
+    "date=2026-11-05&caller=4165550101",
+    "date_from=2026-11-05&date_to=2026-11-06",
+    "date=2026-11-05&phone=4165550101",
+])
+def test_message_ids_match_filtered_page_without_rendering_it(tmp_path, monkeypatch, query):
+    for name, date, caller, text in (
+        ("one", "November 05, 2026", "4165550101", "Refill."),
+        ("two", "November 05, 2026", "4165550102", "Other."),
+        ("three", "November 06, 2026", "4165550101", "Refill tomorrow."),
+    ):
+        (tmp_path / f"{name}.txt").write_text(
+            f"Voicemail date: {date}\nCaller ID: {caller}\n\nTranscript:\n{text}",
+            encoding="utf-8",
+        )
+    app = create_app(str(tmp_path), "admin", "secret")
+    assert app.test_client().get("/api/message-ids").status_code == 401
+    client = _logged_in(app)
+    page = client.get(f"/?{query}").get_data(as_text=True)
+    expected = set(re.findall(
+        r'<section class="transcript[^"]*"[^>]*data-record-id="([^"]+)"', page,
+    ))
+    monkeypatch.setattr(
+        webapp, "render_template",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("rendered a page")),
+    )
+    monkeypatch.setattr(
+        webapp.TranscriptIndex, "_records",
+        lambda *args: (_ for _ in ()).throw(AssertionError("loaded full transcript records")),
+    )
+    response = client.get(f"/api/message-ids?{query}")
+    assert response.status_code == 200
+    assert set(response.json) == expected
 
 
 def test_settings_page_is_protected_and_preserves_calendar_context(tmp_path):

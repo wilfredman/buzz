@@ -249,7 +249,7 @@ def _check_health(
     connection_type = http.client.HTTPSConnection if https else http.client.HTTPConnection
     connection = connection_type("localhost" if https else "127.0.0.1", port, timeout=3)
     try:
-        connection.request("GET", "/health", headers={"X-Buzz-Health-Token": health_token})
+        connection.request("GET", "/health/live", headers={"X-Buzz-Health-Token": health_token})
         response = connection.getresponse()
         data = json.loads(response.read(65536))
         if response.status != 200 or not isinstance(data, dict) or data.get("status") != "ok":

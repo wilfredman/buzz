@@ -17,6 +17,7 @@ import tempfile
 import threading
 import time
 import uuid
+import weakref
 from collections import Counter, deque
 from collections.abc import Generator, Iterable, Sequence
 from contextlib import closing, contextmanager
@@ -322,8 +323,10 @@ def _transcribed_date_fallback(path: Path) -> str:
 class TranscriptIndex:
     FULL_RESCAN_SECONDS = 300
 
-    def __init__(self, directory: str) -> None:
+    def __init__(self, directory: str, events: TranscriptEvents | None = None) -> None:
         self.root = Path(directory)
+        self.events = events
+        self._watcher_failed = False
         self.followup_path = self.root / ".buzz-followup.sqlite3"
         root_id = hashlib.sha256(
             os.path.normcase(str(self.root.absolute())).encode("utf-8")
@@ -336,6 +339,35 @@ class TranscriptIndex:
         self._snapshot_call_version: tuple[tuple[int, int], int] | None = None
         self._contact_cache_version: tuple[tuple[int, int], int] | None = None
         self._contact_cache: tuple[dict[str, str], dict[str, str]] = ({}, {})
+        self._data_monitors: dict[Path, tuple[tuple[int, int], sqlite3.Connection]] = {}
+        self._matched_versions: tuple[
+            tuple[tuple[int, int], int], tuple[tuple[int, int], int],
+            tuple[tuple[int, int], int],
+        ] | None = None
+
+    def close(self) -> None:
+        with self.lock:
+            if self._call_history_monitor is not None:
+                self._call_history_monitor.close()
+                self._call_history_monitor = None
+            for _, connection in self._data_monitors.values():
+                connection.close()
+            self._data_monitors.clear()
+            self._matched_versions = None
+
+    def _data_version(self, path: Path) -> tuple[tuple[int, int], int]:
+        stat = path.stat()
+        identity = (stat.st_dev, stat.st_ino)
+        monitor = self._data_monitors.get(path)
+        if monitor is None or monitor[0] != identity:
+            if monitor is not None:
+                monitor[1].close()
+            connection = sqlite3.connect(
+                path.resolve().as_uri() + "?mode=ro", uri=True, check_same_thread=False,
+            )
+            monitor = (identity, connection)
+            self._data_monitors[path] = monitor
+        return identity, monitor[1].execute("PRAGMA data_version").fetchone()[0]
 
     def _call_history_version(self, path: Path) -> tuple[tuple[int, int], int]:
         stat = path.stat()
@@ -379,6 +411,19 @@ class TranscriptIndex:
                 not self.last_full_scan
                 or time.monotonic() - self.last_full_scan >= self.FULL_RESCAN_SECONDS
             )
+            changes: tuple[set[Path], bool] | None = None
+            scan_folder = refresh_needed
+            if refresh_needed and self.events is not None:
+                if self.events.is_running():
+                    self._watcher_failed = False
+                    changes = self.events.take_changes()
+                    full_scan = full_scan or changes[1]
+                    scan_folder = full_scan
+                elif not self._watcher_failed:
+                    logging.error("Transcript filesystem watcher stopped; scanning on requests")
+                    self._watcher_failed = True
+            succeeded = False
+            matched_versions = None
             try:
                 self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
                 try:
@@ -403,6 +448,7 @@ class TranscriptIndex:
                     db.execute("PRAGMA followup.secure_delete = ON")
                     call_history_path = self.root / ".buzz-call-history.sqlite3"
                     has_call_history = call_history_path.exists()
+                    before_call_version = None
                     if has_call_history:
                         before_call_version = self._call_history_version(call_history_path)
                         db.execute(
@@ -422,12 +468,20 @@ class TranscriptIndex:
                     db.create_function("followup_key", 2, self._followup_key)
                     with db:
                         db.execute("BEGIN IMMEDIATE")
+                        versions = None
                         if has_call_history:
                             current_call_version = self._call_history_version(call_history_path)
-                            self._snapshot_call_version = (
+                            snapshot_call_version = (
                                 current_call_version if current_call_version == before_call_version
                                 else None
                             )
+                            self._snapshot_call_version = snapshot_call_version
+                            if snapshot_call_version is not None:
+                                versions = (
+                                    self._data_version(self.path),
+                                    self._data_version(self.followup_path),
+                                    snapshot_call_version,
+                                )
                         db.execute(
                             """CREATE TABLE IF NOT EXISTS transcripts (
                                 path TEXT PRIMARY KEY, record_id TEXT NOT NULL,
@@ -504,8 +558,11 @@ class TranscriptIndex:
                         db.execute(
                             "CREATE TABLE IF NOT EXISTS followup.settings (key TEXT PRIMARY KEY)"
                         )
-                        if refresh_needed:
+                        changes_before_refresh = db.total_changes
+                        if scan_folder:
                             self._refresh(db, full_scan)
+                        elif changes and changes[0]:
+                            self._refresh_paths(db, changes[0])
                         if not db.execute(
                             "SELECT 1 FROM followup.settings WHERE key = 'initialized'"
                         ).fetchone():
@@ -515,14 +572,28 @@ class TranscriptIndex:
                             )
                             db.execute("INSERT INTO followup.settings VALUES ('initialized')")
                         if has_call_history:
-                            self._mark_called_patients(db)
+                            if (
+                                versions is None
+                                or versions != self._matched_versions
+                                or db.total_changes != changes_before_refresh
+                            ):
+                                self._mark_called_patients(db)
+                                matched_versions = versions
+                        else:
+                            self._matched_versions = None
                         yield db
+                if matched_versions is not None:
+                    self._matched_versions = matched_versions
                 if full_scan:
                     self.last_full_scan = time.monotonic()
                 if refreshed_indexes is not None:
                     refreshed_indexes.add(self)
+                succeeded = True
             except (OSError, sqlite3.Error) as exc:
                 raise WebAppError(f"Could not update transcript index: {exc}") from exc
+            finally:
+                if not succeeded and changes is not None and self.events is not None:
+                    self.events.restore_changes(*changes)
 
     @staticmethod
     def _signature(path: Path) -> tuple[int, int, int, str, str]:
@@ -558,42 +629,64 @@ class TranscriptIndex:
             signature = self._signature(path)
             if not full_scan and existing.get(path_string) == signature:
                 continue
-            record = parse_transcript(path)
-            if self._signature(path) != signature:
-                raise WebAppError(f"Transcript changed while being indexed: {path}")
-            data = json.dumps(asdict(record), ensure_ascii=False)
-            record_date = _record_date(record)
-            calendar_date = record_date.isoformat() if record_date else None
-            filename_phone = _filename_phone(record.filename, record.gmail_message_id)
-            source_phone = _filename_phone(record.source_file, record.gmail_message_id)
-            if existing.get(path_string) == signature:
-                cached = db.execute(
-                    "SELECT data, calendar_date, filename_phone, source_phone "
-                    "FROM transcripts WHERE path = ?",
-                    (path_string,),
-                ).fetchone()
-                if cached == (data, calendar_date, filename_phone, source_phone):
-                    continue
-            db.execute(
-                """INSERT OR REPLACE INTO transcripts
-                    (path, record_id, mtime, ctime, size, inode, device,
-                     calendar_date, email_date, source_created, searchable, filename_phone, source_phone,
-                     extracted_phone, transcript_phone, data)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (
-                    path_string, record.record_id, *signature,
-                    calendar_date,
-                    record.received_date or record.email_date, record.source_created,
-                    record.searchable_text(),
-                    filename_phone, source_phone,
-                    _normalized_phone_text(record.extracted_phone),
-                    _normalized_phone_text(record.transcript),
-                    data,
-                ),
-            )
+            self._refresh_path(db, path, signature, existing.get(path_string) == signature)
         db.executemany(
             "DELETE FROM transcripts WHERE path = ?",
             ((path,) for path in existing.keys() - found),
+        )
+
+    def _refresh_paths(self, db: sqlite3.Connection, paths: set[Path]) -> None:
+        for relative in sorted(paths):
+            path = self.root / relative
+            try:
+                signature = self._signature(path)
+            except FileNotFoundError:
+                db.execute("DELETE FROM transcripts WHERE path = ?", (str(path),))
+                continue
+            existing = db.execute(
+                "SELECT mtime, ctime, size, inode, device FROM transcripts WHERE path = ?",
+                (str(path),),
+            ).fetchone()
+            if existing != signature:
+                self._refresh_path(db, path, signature, False)
+
+    def _refresh_path(
+        self, db: sqlite3.Connection, path: Path,
+        signature: tuple[int, int, int, str, str], unchanged: bool,
+    ) -> None:
+        path_string = str(path)
+        record = parse_transcript(path)
+        if self._signature(path) != signature:
+            raise WebAppError(f"Transcript changed while being indexed: {path}")
+        data = json.dumps(asdict(record), ensure_ascii=False)
+        record_date = _record_date(record)
+        calendar_date = record_date.isoformat() if record_date else None
+        filename_phone = _filename_phone(record.filename, record.gmail_message_id)
+        source_phone = _filename_phone(record.source_file, record.gmail_message_id)
+        if unchanged:
+            cached = db.execute(
+                "SELECT data, calendar_date, filename_phone, source_phone "
+                "FROM transcripts WHERE path = ?",
+                (path_string,),
+            ).fetchone()
+            if cached == (data, calendar_date, filename_phone, source_phone):
+                return
+        db.execute(
+            """INSERT OR REPLACE INTO transcripts
+                (path, record_id, mtime, ctime, size, inode, device,
+                 calendar_date, email_date, source_created, searchable, filename_phone, source_phone,
+                 extracted_phone, transcript_phone, data)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                path_string, record.record_id, *signature,
+                calendar_date,
+                record.received_date or record.email_date, record.source_created,
+                record.searchable_text(),
+                filename_phone, source_phone,
+                _normalized_phone_text(record.extracted_phone),
+                _normalized_phone_text(record.transcript),
+                data,
+            ),
         )
 
     def _followup_call_context(self, db: sqlite3.Connection) -> tuple[set[str], dict[str, str]]:
@@ -859,6 +952,39 @@ class TranscriptIndex:
             records.append(record)
         return records
 
+    def _calendar_filters(
+        self, db: sqlite3.Connection, query: str, phone: str, gmail_id: str,
+        priority_only: bool, date_from: str, date_to: str,
+        followup_status: Sequence[str], priority_value: Sequence[str], caller: str,
+    ) -> tuple[str, list[str]]:
+        where, parameters = self._filters(
+            query, "", phone, gmail_id, priority_only, date_from, date_to, followup_status,
+            priority_value, caller, expand_phone=bool(phone),
+        )
+        if caller:
+            connected = _connected_caller_numbers(db, {caller})
+            db.create_function(
+                "match_caller", 2,
+                lambda caller_id, phone: bool(_matching_numbers(caller_id, phone) & connected),
+            )
+        if phone and _normalized_phone_text(phone):
+            phone_where, phone_parameters = self._filters("", "", phone)
+            seeds: set[str] = set()
+            for caller_id, extracted_phone in db.execute(
+                "SELECT coalesce(json_extract(data, '$.caller_id'), ''), "
+                "coalesce(json_extract(data, '$.extracted_phone'), '') "
+                f"FROM transcripts WHERE {phone_where}", phone_parameters,
+            ):
+                seeds.update(_matching_numbers(caller_id, extracted_phone))
+            phone_numbers = _connected_caller_numbers(db, seeds)
+            db.create_function(
+                "match_phone", 2,
+                lambda caller_id, extracted_phone: bool(
+                    _matching_numbers(caller_id, extracted_phone) & phone_numbers
+                ),
+            )
+        return where, parameters
+
     def calendar(
         self, query: str, phone: str, selected_date: datetime.date | None,
         gmail_id: str = "", priority_only: bool = False,
@@ -868,33 +994,11 @@ class TranscriptIndex:
         caller: str = "",
         all_phone_dates: bool = False,
     ) -> tuple[list[TranscriptRecord], dict[datetime.date | None, int], int]:
-        where, parameters = self._filters(
-            query, "", phone, gmail_id, priority_only, date_from, date_to, followup_status,
-            priority_value, caller, expand_phone=bool(phone),
-        )
         with self._snapshot() as db:
-            if caller:
-                connected = _connected_caller_numbers(db, {caller})
-                db.create_function(
-                    "match_caller", 2,
-                    lambda caller_id, phone: bool(_matching_numbers(caller_id, phone) & connected),
-                )
-            if phone and _normalized_phone_text(phone):
-                phone_where, phone_parameters = self._filters("", "", phone)
-                seeds: set[str] = set()
-                for caller_id, extracted_phone in db.execute(
-                    "SELECT coalesce(json_extract(data, '$.caller_id'), ''), "
-                    "coalesce(json_extract(data, '$.extracted_phone'), '') "
-                    f"FROM transcripts WHERE {phone_where}", phone_parameters,
-                ):
-                    seeds.update(_matching_numbers(caller_id, extracted_phone))
-                phone_numbers = _connected_caller_numbers(db, seeds)
-                db.create_function(
-                    "match_phone", 2,
-                    lambda caller_id, extracted_phone: bool(
-                        _matching_numbers(caller_id, extracted_phone) & phone_numbers
-                    ),
-                )
+            where, parameters = self._calendar_filters(
+                db, query, phone, gmail_id, priority_only, date_from, date_to,
+                followup_status, priority_value, caller,
+            )
             total = db.execute("SELECT COUNT(*) FROM transcripts").fetchone()[0]
             counts = {
                 datetime.date.fromisoformat(day) if day else None: count
@@ -912,6 +1016,27 @@ class TranscriptIndex:
                 )
             return records, counts, total
 
+    def calendar_message_ids(
+        self, query: str, phone: str, selected_date: datetime.date | None,
+        gmail_id: str, date_from: str, date_to: str,
+        followup_status: Sequence[str], priority_value: Sequence[str],
+        caller: str, all_phone_dates: bool,
+    ) -> list[str]:
+        with self._snapshot() as db:
+            where, parameters = self._calendar_filters(
+                db, query, phone, gmail_id, False, date_from, date_to,
+                followup_status, priority_value, caller,
+            )
+            date_parameters: list[str | None] = list(parameters)
+            if not (date_from or date_to or caller or all_phone_dates):
+                where += " AND calendar_date IS ?"
+                date_parameters.append(selected_date.isoformat() if selected_date else None)
+            return [
+                row[0] for row in db.execute(
+                    f"SELECT record_id FROM transcripts WHERE {where}", date_parameters,
+                )
+            ]
+
     def search(
         self, query: str, date: str, phone: str, gmail_id: str = "",
         priority_only: bool = False, date_from: str = "", date_to: str = "",
@@ -927,18 +1052,30 @@ class TranscriptIndex:
 
     def get(self, record_id: str) -> TranscriptRecord | None:
         with self._snapshot() as db:
-            records = self._records(db, "record_id = ?", [record_id])
-            return records[0] if records else None
+            return self._records_by_id(db, [record_id]).get(record_id)
 
-    @classmethod
     def _records_by_id(
-        cls, db: sqlite3.Connection, record_ids: Sequence[str],
+        self, db: sqlite3.Connection, record_ids: Sequence[str],
     ) -> dict[str, TranscriptRecord]:
         records = {}
         for start in range(0, len(record_ids), 500):
             batch = record_ids[start:start + 500]
             placeholders = ", ".join("?" for _ in batch)
-            for record in cls._records(db, f"record_id IN ({placeholders})", batch):
+            if self.events is not None:
+                paths = {
+                    Path(row[0]).relative_to(self.root)
+                    for row in db.execute(
+                        f"SELECT path FROM transcripts WHERE record_id IN ({placeholders})",
+                        batch,
+                    )
+                }
+                previous_changes = db.total_changes
+                self._refresh_paths(db, paths)
+                if db.total_changes != previous_changes and "call_history" in {
+                    row[1] for row in db.execute("PRAGMA database_list")
+                }:
+                    self._mark_called_patients(db)
+            for record in self._records(db, f"record_id IN ({placeholders})", batch):
                 records[record.record_id] = record
         return records
 
@@ -1269,11 +1406,25 @@ def create_app(
     app.config["TRANSCRIPT_DIRECTORY"] = transcript_directory
     app.config["SOURCE_DIRECTORY"] = source_directory or transcript_directory
     app.config["DELETE_SECRET"] = secrets.token_bytes(32)
-    transcript_index = TranscriptIndex(transcript_directory)
-    transcript_index.count()
-    call_history = CallHistory(transcript_directory)
     transcript_events = TranscriptEvents(transcript_directory, max_live_pages)
     app.extensions["transcript_events"] = transcript_events
+    transcript_events.start()
+    ready = False
+    try:
+        transcript_index = TranscriptIndex(transcript_directory, transcript_events)
+        try:
+            transcript_index.count()
+            call_history = CallHistory(transcript_directory)
+            ready = True
+        finally:
+            if not ready:
+                transcript_index.close()
+    finally:
+        if not ready:
+            transcript_events.close()
+    weakref.finalize(app, transcript_events.close)
+    weakref.finalize(app, transcript_index.close)
+    app.extensions["transcript_index"] = transcript_index
     backup_locations = BackupLocations()
     auth_lock = threading.Lock()
     failed_attempts: deque[float] = deque()
@@ -1301,13 +1452,13 @@ def create_app(
             request.max_form_memory_size = 4 * 1024 * 1024
         if request.endpoint in {"login", "static"}:
             return None
-        if request.endpoint == "health" and health_token:
+        if request.endpoint in {"health", "health_live"} and health_token:
             supplied = request.headers.get("X-Buzz-Health-Token", "")
             if hmac.compare_digest(supplied.encode(), health_token.encode()):
                 return None
         if authenticated():
             return None
-        if request.path.startswith("/api/") or request.endpoint == "health":
+        if request.path.startswith("/api/") or request.endpoint in {"health", "health_live"}:
             return Response("Authentication required", status=401)
         return redirect(url_for("login"))
 
@@ -1918,8 +2069,12 @@ def create_app(
             summary=call_history.summary(),
         )
 
+    @app.get("/api/message-ids")
+    def message_ids():
+        return index(message_ids_only=True)
+
     @app.get("/")
-    def index():
+    def index(message_ids_only: bool = False):
         query = request.args.get("q", "").strip().lower()
         date = request.args.get("date", "").strip() or datetime.date.today().isoformat()
         phone = request.args.get("phone", "").strip()
@@ -1949,6 +2104,11 @@ def create_app(
         except ValueError as exc:
             return Response(str(exc), status=400)
 
+        if message_ids_only:
+            return jsonify(transcript_index.calendar_message_ids(
+                query, phone, selected_date, gmail_id, date_from, date_to,
+                followup_status, priority, caller, all_phone_dates,
+            ))
         records, date_counts, total = transcript_index.calendar(
             query, phone, selected_date, gmail_id, False, date_from, date_to,
             followup_status, priority, caller, all_phone_dates,
@@ -2328,11 +2488,16 @@ def create_app(
             path.write_bytes(data)
             return _recording_duration(path)
 
-    @app.get("/transcript/<record_id>/duration")
-    def transcript_duration(record_id: str):
-        record = transcript_index.get(record_id)
-        if record is None:
-            return abort(404, description="Voicemail recording is unavailable.")
+    @lru_cache(maxsize=256)
+    def local_recording_duration(
+        path: Path, signature: tuple[int, int, int, str, str],
+    ) -> str:
+        duration = _recording_duration(path)
+        if TranscriptIndex._signature(path) != signature:
+            raise WebAppError("Recording changed while reading its duration")
+        return duration
+
+    def duration_for_record(record: TranscriptRecord) -> tuple[str | None, int]:
         try:
             try:
                 path = _source_audio_path(app.config["SOURCE_DIRECTORY"], record.source_file)
@@ -2342,19 +2507,42 @@ def create_app(
                 app.logger.warning("Local voicemail recording is not accessible; trying Gmail")
                 path = None
             if path is not None:
-                duration = _recording_duration(path)
-            elif record.gmail_attachment_filename:
-                duration = gmail_recording_duration(
+                return local_recording_duration(path, TranscriptIndex._signature(path)), 200
+            if record.gmail_attachment_filename:
+                return gmail_recording_duration(
                     record.gmail_message_id, record.gmail_attachment_filename
-                )
-            else:
-                return abort(404, description="Voicemail recording is unavailable.")
+                ), 200
+            return None, 404
         except _VoicemailAttachmentNotFound:
-            return abort(404, description="Voicemail recording is unavailable.")
+            return None, 404
         except (GmailError, OSError, WebAppError, subprocess.SubprocessError, ValueError, TypeError):
             app.logger.warning("Could not read voicemail recording duration", exc_info=True)
+            return None, 502
+
+    @app.get("/transcript/<record_id>/duration")
+    def transcript_duration(record_id: str):
+        record = transcript_index.get(record_id)
+        if record is None:
+            return abort(404, description="Voicemail recording is unavailable.")
+        duration, status = duration_for_record(record)
+        if status == 404:
+            return abort(404, description="Voicemail recording is unavailable.")
+        if status != 200:
             return abort(502, description="Could not read voicemail recording duration.")
         return jsonify(duration=duration)
+
+    @app.get("/api/transcript-durations")
+    def transcript_durations():
+        record_ids = request.args.getlist("record_id")
+        if not record_ids or len(record_ids) > 25 or any(
+            not re.fullmatch(r"[0-9a-f]{16}", record_id) for record_id in record_ids
+        ):
+            return Response("Provide 1 to 25 valid transcript IDs.", status=400)
+        records = transcript_index.records_by_id(record_ids)
+        return jsonify({
+            record_id: duration_for_record(records[record_id])[0] if record_id in records else None
+            for record_id in dict.fromkeys(record_ids)
+        })
 
     @app.post("/transcript/<record_id>/delete")
     def delete_transcript(record_id: str):
@@ -2464,6 +2652,12 @@ def create_app(
                 "memory": memory,
             }
         )
+
+    @app.get("/health/live")
+    def health_live():
+        if not Path(transcript_directory).is_dir():
+            return jsonify({"status": "unavailable"}), 503
+        return jsonify({"status": "ok"})
 
     return app
 
@@ -3017,6 +3211,7 @@ def run_web_app(argv: list[str]) -> int:
                 )
         finally:
             app.extensions["transcript_events"].close()
+            app.extensions["transcript_index"].close()
     except (WebAppError, OSError) as exc:
         logging.exception("Transcript web server failed")
         print(f"Error: {exc}")

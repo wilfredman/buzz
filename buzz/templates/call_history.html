@@ -107,7 +107,7 @@
       {% set call = event %}
       {% include "_call_entry.html" %}
     {% else %}
-    <tr id="message-{{ event.record_id }}">
+    <tr id="message-{{ event.record_id }}" data-record-id="{{ event.record_id }}">
       <td>{{ event.voicemail_date or event.received_date or event.email_date or event.source_created or "Date unavailable" }} {{ event.voicemail_time }}</td>
       <td>Voicemail</td>
       <td>{{ event.caller_id or "Not provided" }}</td>
@@ -124,17 +124,26 @@
     </table>
   </div>
   <script>
-    document.querySelectorAll("[data-duration-url]").forEach(async (cell) => {
-      cell.textContent = "Loading…";
+    const durationCells = Array.from(document.querySelectorAll("[data-duration-url]"));
+    durationCells.forEach(cell => { cell.textContent = "Loading…"; });
+    async function loadDurations(cells) {
       try {
-        const response = await fetch(cell.dataset.durationUrl);
-        if (!response.ok) throw new Error("Recording duration unavailable");
-        const result = await response.json();
-        cell.textContent = result.duration;
-      } catch {
-        cell.textContent = "Unavailable";
+        const url = new URL({{ url_for('transcript_durations')|tojson }}, window.location.href);
+        cells.forEach(cell => url.searchParams.append("record_id", cell.closest("tr").dataset.recordId));
+        const response = await fetch(url);
+        if (!response.ok) throw new Error(`Recording durations unavailable: ${response.status}`);
+        const durations = await response.json();
+        cells.forEach(cell => {
+          cell.textContent = durations[cell.closest("tr").dataset.recordId] || "Unavailable";
+        });
+      } catch (error) {
+        console.error("Could not load recording durations.", error);
+        cells.forEach(cell => { cell.textContent = "Unavailable"; });
       }
-    });
+    }
+    for (let start = 0; start < durationCells.length; start += 25) {
+      loadDurations(durationCells.slice(start, start + 25));
+    }
   </script>
   {% else %}
   <p>No matching calls or voicemails. Imported records may be incomplete.</p>

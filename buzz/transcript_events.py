@@ -14,19 +14,47 @@ class TranscriptEvents(FileSystemEventHandler):
         self.root = Path(directory).absolute()
         self.max_clients = max_clients
         self.condition = threading.Condition()
+        self.start_lock = threading.Lock()
         self.clients: set[object] = set()
         self.revision = 0
         self.observer: BaseObserver | None = None
+        self.pending_paths: set[Path] = set()
+        self.needs_full_scan = False
+
+    def start(self) -> None:
+        with self.start_lock:
+            with self.condition:
+                if self._is_running():
+                    return
+                previous = self.observer
+                self.observer = None
+                if previous is not None:
+                    self.needs_full_scan = True
+            if previous is not None:
+                previous.stop()
+                previous.join()
+            observer = Observer()
+            observer.schedule(self, str(self.root), recursive=True)
+            started = False
+            try:
+                observer.start()
+                started = True
+            finally:
+                if not started:
+                    observer.stop()
+                    if observer.is_alive():
+                        observer.join()
+            with self.condition:
+                self.observer = observer
 
     def subscribe(self) -> tuple[object, int] | None:
         with self.condition:
             if len(self.clients) >= self.max_clients:
                 return None
-            if self.observer is None or not self.observer.is_alive():
-                observer = Observer()
-                observer.schedule(self, str(self.root), recursive=True)
-                observer.start()
-                self.observer = observer
+        self.start()
+        with self.condition:
+            if len(self.clients) >= self.max_clients:
+                return None
             client = object()
             self.clients.add(client)
             return client, self.revision
@@ -47,14 +75,37 @@ class TranscriptEvents(FileSystemEventHandler):
 
     def is_running(self) -> bool:
         with self.condition:
-            return self.observer is not None and self.observer.is_alive()
+            return self._is_running()
+
+    def _is_running(self) -> bool:
+        return bool(
+            self.observer is not None
+            and self.observer.is_alive()
+            and self.observer.emitters
+            and all(emitter.is_alive() for emitter in self.observer.emitters)
+        )
+
+    def take_changes(self) -> tuple[set[Path], bool]:
+        with self.condition:
+            paths, full_scan = self.pending_paths, self.needs_full_scan
+            self.pending_paths = set()
+            self.needs_full_scan = False
+            return paths, full_scan
+
+    def restore_changes(self, paths: set[Path], full_scan: bool) -> None:
+        with self.condition:
+            self.pending_paths.update(paths)
+            self.needs_full_scan |= full_scan
 
     def close(self) -> None:
-        with self.condition:
-            observer, self.observer = self.observer, None
-        if observer is not None:
-            observer.stop()
-            observer.join()
+        with self.start_lock:
+            with self.condition:
+                observer, self.observer = self.observer, None
+                if observer is not None:
+                    self.needs_full_scan = True
+            if observer is not None:
+                observer.stop()
+                observer.join()
 
     def on_any_event(self, event: FileSystemEvent) -> None:
         if event.event_type not in {"created", "modified", "deleted", "moved"}:
@@ -62,6 +113,7 @@ class TranscriptEvents(FileSystemEventHandler):
         if event.is_directory and event.event_type == "modified":
             return
         paths = (event.src_path, getattr(event, "dest_path", ""))
+        changed = set()
         for value in paths:
             if not value:
                 continue
@@ -73,5 +125,12 @@ class TranscriptEvents(FileSystemEventHandler):
             if any(part.startswith(REPROCESS_STAGING_PREFIX) for part in relative.parts):
                 continue
             if event.is_directory or path.suffix.lower() == ".txt":
-                self.publish()
-                return
+                changed.add(relative)
+        if changed:
+            with self.condition:
+                if event.is_directory:
+                    self.needs_full_scan = True
+                else:
+                    self.pending_paths.update(changed)
+                self.revision += 1
+                self.condition.notify_all()

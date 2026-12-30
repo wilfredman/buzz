@@ -702,7 +702,7 @@ def test_shutdown_warns_if_gmail_sign_in_cannot_be_stopped(reconnect_tray):
 def test_health_checks_owned_service_with_authentication():
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
-            if self.path == "/health" and self.headers.get("X-Buzz-Health-Token") == "health-secret":
+            if self.path == "/health/live" and self.headers.get("X-Buzz-Health-Token") == "health-secret":
                 self.send_response(200)
                 self.end_headers()
                 self.wfile.write(b'{"status":"ok"}')

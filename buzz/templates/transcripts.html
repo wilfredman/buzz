@@ -905,14 +905,16 @@
       }
       checking = true;
       try {
-        const response = await fetch(window.location.href, { cache: "no-store" });
+        const url = new URL({{ url_for('message_ids')|tojson }}, window.location.href);
+        url.search = window.location.search;
+        const response = await fetch(url, { cache: "no-store" });
         if (!response.ok || response.redirected) {
           throw new Error(`Unexpected response while checking messages: ${response.status}`);
         }
-        const page = new DOMParser().parseFromString(await response.text(), "text/html");
-        const latestIds = Array.from(
-          page.querySelectorAll(".transcript[data-record-id]")
-        ).map(message => message.dataset.recordId);
+        const latestIds = await response.json();
+        if (!Array.isArray(latestIds) || latestIds.some(id => typeof id !== "string")) {
+          throw new Error("Invalid message update response");
+        }
         let received = 0;
         latestIds.forEach(id => {
           if (!knownMessageIds.has(id)) {
