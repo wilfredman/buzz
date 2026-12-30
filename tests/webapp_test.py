@@ -1445,6 +1445,56 @@ def test_report_context_survives_call_history(tmp_path, entry):
     assert f'id="message-{record.record_id}"' in returned
 
 
+@pytest.mark.parametrize("via_calendar", [False, True])
+def test_report_context_survives_view_callers_messages(tmp_path, via_calendar):
+    path = tmp_path / "message.txt"
+    path.write_text(
+        "Voicemail date: November 05, 2026\nCaller ID: 4165550101\n\n"
+        "Transcript:\nPrescription refill.", encoding="utf-8",
+    )
+    (tmp_path / "earlier.txt").write_text(
+        "Voicemail date: October 05, 2026\nCaller ID: 4165550101\n\n"
+        "Transcript:\nEarlier message.", encoding="utf-8",
+    )
+    record = parse_transcript(path)
+    app = create_app(str(tmp_path), "admin", "secret")
+    client = _logged_in(app)
+    client.post(f"/transcript/{record.record_id}/followup", data={
+        "status": "called_patient",
+        "followup_token": webapp._action_token(app, record.record_id, "followup"),
+    })
+    filters = {
+        "report": "doctor", "date": "2026-10-01", "sort": "oldest",
+        "report_followup": ["called_patient", "in_progress"],
+        "report_text": "prescription", "report_date_from": "2026-11-01",
+        "report_date_to": "2026-11-30",
+    }
+
+    def link(page, label):
+        match = re.search(rf'href="([^"]+)"[^>]*>{re.escape(label)}</a>', page)
+        assert match is not None
+        return html.unescape(match.group(1))
+
+    report = client.get("/reports", query_string=filters).get_data(as_text=True)
+    messages = client.get(link(report, "Manage follow-up")).get_data(as_text=True)
+    caller_messages = client.get(link(messages, "View caller's messages")).get_data(as_text=True)
+    assert "Messages linked to 4165550101" in caller_messages
+    assert "Earlier message." in caller_messages
+    if via_calendar:
+        caller_messages = client.get(link(caller_messages, "Back to calendar")).get_data(as_text=True)
+        assert "Messages for 2026-11-05" in caller_messages
+    report_url = urlsplit(link(caller_messages, "← Back to reports"))
+    assert report_url.path == "/reports"
+    assert parse_qs(report_url.query, keep_blank_values=True) == {
+        key: value if isinstance(value, list) else [value]
+        for key, value in filters.items()
+    }
+    assert report_url.fragment == f"message-{record.record_id}"
+    returned = client.get(report_url.geturl()).get_data(as_text=True)
+    assert 'aria-current="page">Doctor Actions (1)</a>' in returned
+    assert f'id="message-{record.record_id}"' in returned
+
+
 def test_report_filters_compose_and_preserve_context(tmp_path):
     app = create_app(str(tmp_path), "admin", "secret")
     client = _logged_in(app)
