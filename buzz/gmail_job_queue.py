@@ -21,6 +21,7 @@ JOB_PRIORITIES = {
 class GmailJobQueue:
     def __init__(self, path: Path) -> None:
         self.path = path
+        self._changed = threading.Event()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(self._connect()) as db, db:
             db.execute(
@@ -33,13 +34,17 @@ class GmailJobQueue:
             )
             db.execute(
                 "UPDATE jobs SET status = 'pending', retry_at = 0 "
-                "WHERE status = 'running'"
+                "WHERE status IN ('running', 'failed') "
+                "OR (status = 'pending' AND retry_at > 0)"
             )
 
     def _connect(self) -> sqlite3.Connection:
         return sqlite3.connect(self.path, timeout=30)
 
-    def enqueue(self, kind: str, value: str, job_id: str | None = None) -> None:
+    def enqueue(
+        self, kind: str, value: str, job_id: str | None = None, *,
+        retry_failed: bool = False,
+    ) -> None:
         now = time.time()
         with closing(self._connect()) as db, db:
             db.execute(
@@ -48,6 +53,13 @@ class GmailJobQueue:
                 "VALUES (?, ?, ?, 'pending', ?, ?)",
                 (job_id or uuid.uuid4().hex, kind, value, now, now),
             )
+            if retry_failed:
+                db.execute(
+                    "UPDATE jobs SET status = 'pending', retry_at = 0, updated_at = ? "
+                    "WHERE status = 'failed'",
+                    (now,),
+                )
+        self.wake()
 
     def enqueue_messages(self, message_ids: set[str], urgent: bool = False) -> None:
         now = time.time()
@@ -63,6 +75,7 @@ class GmailJobQueue:
                 [(f"message:{message_id}", kind, message_id, now, now)
                  for message_id in sorted(message_ids)],
             )
+        self.wake()
 
     def enqueue_resolutions(self, message_ids: set[str], recovery: bool = False) -> None:
         kind = "recovery" if recovery else "resolve"
@@ -78,6 +91,7 @@ class GmailJobQueue:
                 [(f"{kind}:{message_id}", kind, message_id, now, now)
                  for message_id in sorted(message_ids)],
             )
+        self.wake()
 
     def enqueue_reconciliation(self) -> None:
         now = time.time()
@@ -85,7 +99,7 @@ class GmailJobQueue:
             db.execute("BEGIN IMMEDIATE")
             outstanding = db.execute(
                 "SELECT 1 FROM jobs WHERE kind = 'reconcile' "
-                "AND status IN ('pending', 'running') LIMIT 1"
+                "AND status IN ('pending', 'running', 'failed') LIMIT 1"
             ).fetchone()
             if outstanding is None:
                 db.execute(
@@ -94,6 +108,10 @@ class GmailJobQueue:
                     "VALUES (?, 'reconcile', '', 'pending', ?, ?)",
                     (uuid.uuid4().hex, now, now),
                 )
+        self.wake()
+
+    def wake(self) -> None:
+        self._changed.set()
 
     def claim(
         self, now: float, preferred: tuple[str, ...] = (),
@@ -130,14 +148,16 @@ class GmailJobQueue:
             )
 
     def fail(self, job_id: str, attempts: int, error: str, now: float) -> None:
-        delay = min(300, 5 * (2 ** min(attempts - 1, 6)))
         with closing(self._connect()) as db, db:
             db.execute(
-                "UPDATE jobs SET status = 'pending', attempts = ?, retry_at = ?, "
+                "UPDATE jobs SET status = 'failed', attempts = ?, retry_at = 0, "
                 "last_error = ?, updated_at = ? WHERE id = ?",
-                (attempts, now + delay, error, now, job_id),
+                (attempts, error, now, job_id),
             )
-        logging.error("Gmail job %s failed; retrying in %s seconds: %s", job_id, delay, error)
+        logging.error(
+            "Gmail job %s failed; awaiting listener restart or Gmail notification: %s",
+            job_id, error,
+        )
 
 
 def run_gmail_jobs(
@@ -148,6 +168,7 @@ def run_gmail_jobs(
 ) -> None:
     skipped = {name: 0 for name in JOB_PRIORITIES if name != "history"}
     while not stop_event.is_set():
+        queue._changed.clear()
         if idle_callback is not None:
             idle_callback()
         job = queue.claim(
@@ -157,7 +178,11 @@ def run_gmail_jobs(
             ),
         )
         if job is None:
-            stop_event.wait(2)
+            while not stop_event.is_set():
+                if queue._changed.wait(2 if idle_callback is not None else None):
+                    break
+                if idle_callback is not None and not stop_event.is_set():
+                    idle_callback()
             continue
         job_id, kind, value, attempts = job
         for name, count in skipped.items():

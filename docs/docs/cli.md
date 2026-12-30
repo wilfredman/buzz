@@ -311,7 +311,7 @@ The optional service supervisor starts the Gmail listener and transcript web
 server at Windows sign-in, and can also start Caddy. Its tray menu shows service
 status and opens the website or service logs. It retries exited processes with
 increasing delays and restarts the web server after repeated failed authenticated
-health checks. Its tray menu also shows queued and retrying Gmail jobs. A running
+health checks. Its tray menu also shows queued and failed Gmail jobs. A running
 listener reports whether Gmail watch registration or renewal succeeded, failed,
 or expired. After a valid Pub/Sub notification arrives, it shows the last
 notification time in local time for the current listener run. Receipt confirms
@@ -393,14 +393,15 @@ acknowledged or removed. Individual message-resolution jobs are saved before
 advancing the Gmail history checkpoint. New notifications take priority over
 recovery; recovery resolves one candidate at a time, with regular opportunities
 for both recovery and transcription even when new work keeps arriving.
-Failed jobs retry automatically with increasing delays
-up to five minutes, and interrupted jobs resume after restart. Job errors are
-recorded in the listener log and queue. Keep this database with the existing
+The worker starts queued jobs as soon as it is notified of new work. Failed jobs
+wait until another Gmail notification or a listener restart before retrying;
+interrupted jobs also resume after restart. Job errors are recorded in the
+listener log and queue. Keep this database with the existing
 history and processed-message files when moving the transcript folder.
 The listener spaces Gmail API requests at least one second apart. When Gmail
 reports a rate limit, listener requests pause together for at least one minute,
 with increasing backoff for repeated limits; queued jobs remain saved. The
-supervisor shows a tray warning and job status while quota errors are retrying.
+supervisor shows a tray warning and job status when quota errors occur.
 Other applications and separate Buzz processes are not covered by this
 listener's limiter and can still use the same Gmail quota.
 The listener loads its Whisper model in a separate worker at startup and reuses

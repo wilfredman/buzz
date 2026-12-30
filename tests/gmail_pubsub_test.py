@@ -4,6 +4,7 @@ import json
 import os
 import sqlite3
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
@@ -909,7 +910,7 @@ def test_pubsub_receipt_is_recorded_even_if_enqueue_fails(monkeypatch, tmp_path)
     subscriber = FakeSubscriber()
     message = FakeMessage()
     queue = SimpleNamespace(
-        enqueue=lambda *args: (_ for _ in ()).throw(sqlite3.OperationalError("disk"))
+        enqueue=lambda *args, **kwargs: (_ for _ in ()).throw(sqlite3.OperationalError("disk"))
     )
     monkeypatch.setattr("buzz.gmail_pubsub.time.time", lambda: 1760000000)
     listen_to_gmail_pubsub(
@@ -1003,7 +1004,7 @@ def test_reprocess_does_not_remove_transcript_edited_during_processing(monkeypat
 def test_pubsub_nacks_when_job_cannot_be_persisted():
     subscriber = FakeSubscriber()
     queue = SimpleNamespace(
-        enqueue=lambda *args: (_ for _ in ()).throw(sqlite3.OperationalError("disk"))
+        enqueue=lambda *args, **kwargs: (_ for _ in ()).throw(sqlite3.OperationalError("disk"))
     )
     message = FakeMessage()
     listen_to_gmail_pubsub(
@@ -1045,12 +1046,145 @@ def test_job_queue_recovers_running_jobs_and_retries_failures(tmp_path):
         status, attempts, retry_at, error = db.execute(
             "SELECT status, attempts, retry_at, last_error FROM jobs"
         ).fetchone()
-    assert (status, attempts, error) == ("pending", 1, "temporary failure")
-    assert queue.claim(retry_at - 1) is None
-    job = queue.claim(retry_at)
-    assert job[:3] == ("history:101", "history", "101")
-    queue.complete(job[0], retry_at)
+    assert (status, attempts, retry_at, error) == ("failed", 1, 0, "temporary failure")
     assert queue.claim(10**12) is None
+    queue = GmailJobQueue(path)
+    job = queue.claim(10**12)
+    assert job[:3] == ("history:101", "history", "101")
+    queue.complete(job[0], 10**12)
+    assert queue.claim(10**12) is None
+
+
+def test_new_gmail_notification_requeues_failed_jobs(tmp_path):
+    queue = GmailJobQueue(tmp_path / "jobs.sqlite3")
+    queue.enqueue("message", "old", "message:old")
+    job = queue.claim(10**12)
+    queue.fail(job[0], 1, "temporary failure", 10)
+    assert queue.claim(10**12) is None
+    queue.enqueue("reprocess", "other", "other")
+    assert queue.claim(10**12)[:3] == ("other", "reprocess", "other")
+    assert queue.claim(10**12) is None
+
+    subscriber = FakeSubscriber()
+    message = FakeMessage()
+    listen_to_gmail_pubsub(subscriber, "projects/test/subscriptions/buzz", object(), queue)
+    subscriber.callback(message)
+    assert message.acked
+    jobs = {queue.claim(10**12)[:3], queue.claim(10**12)[:3]}
+    assert jobs == {("message:old", "message", "old"), ("history:101", "history", "101")}
+
+
+def test_restart_requeues_legacy_delayed_failures(tmp_path):
+    queue = GmailJobQueue(tmp_path / "jobs.sqlite3")
+    queue.enqueue("message", "old", "message:old")
+    with sqlite3.connect(queue.path) as db:
+        db.execute(
+            "UPDATE jobs SET attempts = 1, retry_at = ?, last_error = 'old failure'",
+            (10**12,),
+        )
+    assert queue.claim(10**12 - 1) is None
+    recovered = GmailJobQueue(queue.path)
+    assert recovered.claim(time.time())[:3] == ("message:old", "message", "old")
+
+
+def test_failed_job_wakes_and_retries_after_gmail_notification(tmp_path, monkeypatch):
+    queue = GmailJobQueue(tmp_path / "jobs.sqlite3")
+    stop = threading.Event()
+    failed = threading.Event()
+    processed = threading.Event()
+    attempts = []
+    original_fail = queue.fail
+
+    def fail(*args):
+        original_fail(*args)
+        failed.set()
+
+    def process(value):
+        attempts.append(value)
+        if len(attempts) == 1:
+            raise RuntimeError("temporary failure")
+        processed.set()
+        stop.set()
+
+    monkeypatch.setattr(queue, "fail", fail)
+    processor = SimpleNamespace(
+        process_queued_message=process, process_history_id=lambda *args: None,
+    )
+    worker = threading.Thread(target=run_gmail_jobs, args=(queue, processor, stop))
+    worker.start()
+    try:
+        queue.enqueue("message", "old", "message:old")
+        assert failed.wait(5)
+        assert not processed.wait(0.2)
+        subscriber = FakeSubscriber()
+        message = FakeMessage()
+        listen_to_gmail_pubsub(subscriber, "projects/test/subscriptions/buzz", object(), queue)
+        subscriber.callback(message)
+        assert message.acked
+        assert processed.wait(2)
+        assert attempts == ["old", "old"]
+    finally:
+        stop.set()
+        queue.wake()
+        worker.join(timeout=5)
+    assert not worker.is_alive()
+
+
+def test_idle_worker_wakes_immediately_when_work_is_enqueued(tmp_path, monkeypatch):
+    queue = GmailJobQueue(tmp_path / "jobs.sqlite3")
+    stop = threading.Event()
+    idle = threading.Event()
+    processed = threading.Event()
+    original_claim = queue.claim
+
+    def claim(*args, **kwargs):
+        job = original_claim(*args, **kwargs)
+        if job is None:
+            idle.set()
+        return job
+
+    def process(value):
+        assert value == "new"
+        processed.set()
+        stop.set()
+
+    monkeypatch.setattr(queue, "claim", claim)
+    worker = threading.Thread(
+        target=run_gmail_jobs,
+        args=(queue, SimpleNamespace(process_queued_message=process), stop),
+    )
+    worker.start()
+    try:
+        assert idle.wait(5)
+        queue.enqueue("message", "new")
+        assert processed.wait(1)
+    finally:
+        stop.set()
+        queue.wake()
+        worker.join(timeout=5)
+    assert not worker.is_alive()
+
+
+def test_idle_resource_checks_do_not_poll_queue(tmp_path, monkeypatch):
+    queue = GmailJobQueue(tmp_path / "jobs.sqlite3")
+    stop = threading.Event()
+    checks = []
+    claims = []
+    original_claim = queue.claim
+
+    def claim(*args, **kwargs):
+        claims.append(1)
+        return original_claim(*args, **kwargs)
+
+    def check_resources():
+        checks.append(1)
+        if len(checks) == 2:
+            stop.set()
+
+    monkeypatch.setattr(queue, "claim", claim)
+    run_gmail_jobs(queue, object(), stop, idle_callback=check_resources)
+    assert len(claims) == 1
+    assert len(checks) == 2
 
 
 def test_job_queue_checks_idle_resources_between_jobs(tmp_path):
@@ -1117,7 +1251,7 @@ def test_quota_error_delays_other_queued_gmail_jobs(monkeypatch, tmp_path):
     assert calls == [0, 60]
     with sqlite3.connect(queue.path) as db:
         assert db.execute("SELECT id, status FROM jobs ORDER BY id").fetchall() == [
-            ("first", "pending"), ("second", "completed"),
+            ("first", "failed"), ("second", "completed"),
         ]
 
 
@@ -1353,13 +1487,15 @@ def test_resolution_failure_retries_without_losing_candidate(tmp_path, monkeypat
         status, attempts, retry_at = db.execute(
             "SELECT status, attempts, retry_at FROM jobs WHERE id = 'recovery:candidate'"
         ).fetchone()
-    assert (status, attempts) == ("pending", 1)
+    assert (status, attempts, retry_at) == ("failed", 1, 0)
     monkeypatch.setattr(
         "buzz.gmail_pubsub.resolve_latest_message_ids", lambda *_: {"latest"}
     )
-    job = queue.claim(retry_at)
+    assert queue.claim(10**12) is None
+    queue = GmailJobQueue(queue.path)
+    job = queue.claim(10**12)
     processor.process_queued_resolution(job[2], queue, recovery=True)
-    queue.complete(job[0], retry_at)
+    queue.complete(job[0], 10**12)
     assert queue.claim(10**12)[:3] == ("message:latest", "message", "latest")
 
 

@@ -512,7 +512,9 @@ def listen_to_gmail_pubsub(
             if queue is None:
                 processor.process_history_id(str(history_id))
             else:
-                queue.enqueue("history", str(history_id), f"history:{history_id}")
+                queue.enqueue(
+                    "history", str(history_id), f"history:{history_id}", retry_failed=True,
+                )
             message.ack()
         except (
             GmailError,
@@ -695,6 +697,7 @@ def run_gmail_listener(argv: list[str]) -> int:
 
     listener_lock = None
     queue_lock = None
+    queue = None
     task_runner = None
     stop_event = threading.Event()
     watch_status = GmailWatchStatus(os.environ.get("BUZZ_GMAIL_WATCH_STATUS_FILE"))
@@ -796,6 +799,7 @@ def run_gmail_listener(argv: list[str]) -> int:
         finally:
             processor.stop()
             stop_event.set()
+            queue.wake()
             request_thread.join(timeout=5)
             renewal_thread.join(timeout=5)
             worker.join(timeout=5)
@@ -816,6 +820,8 @@ def run_gmail_listener(argv: list[str]) -> int:
         return 1
     finally:
         stop_event.set()
+        if queue is not None:
+            queue.wake()
         if task_runner:
             task_runner.stop()
         if queue_lock and queue_lock.isLocked():

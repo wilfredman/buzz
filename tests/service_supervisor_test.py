@@ -158,17 +158,17 @@ def test_config_rejects_invalid_model_engine(tmp_path, engine):
         ServiceConfig.load(path)
 
 
-def test_job_status_reports_pending_retries(tmp_path):
+def test_job_status_reports_failed_jobs(tmp_path):
     queue = GmailJobQueue(tmp_path / ".gmail-history.jobs.sqlite3")
     queue.enqueue("history", "101")
     job = queue.claim(10**12)
     queue.fail(job[0], 1, "temporary", 10)
     assert service_supervisor._job_status(str(tmp_path)) == (
-        "1 queued, 1 retrying", True, False
+        "0 queued, 1 failed", True, False
     )
     queue.complete(job[0], 20)
     assert service_supervisor._job_status(str(tmp_path)) == (
-        "0 queued, 0 retrying", False, False
+        "0 queued, 0 failed", False, False
     )
 
 
@@ -178,11 +178,11 @@ def test_job_status_identifies_quota_and_clears_after_recovery(tmp_path):
     job = queue.claim(10**12)
     queue.fail(job[0], 1, 'HTTP 403: "reason": "rateLimitExceeded"', 10)
     assert service_supervisor._job_status(str(tmp_path)) == (
-        "Gmail rate limited; 1 queued, 1 retrying", True, True
+        "Gmail rate limited; 0 queued, 1 failed", True, True
     )
     queue.complete(job[0], 20)
     assert service_supervisor._job_status(str(tmp_path)) == (
-        "0 queued, 0 retrying", False, False
+        "0 queued, 0 failed", False, False
     )
 
 
@@ -334,7 +334,7 @@ def test_tray_displays_watch_result_and_warns_on_failure(tmp_path):
     assert len(messages) == 1
 
 
-def test_tray_notifies_once_when_retry_changes_to_quota(monkeypatch, tmp_path):
+def test_tray_notifies_once_when_failure_changes_to_quota(monkeypatch, tmp_path):
     class Action:
         def setText(self, text):
             self.text = text
@@ -365,11 +365,11 @@ def test_tray_notifies_once_when_retry_changes_to_quota(monkeypatch, tmp_path):
     tray.last_attention = {"Gmail jobs": True}
     tray.next_job_check = 0
     tray.next_health_check = float("inf")
-    tray.jobs_detail = "1 queued, 1 retrying"
+    tray.jobs_detail = "0 queued, 1 failed"
     tray._finish_health_checks = lambda now: None
     monkeypatch.setattr(
         service_supervisor, "_job_status",
-        lambda directory: ("Gmail rate limited; 1 queued, 1 retrying", True, True),
+        lambda directory: ("Gmail rate limited; 0 queued, 1 failed", True, True),
     )
     tray.tick()
     assert len(messages) == 1

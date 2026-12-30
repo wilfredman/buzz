@@ -283,24 +283,25 @@ def _job_status(output_directory: str) -> tuple[str, bool, bool]:
         with closing(sqlite3.connect(
             path.resolve().as_uri() + "?mode=ro", uri=True, timeout=1
         )) as db:
-            waiting, retrying, rate_limited = db.execute(
-                "SELECT COUNT(*), COALESCE(SUM(attempts > 0), 0), "
+            waiting, failed, rate_limited = db.execute(
+                "SELECT COALESCE(SUM(status IN ('pending', 'running')), 0), "
+                "COALESCE(SUM(status = 'failed'), 0), "
                 "COALESCE(SUM(CASE WHEN "
                 "lower(COALESCE(last_error, '')) LIKE '%ratelimitexceeded%' OR "
                 "lower(COALESCE(last_error, '')) LIKE '%quotaexceeded%' OR "
                 "lower(COALESCE(last_error, '')) LIKE '%httperror 429%' "
                 "THEN 1 ELSE 0 END), 0) FROM jobs "
-                "WHERE status IN ('pending', 'running')"
+                "WHERE status IN ('pending', 'running', 'failed')"
             ).fetchone()
     except sqlite3.Error as exc:
         logging.warning("Could not read Gmail job status: %s", exc)
         return _("Unavailable; see service logs"), True, False
-    detail = _("{waiting} queued, {retrying} retrying").format(
-        waiting=waiting, retrying=retrying
+    detail = _("{waiting} queued, {failed} failed").format(
+        waiting=waiting, failed=failed
     )
     if rate_limited:
         detail = _("Gmail rate limited; {status}").format(status=detail)
-    return detail, bool(retrying), bool(rate_limited)
+    return detail, bool(failed), bool(rate_limited)
 
 
 def _watch_status(path: Path | None, running: bool, elapsed: float) -> tuple[str, bool]:
