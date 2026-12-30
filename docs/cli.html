@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="generator" content="Docusaurus v2.4.1">
 <title data-rh="true">CLI | Buzz</title><meta data-rh="true" name="viewport" content="width=device-width,initial-scale=1"><meta data-rh="true" name="twitter:card" content="summary_large_image"><meta data-rh="true" property="og:image" content="https://chidiwilliams.github.io/buzz/img/favicon.ico"><meta data-rh="true" name="twitter:image" content="https://chidiwilliams.github.io/buzz/img/favicon.ico"><meta data-rh="true" property="og:url" content="https://chidiwilliams.github.io/buzz/docs/cli"><meta data-rh="true" name="docusaurus_locale" content="en"><meta data-rh="true" name="docsearch:language" content="en"><meta data-rh="true" name="docusaurus_version" content="current"><meta data-rh="true" name="docusaurus_tag" content="docs-default-current"><meta data-rh="true" name="docsearch:version" content="current"><meta data-rh="true" name="docsearch:docusaurus_tag" content="docs-default-current"><meta data-rh="true" property="og:title" content="CLI | Buzz"><meta data-rh="true" name="description" content="Commands"><meta data-rh="true" property="og:description" content="Commands"><link data-rh="true" rel="icon" href="/buzz/img/favicon.ico"><link data-rh="true" rel="canonical" href="https://chidiwilliams.github.io/buzz/docs/cli"><link data-rh="true" rel="alternate" href="https://chidiwilliams.github.io/buzz/docs/cli" hreflang="en-US"><link data-rh="true" rel="alternate" href="https://chidiwilliams.github.io/buzz/zh/docs/cli" hreflang="zh-CN"><link data-rh="true" rel="alternate" href="https://chidiwilliams.github.io/buzz/docs/cli" hreflang="x-default"><link rel="stylesheet" href="/buzz/assets/css/styles.5917496c.css">
-<link rel="preload" href="/buzz/assets/js/runtime~main.055fd6d2.js" as="script">
+<link rel="preload" href="/buzz/assets/js/runtime~main.d9d51588.js" as="script">
 <link rel="preload" href="/buzz/assets/js/main.492a409c.js" as="script">
 </head>
 <body class="navigation-with-keyboard">
@@ -51,10 +51,6 @@ It may also include unrelated files in that folder. Files outside it, Buzz
 configuration, and credentials are not included. Back up credentials separately
 as described above and note the Google Cloud project ID, website username, topic,
 subscription, and any customized service settings.
-Processed Gmail message IDs are stored in a <code>.processed.sqlite3</code> file next to
-the Gmail history state file. Existing <code>.processed.json</code> files are imported
-automatically and kept as a backup, but are no longer updated. Older Buzz
-versions cannot see IDs added to the database.
 Absolute source-audio paths recorded in transcripts still point to the original
 computer after restoring to a different folder.</p><ol><li>Unlock an encrypted drive. The ZIP is not encrypted by Buzz and contains
 sensitive information; do not save it to an unencrypted location.</li><li>Stop any other programs or computers that write to the transcript folder.
@@ -143,11 +139,8 @@ interrupted. Before uninstalling, stop the services from the tray and remove
 <strong>Buzz Service Supervisor</strong> from the current user&#x27;s Windows startup entries.</p><p>The installer can configure the bundled version directly; the commands above
 are for a source checkout.</p><p>Gmail notifications and reprocess requests are saved in
 <code>.gmail-history.jobs.sqlite3</code> in the transcript folder before they are
-acknowledged or removed. The listener watches for reprocess requests immediately
-and recovers requests left while it was stopped at startup, without polling the
-request folder. If a request cannot be saved, it remains in the folder for
-another request-file change or a listener restart. Individual message-resolution
-jobs are saved before advancing the Gmail history checkpoint. New notifications take priority over
+acknowledged or removed. Individual message-resolution jobs are saved before
+advancing the Gmail history checkpoint. New notifications take priority over
 recovery; recovery resolves one candidate at a time, with regular opportunities
 for both recovery and transcription even when new work keeps arriving.
 The worker starts queued jobs as soon as it is notified of new work. Failed jobs
@@ -472,13 +465,10 @@ two; live connections are limited to one fewer than the number of threads so
 that a worker remains available for other requests.</p><p>The web app caches transcript contents in a SQLite index under Buzz&#x27;s
 current-user cache directory, in <code>transcript-indexes</code>. The index contains
 private transcript text and should be protected like the original files.
-Filesystem notifications update the index for new, changed, or deleted TXT files.
-If too many file changes accumulate, Buzz uses a full recheck rather than
-retaining an unbounded list of paths. A full recheck also runs on the first request
-after five minutes to recover missed notifications and catch unusual edits that
-preserve file metadata. If the watcher stops, Buzz logs the problem and checks the
-folder on requests. If necessary, stop the web app and delete its index file;
-Buzz recreates it from the transcripts at startup.
+Each request checks for new, changed, or deleted TXT files at most once without
+rereading unchanged files. A full recheck runs every five minutes to catch unusual
+edits that preserve file metadata. If necessary, stop the web app and delete its
+index file; Buzz recreates it from the transcripts on the next request.
 Calendar dates and record IDs are indexed; arbitrary substring searches still
 scan the cached text.</p><p>For Gmail listener transcripts with a message ID and source filename, use
 <strong>Download to play</strong> in the message list or <strong>Download to play original
@@ -513,7 +503,7 @@ the plaintext JSON files</li><li>Uses the <code>small</code> Whisper model by de
 model and <code>--prompt</code> can guide recognition of names or letter sequences</li><li><code>--model-engine fasterwhisper</code> selects Faster Whisper with CPU int8 inference</li><li>For an existing Gmail message, <code>--reprocess-message-id</code> bypasses the
 processed-message cache and transcribes that exact message ID</li></ul><p>The service account needs Pub/Sub Admin permissions for the one-time setup.
 After setup, the listener can use a narrower Pub/Sub Subscriber role.</p></div></article><nav class="pagination-nav docusaurus-mt-lg" aria-label="Docs pages"><a class="pagination-nav__link pagination-nav__link--prev" href="/buzz/docs/preferences"><div class="pagination-nav__sublabel">Previous</div><div class="pagination-nav__label">Preferences</div></a><a class="pagination-nav__link pagination-nav__link--next" href="/buzz/docs/faq"><div class="pagination-nav__sublabel">Next</div><div class="pagination-nav__label">FAQ</div></a></nav></div></div><div class="col col--3"><div class="tableOfContents_bqdL thin-scrollbar theme-doc-toc-desktop"><ul class="table-of-contents table-of-contents__left-border"><li><a href="#commands" class="table-of-contents__link toc-highlight">Commands</a><ul><li><a href="#add" class="table-of-contents__link toc-highlight"><code>add</code></a></li><li><a href="#back-up-credentials-for-a-windows-installation" class="table-of-contents__link toc-highlight">Back up credentials for a Windows installation</a></li><li><a href="#back-up-and-restore-voicemail-data" class="table-of-contents__link toc-highlight">Back up and restore voicemail data</a></li><li><a href="#gmail" class="table-of-contents__link toc-highlight"><code>gmail</code></a></li><li><a href="#private-transcript-web-app" class="table-of-contents__link toc-highlight">Private transcript web app</a></li><li><a href="#gmail-event-listener-no-polling" class="table-of-contents__link toc-highlight">Gmail event listener (no polling)</a></li></ul></li></ul></div></div></div></div></main></div></div></div>
-<script src="/buzz/assets/js/runtime~main.055fd6d2.js"></script>
+<script src="/buzz/assets/js/runtime~main.d9d51588.js"></script>
 <script src="/buzz/assets/js/main.492a409c.js"></script>
 </body>
 </html>
