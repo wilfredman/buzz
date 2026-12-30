@@ -590,6 +590,7 @@
         <a class="settings-button" href="{{ url_for('metrics', date=date, month=month, q=query, phone=phone, gmail_id=gmail_id, sort=sort_order, **filter_args) }}">Metrics</a>
         <a class="settings-button" href="{{ url_for('insights', date=date, month=month, q=query, phone=phone, gmail_id=gmail_id, sort=sort_order, **filter_args) }}">Insights</a>
         <a class="settings-button" href="{{ reports_url }}">Reports</a>
+        <a class="settings-button" href="{{ url_for('reset_completed_followups', date=date, month=month, q=query, phone=phone, gmail_id=gmail_id, sort=sort_order, **filter_args) }}">Bulk Update</a>
         <a class="settings-button" href="{{ url_for('settings', date=date, month=month, q=query, phone=phone, gmail_id=gmail_id, sort=sort_order, **filter_args) }}">Settings</a>
         <a class="settings-button" href="{{ url_for('filter_values', date=date, month=month, q=query, phone=phone, gmail_id=gmail_id, sort=sort_order, **filter_args) }}">Configure values</a>
         <form class="logout-form" method="post" action="{{ url_for('logout') }}">

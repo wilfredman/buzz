@@ -711,13 +711,21 @@ exclusion; calls in the voicemail's
 recorded minute are not considered later. Shared numbers, incomplete imports,
 and positive call duration do not guarantee that the caller spoke to staff.
 
-For a one-time review, open **Settings → Review follow-ups**. After importing all
-relevant call records, preview and confirm a reset of Completed messages without a
-later outgoing call with a nonzero duration. Configured fax-line calls do not
-count. Missing caller IDs or timestamps, uncertain call durations, and calls in
-the voicemail's recorded minute are left Completed for review. Notes are kept.
-Incomplete call imports may cause incorrect resets, and a nonzero duration does
-not prove a conversation. This does not change future automatic follow-up rules.
+Use **Bulk Update** beside Reports to choose a current and new follow-up status,
+an optional date range, and whether to select messages with or without a later
+outgoing voice call, or regardless of calls. Preview the count and confirm with
+`RESET` before changing anything. Notes are kept. Messages sharing a follow-up
+are updated together, even if some fall outside the selected dates. Date ranges
+exclude undated messages and use the same date as the message calendar. Current
+message filters do not limit the bulk update.
+
+The call filters require imported records and match caller ID against later
+outgoing calls with a nonzero duration; configured fax-line calls do not count.
+Missing caller IDs or timestamps, uncertain call durations, and calls in the
+voicemail's recorded minute are excluded when a call filter is selected.
+Incomplete call imports may cause incorrect results, and a nonzero duration does
+not prove a conversation. Back up the transcript folder and follow-up database
+first; bulk updates do not change future automatic follow-up rules.
 
 Voicemail date and time are used when available; otherwise the received or
 email timestamp is used. Timestamps are compared as displayed, without time

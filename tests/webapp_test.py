@@ -4345,6 +4345,131 @@ def test_followup_initializes_existing_as_completed_and_new_arrivals_as_new(tmp_
     } == statuses
 
 
+def test_bulk_update_filters_status_and_dates_without_call_history(tmp_path):
+    for name, date in (("inside", "December 21, 2026"), ("outside", "December 22, 2026")):
+        (tmp_path / f"{name}.txt").write_text(
+            f"Voicemail date: {date}\n\nTranscript:\nMessage.", encoding="utf-8"
+        )
+    app = create_app(str(tmp_path), "admin", "secret")
+    client = _logged_in(app)
+    record_id = parse_transcript(tmp_path / "inside.txt").record_id
+    for name in ("inside", "outside"):
+        current_id = parse_transcript(tmp_path / f"{name}.txt").record_id
+        assert client.post(f"/transcript/{current_id}/followup", data={
+            "status": "in_progress", "note": "Keep this note.",
+            "followup_token": webapp._action_token(app, current_id, "followup"),
+        }).status_code == 302
+    params = {
+        "bulk_preview": "1", "bulk_source": "in_progress", "bulk_target": "new",
+        "bulk_calls": "all", "bulk_date_from": "2026-12-21", "bulk_date_to": "2026-12-21",
+    }
+    page = client.get("/settings/followup-reset", query_string=params).get_data(as_text=True)
+    assert "1 follow-up can be updated" in page
+    preview = re.search(r'name="preview" value="([^"]+)"', page).group(1)
+    token = webapp._action_token(app, "global", "reset-completed-followup")
+    assert client.post("/settings/followup-reset", data={
+        **params, "bulk_target": "completed", "preview": preview,
+        "csrf_token": token, "confirm": "RESET",
+    }).status_code == 400
+    response = client.post("/settings/followup-reset", data={
+        **params, "preview": preview, "csrf_token": token, "confirm": "RESET",
+    }, follow_redirects=True)
+    assert response.status_code == 200
+    assert b"Updated 1 follow-up to New" in response.data
+    assert {row["filename"]: row["followup_status"] for row in client.get("/api/transcripts").json} == {
+        "inside.txt": "new", "outside.txt": "in_progress",
+    }
+    assert b"Keep this note." in client.get(f"/transcript/{record_id}").data
+
+
+def test_bulk_update_can_select_later_voice_calls(tmp_path):
+    for name, number in (
+        ("called", "4165550101"), ("not-called", "4165550102"), ("uncertain", "4165550103"),
+    ):
+        (tmp_path / f"{name}.txt").write_text(
+            f"Caller ID: {number}\nVoicemail date: December 21, 2026\n"
+            "Voicemail time: 9:00 AM\n\nTranscript:\nMessage.", encoding="utf-8"
+        )
+    store = CallHistory(str(tmp_path))
+    outgoing = {
+        "Caller": "9055550100",
+        "Calling/Receiving": "Calling", "Start time": "2026-Dec-21 09:02:00 EST",
+        "End time": "2026-Dec-21 09:03:00 EST",
+    }
+    store.import_csv(_call_csv(
+        {**outgoing, "Receiving number": "4165550101", "Call duration": "00:00:10"},
+        {**outgoing, "Receiving number": "4165550103", "Call duration": ""},
+    ))
+    app = create_app(str(tmp_path), "admin", "secret")
+    client = _logged_in(app)
+    params = {
+        "bulk_preview": "1", "bulk_source": "completed", "bulk_target": "new",
+        "bulk_calls": "with", "bulk_date_from": "", "bulk_date_to": "",
+    }
+    page = client.get("/settings/followup-reset", query_string=params).get_data(as_text=True)
+    assert "1 follow-up can be updated" in page
+    assert "1 cannot be checked reliably" in page
+    preview = re.search(r'name="preview" value="([^"]+)"', page).group(1)
+    assert client.post("/settings/followup-reset", data={
+        **params, "preview": preview,
+        "csrf_token": webapp._action_token(app, "global", "reset-completed-followup"),
+        "confirm": "RESET",
+    }).status_code == 302
+    assert {row["filename"]: row["followup_status"] for row in client.get("/api/transcripts").json} == {
+        "called.txt": "new", "not-called.txt": "completed", "uncertain.txt": "completed",
+    }
+
+
+def test_bulk_update_custom_status_and_shared_followup_across_dates(tmp_path):
+    app = create_app(str(tmp_path), "admin", "secret")
+    client = _logged_in(app)
+    client.get("/")
+    for name, date in (("first", "December 21, 2026"), ("second", "December 22, 2026")):
+        (tmp_path / f"{name}.txt").write_text(
+            "Gmail message ID: ABC123\nSource file: ABC123-voice.wav\n"
+            f"Voicemail date: {date}\n\nTranscript:\nMessage.", encoding="utf-8",
+        )
+    assert client.post("/filter-values", data={
+        "csrf_token": webapp._action_token(app, "global", "filter-values"),
+        "category": "followup", "action": "add", "value": "Needs review",
+    }).status_code == 302
+    with sqlite3.connect(tmp_path / ".buzz-followup.sqlite3") as db:
+        custom = db.execute(
+            "SELECT status FROM followup_choices WHERE label = 'Needs review'"
+        ).fetchone()[0]
+    params = {
+        "bulk_preview": "1", "bulk_source": "new", "bulk_target": custom,
+        "bulk_calls": "all", "bulk_date_from": "2026-12-21", "bulk_date_to": "2026-12-21",
+    }
+    page = client.get("/settings/followup-reset", query_string=params).get_data(as_text=True)
+    assert "1 follow-up can be updated" in page
+    assert "including any outside the selected dates" in page
+    preview = re.search(r'name="preview" value="([^"]+)"', page).group(1)
+    assert client.post("/settings/followup-reset", data={
+        **params, "preview": preview,
+        "csrf_token": webapp._action_token(app, "global", "reset-completed-followup"),
+        "confirm": "RESET",
+    }).status_code == 302
+    assert {
+        row["filename"]: row["followup_status"] for row in client.get("/api/transcripts").json
+    } == {"first.txt": custom, "second.txt": custom}
+
+
+@pytest.mark.parametrize("params", [
+    {"bulk_source": "invalid"}, {"bulk_target": "invalid"}, {"bulk_calls": "invalid"},
+    {"bulk_source": "new", "bulk_target": "new"},
+    {"bulk_date_from": "2026-12-22", "bulk_date_to": "2026-12-21"},
+    {"bulk_date_from": "invalid"},
+])
+def test_bulk_update_rejects_invalid_filters(tmp_path, params):
+    app = create_app(str(tmp_path), "admin", "secret")
+    client = _logged_in(app)
+    response = client.get("/settings/followup-reset", query_string={
+        "bulk_preview": "1", "bulk_calls": "all", **params,
+    })
+    assert response.status_code == 400
+
+
 def test_reset_completed_followups_without_later_voice_calls(tmp_path):
     for name, metadata in (
         ("zero", "Caller ID: 4165550101\nVoicemail date: December 21, 2026\nVoicemail time: 9:00 AM"),
@@ -4387,9 +4512,11 @@ def test_reset_completed_followups_without_later_voice_calls(tmp_path):
         )
     assert app.test_client().get("/settings/followup-reset").status_code == 302
     settings = client.get("/settings?date=2026-12-21").get_data(as_text=True)
-    assert 'href="/settings/followup-reset?date=2026-12-21">Review follow-ups</a>' in settings
-    preview = client.get("/settings/followup-reset").get_data(as_text=True)
-    assert "3 completed follow-ups can be reset" in preview
+    assert "Review completed follow-ups" not in settings
+    messages = client.get("/?date=2026-12-21").get_data(as_text=True)
+    assert re.search(r'>Reports</a>\s*<a class="settings-button" href="[^"]+">Bulk Update</a>', messages)
+    preview = client.get("/settings/followup-reset?bulk_preview=1").get_data(as_text=True)
+    assert "3 follow-ups can be updated" in preview
     assert all(row["followup_status"] == "completed" for row in client.get("/api/transcripts").json)
     url = "/settings/followup-reset"
     assert client.post(url, data={"csrf_token": "wrong", "confirm": "RESET"}).status_code == 400
@@ -4399,7 +4526,7 @@ def test_reset_completed_followups_without_later_voice_calls(tmp_path):
     assert match is not None
     data = {"csrf_token": token, "confirm": "RESET", "preview": match.group(1)}
     response = client.post(url, data=data, follow_redirects=True)
-    assert b"Reset 3 completed follow-ups" in response.data
+    assert b"Updated 3 follow-ups to New" in response.data
     statuses = {
         row["filename"]: row["followup_status"]
         for row in client.get("/api/transcripts").json
@@ -4445,7 +4572,7 @@ def test_followup_reset_rejects_stale_preview(tmp_path):
     store.import_csv(_call_csv({"Calling/Receiving": "Calling", "Call duration": "00:00:00"}))
     app = create_app(str(tmp_path), "admin", "secret")
     client = _logged_in(app)
-    page = client.get("/settings/followup-reset").get_data(as_text=True)
+    page = client.get("/settings/followup-reset?bulk_preview=1").get_data(as_text=True)
     match = re.search(r'name="preview" value="([^"]+)"', page)
     assert match is not None
     record = parse_transcript(tmp_path / "4165550101.txt")
@@ -4470,12 +4597,15 @@ def test_followup_reset_requires_imported_call_records(tmp_path):
     )
     app = create_app(str(tmp_path), "admin", "secret")
     client = _logged_in(app)
-    response = client.get("/settings/followup-reset")
+    assert client.get("/settings/followup-reset").status_code == 200
+    response = client.get("/settings/followup-reset?bulk_preview=1")
     assert response.status_code == 400
     assert b"Import call records" in response.data
+    assert b'role="alert"' in response.data
+    assert b'All, regardless of calls' in response.data
     assert client.get("/api/transcripts").json[0]["followup_status"] == "completed"
     CallHistory(str(tmp_path)).metrics()
-    assert client.get("/settings/followup-reset").status_code == 400
+    assert client.get("/settings/followup-reset?bulk_preview=1").status_code == 400
 
 
 def test_followup_reset_uses_precise_received_time_and_preserves_shared_state(tmp_path):
@@ -4502,8 +4632,8 @@ def test_followup_reset_uses_precise_received_time_and_preserves_shared_state(tm
     ))
     app = create_app(str(tmp_path), "admin", "secret")
     client = _logged_in(app)
-    page = client.get("/settings/followup-reset").get_data(as_text=True)
-    assert "1 completed follow-up can be reset" in page
+    page = client.get("/settings/followup-reset?bulk_preview=1").get_data(as_text=True)
+    assert "1 follow-up can be updated" in page
     preview = re.search(r'name="preview" value="([^"]+)"', page)
     assert preview is not None
     assert client.post("/settings/followup-reset", data={
@@ -4774,8 +4904,8 @@ def test_followup_reset_does_not_reapply_an_old_incoming_reception_call(tmp_path
     }))
     app = create_app(str(tmp_path), "admin", "secret")
     client = _logged_in(app)
-    page = client.get("/settings/followup-reset").get_data(as_text=True)
-    assert "1 completed follow-up can be reset" in page
+    page = client.get("/settings/followup-reset?bulk_preview=1").get_data(as_text=True)
+    assert "1 follow-up can be updated" in page
     preview = re.search(r'name="preview" value="([^"]+)"', page).group(1)
     assert client.post("/settings/followup-reset", data={
         "csrf_token": webapp._action_token(app, "global", "reset-completed-followup"),

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Review completed follow-ups</title>
+  <title>Bulk Update Follow-ups</title>
   <script>
     if (localStorage.getItem("buzz-web-theme") === "light") {
       document.documentElement.dataset.theme = "light";
@@ -13,29 +13,70 @@
     :root { color-scheme: light; background: #f1f7f8; color: #203348; font-family: system-ui, sans-serif; }
     body { margin: 2rem auto; max-width: 48rem; padding: 0 1rem; }
     a { color: #167b7e; }
-    input, button { font: inherit; padding: .5rem; }
+    label { display: block; margin: .75rem 0; }
+    input, select, button { font: inherit; padding: .5rem; }
     html[data-theme="dark"] { color-scheme: dark; background: #101b26; color: #dce8ed; }
     html[data-theme="dark"] a { color: #75d1c9; }
   </style>
 </head>
 <body>
-  <p><a href="{{ url_for('settings', **calendar_args) }}">← Back to settings</a></p>
-  <h1>Review completed follow-ups</h1>
-  <p>{{ reset }} completed follow-up{{ 's' if reset != 1 else '' }} can be reset to New. {{ kept_call }} have a later
-    outgoing call with a nonzero duration, and {{ uncertain }} cannot be checked reliably.</p>
-  <p>Only caller ID is matched. Fax-line calls and zero-duration calls do not count as voice
-    calls. Matching call records do not prove a conversation took place. Results assume
-    all relevant call records have been imported; missing records can cause incorrect resets.</p>
-  <p>Notes are preserved. Changes are rechecked when you confirm; this does not change
-    automatic follow-up behavior for future calls. Back up the transcript folder and its
-    follow-up database before proceeding.</p>
-  {% if reset %}
+  <p><a href="{{ url_for('index', **calendar_args) }}">← Back to messages</a></p>
+  <h1>Bulk Update Follow-ups</h1>
+  {% for message in get_flashed_messages() %}<p role="status">{{ message }}</p>{% endfor %}
+  <p>Choose follow-ups to update, then review the count before confirming.</p>
+  <p>Current message filters do not limit this update. Leave both dates blank to include all dates.</p>
+  {% if error %}<p role="alert">{{ error }}</p>{% endif %}
+  <form method="get" action="{{ url_for('reset_completed_followups') }}">
+    {% for key, value in calendar_args.items() %}{% for item in ([value] if value is string else value) %}<input type="hidden" name="{{ key }}" value="{{ item }}">{% endfor %}{% endfor %}
+    <input type="hidden" name="bulk_preview" value="1">
+    <label>Current follow-up
+      <select name="bulk_source">
+        {% for value, label in followup_labels.items() %}<option value="{{ value }}" {% if value == options.bulk_source %}selected{% endif %}>{{ label }}</option>{% endfor %}
+      </select>
+    </label>
+    <label>Change follow-up to
+      <select name="bulk_target">
+        {% for value, label in followup_labels.items() %}<option value="{{ value }}" {% if value == options.bulk_target %}selected{% endif %}>{{ label }}</option>{% endfor %}
+      </select>
+    </label>
+    <label>Later outgoing voice call
+      <select name="bulk_calls">
+        <option value="without" {% if options.bulk_calls == 'without' %}selected{% endif %}>Without a later voice call</option>
+        <option value="with" {% if options.bulk_calls == 'with' %}selected{% endif %}>With a later voice call</option>
+        <option value="all" {% if options.bulk_calls == 'all' %}selected{% endif %}>All, regardless of calls</option>
+      </select>
+    </label>
+    <label>From date <input type="date" name="bulk_date_from" value="{{ options.bulk_date_from }}"></label>
+    <label>To date <input type="date" name="bulk_date_to" value="{{ options.bulk_date_to }}"></label>
+    <button type="submit">Preview update</button>
+  </form>
+  <p>Dates use the message date shown in Buzz. With a date range, undated messages are excluded.
+    Messages sharing a follow-up are updated together, including any outside the selected dates.</p>
+  <p>Call filters require imported call records. They match caller ID against later outgoing calls
+    with nonzero duration; fax-line and zero-duration calls do not count. When filtering by calls,
+    uncertain matches are excluded. Missing call records can cause incorrect results, and a call
+    does not prove a conversation.</p>
+  <p>Notes are preserved. Results are rechecked when you confirm. Future automatic follow-up behavior
+    is unchanged. Back up the transcript folder and its follow-up database before proceeding.</p>
+  {% if result is not none %}
+  <h2>Preview</h2>
+  <p>Change {{ followup_labels[options.bulk_source] }} to {{ followup_labels[options.bulk_target] }}.
+    {% if options.bulk_calls == 'without' %}Without a later outgoing voice call.
+    {% elif options.bulk_calls == 'with' %}With a later outgoing voice call.
+    {% else %}Regardless of calls.{% endif %}
+    Dates: {{ options.bulk_date_from or 'Any' }} to {{ options.bulk_date_to or 'Any' }}.
+    Preview again after changing the options above.</p>
+  <p>{{ result[0] }} follow-up{{ 's' if result[0] != 1 else '' }} can be updated.
+    {% if options.bulk_calls != 'all' %}{{ result[1] }} have a later outgoing voice call, and {{ result[2] }} cannot be checked reliably.{% endif %}</p>
+  {% if result[0] %}
   <form method="post" action="{{ url_for('reset_completed_followups', **calendar_args) }}">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <input type="hidden" name="preview" value="{{ preview }}">
+    <input type="hidden" name="preview" value="{{ result[3] }}">
+    {% for key, value in options.items() %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
     <label>Enter RESET to confirm <input name="confirm" required autocomplete="off"></label>
-    <button type="submit">Reset completed follow-ups</button>
+    <button type="submit">Update follow-ups</button>
   </form>
+  {% endif %}
   {% endif %}
 </body>
 </html>

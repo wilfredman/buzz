@@ -764,36 +764,65 @@ class TranscriptIndex:
                 (key, latest),
             )
 
-    def reset_completed_without_voice_calls(
-        self, expected_preview: str | None = None,
+    def bulk_update_followups(
+        self, source: str, target: str, calls: str, date_from: str, date_to: str,
+        expected_preview: str | None = None,
     ) -> tuple[int, int, int, str]:
+        if calls not in ("without", "with", "all"):
+            raise ValueError("Invalid call filter.")
+        if date_from:
+            _parse_calendar_date(date_from)
+        if date_to:
+            _parse_calendar_date(date_to)
+        if date_from and date_to and date_from > date_to:
+            raise ValueError("Start date must not be after end date.")
         with self._snapshot() as db:
+            statuses = set(FOLLOWUP_LABELS) | {
+                row[0] for row in db.execute("SELECT status FROM followup.followup_choices")
+            }
+            if source not in statuses or target not in statuses:
+                raise ValueError("Invalid follow-up status.")
+            if source == target:
+                raise ValueError("Choose different source and destination statuses.")
             databases = {row[1] for row in db.execute("PRAGMA database_list")}
-            if "call_history" not in databases or not db.execute(
+            has_calls = "call_history" in databases and bool(db.execute(
                 "SELECT 1 FROM call_history.calls LIMIT 1"
-            ).fetchone():
+            ).fetchone())
+            if calls != "all" and not has_calls:
                 raise ValueError("Import call records before reviewing follow-ups.")
-            row = db.execute(
-                "SELECT value FROM call_history.settings WHERE key = 'business_lines'"
-            ).fetchone()
+            row = (
+                db.execute(
+                    "SELECT value FROM call_history.settings WHERE key = 'business_lines'"
+                ).fetchone() if has_calls else None
+            )
             lines = json.loads(row[0]) if row else {}
             business_numbers = {phone_number(value) for value in lines.values()}
             fax = phone_number(lines.get("Fax", ""))
-            incoming = self._reception_contact_maps(db)[1]
-            groups: dict[str, list[TranscriptRecord]] = {}
-            for key, data in db.execute(
-                """SELECT followup_key(t.path, t.data), t.data FROM transcripts t
-                   JOIN followup.states s ON s.key = followup_key(t.path, t.data)
-                   WHERE s.status = 'completed'"""
+            incoming = self._reception_contact_maps(db)[1] if has_calls else {}
+            groups: dict[str, list[tuple[TranscriptRecord, str | None]]] = {}
+            for key, data, calendar_date in db.execute(
+                """SELECT followup_key(t.path, t.data), t.data, t.calendar_date FROM transcripts t
+                   LEFT JOIN followup.states s ON s.key = followup_key(t.path, t.data)
+                   WHERE coalesce(s.status, 'new') = ?""",
+                (source,),
             ):
-                groups.setdefault(key, []).append(TranscriptRecord(**json.loads(data)))
+                groups.setdefault(key, []).append(
+                    (TranscriptRecord(**json.loads(data)), calendar_date)
+                )
 
             eligible: dict[str, str] = {}
             kept_call = uncertain = 0
             for key, records in groups.items():
+                if (date_from or date_to) and not any(
+                    day and (not date_from or day >= date_from) and (not date_to or day <= date_to)
+                    for _, day in records
+                ):
+                    continue
                 has_call = unknown = False
                 latest = ""
-                for record in records:
+                for record, _ in records:
+                    if not has_calls:
+                        continue
                     number = phone_number(record.caller_id)
                     window = _voicemail_received_window(record)
                     if not number or number in business_numbers or window is None:
@@ -828,18 +857,25 @@ class TranscriptIndex:
                     kept_call += 1
                 elif unknown:
                     uncertain += 1
-                else:
+                if (
+                    calls == "all" or (calls == "with" and has_call)
+                    or (calls == "without" and not has_call and not unknown)
+                ):
                     eligible[key] = latest
             preview = hashlib.sha256(
-                json.dumps(sorted(eligible), ensure_ascii=False).encode("utf-8")
+                json.dumps(
+                    [source, target, calls, date_from, date_to, sorted(eligible.items())],
+                    ensure_ascii=False,
+                ).encode("utf-8")
             ).hexdigest()
             if expected_preview is not None:
                 if not hmac.compare_digest(preview.encode(), expected_preview.encode()):
-                    raise ValueError("Follow-ups changed. Review the reset again.")
+                    raise ValueError("Follow-ups changed. Preview the update again.")
                 for key, latest in eligible.items():
                     db.execute(
-                        "UPDATE followup.states SET status = 'new' WHERE key = ?",
-                        (key,),
+                        "INSERT INTO followup.states (key, status) VALUES (?, ?) "
+                        "ON CONFLICT(key) DO UPDATE SET status = excluded.status",
+                        (key, target),
                     )
                     if latest:
                         db.execute(
@@ -1643,28 +1679,43 @@ def create_app(
 
     @app.route("/settings/followup-reset", methods=["GET", "POST"])
     def reset_completed_followups():
+        values = request.form if request.method == "POST" else request.args
+        options = {
+            "bulk_source": values.get("bulk_source", "completed").strip(),
+            "bulk_target": values.get("bulk_target", "new").strip(),
+            "bulk_calls": values.get("bulk_calls", "without").strip(),
+            "bulk_date_from": values.get("bulk_date_from", "").strip(),
+            "bulk_date_to": values.get("bulk_date_to", "").strip(),
+        }
         if request.method == "POST":
             expected = _action_token(app, "global", "reset-completed-followup")
             if not hmac.compare_digest(request.form.get("csrf_token", "").encode(), expected.encode()):
                 abort(400)
             if request.form.get("confirm") != "RESET":
                 abort(400, description="Enter RESET to confirm.")
-        try:
-            reset, kept_call, uncertain, preview = transcript_index.reset_completed_without_voice_calls(
-                expected_preview=request.form.get("preview", "") if request.method == "POST" else None
-            )
-        except ValueError as exc:
-            return Response(str(exc), status=400)
-        if request.method == "POST":
-            flash(f"Reset {reset} completed follow-ups to New.")
-            return redirect(url_for("settings", **_calendar_query_args()))
+        result = None
+        error = ""
+        if request.method == "POST" or request.args.get("bulk_preview") == "1":
+            try:
+                result = transcript_index.bulk_update_followups(
+                    options["bulk_source"], options["bulk_target"], options["bulk_calls"],
+                    options["bulk_date_from"], options["bulk_date_to"],
+                    expected_preview=request.form.get("preview", "") if request.method == "POST" else None,
+                )
+            except ValueError as exc:
+                error = str(exc)
+            if request.method == "POST" and result is not None:
+                labels = transcript_index.followup_labels()
+                noun = "follow-up" if result[0] == 1 else "follow-ups"
+                flash(f"Updated {result[0]} {noun} to {labels[options['bulk_target']]}.")
+                return redirect(url_for("reset_completed_followups", **_calendar_query_args()))
         return render_template(
             "followup_reset.html",
-            reset=reset, kept_call=kept_call, uncertain=uncertain,
-            preview=preview,
+            result=result, error=error, options=options,
+            followup_labels=transcript_index.followup_labels(),
             csrf_token=_action_token(app, "global", "reset-completed-followup"),
             calendar_args=_calendar_query_args(),
-        )
+        ), 400 if error else 200
 
     @app.get("/metrics")
     def metrics():
