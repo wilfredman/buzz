@@ -62,6 +62,36 @@ def test_start_failure_is_reported_and_retried(monkeypatch, tmp_path):
     assert service.retry_at == 5
 
 
+def test_supervisor_prunes_exited_children_but_retains_live_detached_children(
+    monkeypatch, tmp_path,
+):
+    child = MagicMock(pid=101)
+    detached = MagicMock(pid=102)
+    exited = MagicMock(pid=103)
+    for process in (child, detached, exited):
+        process.is_running.return_value = True
+    root = SimpleNamespace(children=MagicMock(return_value=[child, detached, exited]))
+    monkeypatch.setattr(service_supervisor.psutil, "Process", lambda pid: root)
+    monkeypatch.setattr(
+        service_supervisor.psutil, "wait_procs", lambda processes, timeout: (processes, []),
+    )
+    service = ManagedService("test", [], str(tmp_path), {}, tmp_path / "test.log")
+    service.process = SimpleNamespace(
+        pid=100, poll=lambda: None, terminate=MagicMock(), wait=MagicMock(),
+    )
+
+    service._remember_descendants()
+    exited.is_running.return_value = False
+    root.children.return_value = [child]
+    service._remember_descendants()
+    assert service.descendants == {101: child, 102: detached}
+
+    assert service.stop()
+    child.terminate.assert_called_once()
+    detached.terminate.assert_called_once()
+    exited.terminate.assert_not_called()
+
+
 def test_config_rejects_partial_proxy_configuration(tmp_path):
     path = tmp_path / "services.json"
     path.write_text(json.dumps({

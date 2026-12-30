@@ -755,11 +755,12 @@ The web app caches transcript contents in a SQLite index under Buzz's
 current-user cache directory, in `transcript-indexes`. The index contains
 private transcript text and should be protected like the original files.
 Filesystem notifications update the index for new, changed, or deleted TXT files.
-A full recheck also runs on the first request after five minutes to recover missed
-notifications and catch unusual edits that preserve file metadata. If the watcher
-stops, Buzz logs the problem and checks the folder on requests. If necessary,
-stop the web app and delete its index file; Buzz recreates it from the transcripts
-at startup.
+If too many file changes accumulate, Buzz uses a full recheck rather than
+retaining an unbounded list of paths. A full recheck also runs on the first request
+after five minutes to recover missed notifications and catch unusual edits that
+preserve file metadata. If the watcher stops, Buzz logs the problem and checks the
+folder on requests. If necessary, stop the web app and delete its index file;
+Buzz recreates it from the transcripts at startup.
 Calendar dates and record IDs are indexed; arbitrary substring searches still
 scan the cached text.
 

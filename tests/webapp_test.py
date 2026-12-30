@@ -5363,6 +5363,71 @@ def test_live_message_events_ignore_staging_and_other_files(tmp_path):
     assert events.revision == 1
 
 
+def test_transcript_event_backlog_is_bounded_and_recovers_after_overflow(tmp_path):
+    from watchdog.events import FileCreatedEvent
+
+    events = webapp.TranscriptEvents(str(tmp_path), 3)
+    for index in range(4096):
+        events.on_any_event(FileCreatedEvent(str(tmp_path / f"{index}.txt")))
+    assert len(events.pending_paths) == 4096
+    assert not events.needs_full_scan
+
+    events.on_any_event(FileCreatedEvent(str(tmp_path / "0.txt")))
+    assert len(events.pending_paths) == 4096
+    assert not events.needs_full_scan
+    events.on_any_event(FileCreatedEvent(str(tmp_path / "overflow.txt")))
+    assert not events.pending_paths
+    assert events.needs_full_scan
+    revision = events.revision
+    events.on_any_event(FileCreatedEvent(str(tmp_path / "later.txt")))
+    assert events.revision == revision + 1
+    assert not events.pending_paths
+
+    assert events.take_changes() == (set(), True)
+    events.on_any_event(FileCreatedEvent(str(tmp_path / "during-scan.txt")))
+    assert events.take_changes() == ({Path("during-scan.txt")}, False)
+
+
+def test_overflow_recovery_finds_added_and_removed_transcripts(tmp_path, monkeypatch):
+    from watchdog.events import FileCreatedEvent, FileDeletedEvent
+
+    old = tmp_path / "old.txt"
+    old.write_text("Old.", encoding="utf-8")
+    events = webapp.TranscriptEvents(str(tmp_path), 3)
+    monkeypatch.setattr(events, "is_running", lambda: True)
+    monkeypatch.setattr(events, "MAX_PENDING_PATHS", 1, raising=False)
+    index = webapp.TranscriptIndex(str(tmp_path), events)
+    try:
+        assert [record.transcript for record in index.search("", "", "")] == ["Old."]
+        old.unlink()
+        new = tmp_path / "new.txt"
+        new.write_text("New.", encoding="utf-8")
+        events.on_any_event(FileDeletedEvent(str(old)))
+        events.on_any_event(FileCreatedEvent(str(new)))
+        assert events.needs_full_scan
+        assert [record.transcript for record in index.search("", "", "")] == ["New."]
+        assert events.take_changes() == (set(), False)
+    finally:
+        index.close()
+
+
+def test_restored_paths_obey_backlog_limit_and_preserve_full_scan(tmp_path, monkeypatch):
+    from watchdog.events import FileCreatedEvent
+
+    events = webapp.TranscriptEvents(str(tmp_path), 3)
+    monkeypatch.setattr(events, "MAX_PENDING_PATHS", 2, raising=False)
+    events.on_any_event(FileCreatedEvent(str(tmp_path / "one.txt")))
+    paths, full_scan = events.take_changes()
+    events.on_any_event(FileCreatedEvent(str(tmp_path / "two.txt")))
+    events.on_any_event(FileCreatedEvent(str(tmp_path / "three.txt")))
+    events.restore_changes(paths, full_scan)
+    assert events.take_changes() == (set(), True)
+
+    events.on_any_event(FileCreatedEvent(str(tmp_path / "during-scan.txt")))
+    events.restore_changes(set(), True)
+    assert events.take_changes() == (set(), True)
+
+
 def test_live_message_events_require_auth_and_limit_connections(tmp_path):
     app = create_app(str(tmp_path), "admin", "secret", max_live_pages=3)
     assert app.test_client().get("/api/message-events").status_code == 401

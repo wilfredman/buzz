@@ -168,6 +168,9 @@ class ManagedService:
         if self.process is None:
             return
         try:
+            for pid, child in list(self.descendants.items()):
+                if not child.is_running():
+                    del self.descendants[pid]
             root = psutil.Process(self.process.pid)
             for child in root.children(recursive=True):
                 self.descendants[child.pid] = child

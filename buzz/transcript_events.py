@@ -10,6 +10,8 @@ from buzz.transcript_text import REPROCESS_STAGING_PREFIX
 
 
 class TranscriptEvents(FileSystemEventHandler):
+    MAX_PENDING_PATHS = 4096
+
     def __init__(self, directory: str, max_clients: int) -> None:
         self.root = Path(directory).absolute()
         self.max_clients = max_clients
@@ -29,7 +31,7 @@ class TranscriptEvents(FileSystemEventHandler):
                 previous = self.observer
                 self.observer = None
                 if previous is not None:
-                    self.needs_full_scan = True
+                    self._schedule_full_scan()
             if previous is not None:
                 previous.stop()
                 previous.join()
@@ -92,17 +94,32 @@ class TranscriptEvents(FileSystemEventHandler):
             self.needs_full_scan = False
             return paths, full_scan
 
+    def _schedule_full_scan(self) -> None:
+        self.pending_paths.clear()
+        self.needs_full_scan = True
+
+    def _add_paths(self, paths: set[Path]) -> None:
+        if self.needs_full_scan:
+            return
+        for path in paths:
+            if path not in self.pending_paths and len(self.pending_paths) >= self.MAX_PENDING_PATHS:
+                self._schedule_full_scan()
+                return
+            self.pending_paths.add(path)
+
     def restore_changes(self, paths: set[Path], full_scan: bool) -> None:
         with self.condition:
-            self.pending_paths.update(paths)
-            self.needs_full_scan |= full_scan
+            if full_scan:
+                self._schedule_full_scan()
+            else:
+                self._add_paths(paths)
 
     def close(self) -> None:
         with self.start_lock:
             with self.condition:
                 observer, self.observer = self.observer, None
                 if observer is not None:
-                    self.needs_full_scan = True
+                    self._schedule_full_scan()
             if observer is not None:
                 observer.stop()
                 observer.join()
@@ -129,8 +146,8 @@ class TranscriptEvents(FileSystemEventHandler):
         if changed:
             with self.condition:
                 if event.is_directory:
-                    self.needs_full_scan = True
+                    self._schedule_full_scan()
                 else:
-                    self.pending_paths.update(changed)
+                    self._add_paths(changed)
                 self.revision += 1
                 self.condition.notify_all()
