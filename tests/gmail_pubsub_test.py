@@ -28,6 +28,7 @@ from buzz.gmail_pubsub import (
     listen_to_gmail_pubsub,
     process_reprocess_requests,
     renew_gmail_watch,
+    watch_reprocess_requests,
     watch_renewal_delay,
     run_gmail_listener,
     create_transcription_task,
@@ -159,10 +160,11 @@ def test_listener_reports_successful_watch_registration(monkeypatch, tmp_path, r
     seen = []
     processor_engines = []
 
-    def listen(subscriber, subscription, processor, queue, worker, watch_status):
+    def listen(subscriber, subscription, processor, queue, worker, watch_status, observer):
         seen.append(json.loads(status_path.read_text(encoding="utf-8")))
         processor_engines.append(processor.model_engine)
         assert isinstance(watch_status, GmailWatchStatus)
+        assert observer.is_alive()
 
     monkeypatch.setattr(
         "buzz.gmail_pubsub.listen_to_gmail_pubsub",
@@ -1264,6 +1266,154 @@ def test_reprocess_request_is_durable_before_removal(tmp_path):
     process_reprocess_requests(object(), directory, queue)
     assert not request.exists()
     assert queue.claim(10**12)[:3] == ("request:request", "reprocess", "message-1")
+
+
+def test_reprocess_watcher_recovers_and_processes_atomic_requests_without_polling(
+    monkeypatch, tmp_path,
+):
+    directory = tmp_path / "requests"
+    directory.mkdir()
+    existing = directory / "existing.json"
+    existing.write_text(json.dumps({"message_id": "old"}), encoding="utf-8")
+    queue = GmailJobQueue(tmp_path / "jobs.sqlite3")
+    scans = []
+    scanned = threading.Event()
+
+    def scan(*args):
+        scans.append(1)
+        process_reprocess_requests(*args)
+        scanned.set()
+
+    monkeypatch.setattr("buzz.gmail_pubsub.process_reprocess_requests", scan)
+    observer = watch_reprocess_requests(object(), directory, queue)
+    try:
+        assert not existing.exists()
+        assert queue.claim(10**12)[:3] == ("request:existing", "reprocess", "old")
+        scanned.clear()
+        assert not scanned.wait(2.2)
+        assert len(scans) == 1
+
+        temporary = directory / "new.tmp"
+        temporary.write_text(json.dumps({"message_id": "new"}), encoding="utf-8")
+        temporary.replace(directory / "new.json")
+        assert scanned.wait(1.5)
+        assert queue.claim(10**12)[:3] == ("request:new", "reprocess", "new")
+        assert not (directory / "new.json").exists()
+    finally:
+        observer.stop()
+        observer.join()
+    assert not observer.is_alive()
+
+
+def test_reprocess_watcher_observes_requests_arriving_during_startup(monkeypatch, tmp_path):
+    directory = tmp_path / "requests"
+    directory.mkdir()
+    queue = GmailJobQueue(tmp_path / "jobs.sqlite3")
+    initial_scan = threading.Event()
+    finish_startup = threading.Event()
+    subsequent_scan = threading.Event()
+    scans = []
+    observers = []
+
+    def scan(*args):
+        scans.append(1)
+        process_reprocess_requests(*args)
+        if len(scans) == 1:
+            initial_scan.set()
+            assert finish_startup.wait(5)
+        else:
+            subsequent_scan.set()
+
+    monkeypatch.setattr("buzz.gmail_pubsub.process_reprocess_requests", scan)
+    starter = threading.Thread(
+        target=lambda: observers.append(watch_reprocess_requests(object(), directory, queue))
+    )
+    starter.start()
+    try:
+        assert initial_scan.wait(5)
+        temporary = directory / "new.tmp"
+        temporary.write_text(json.dumps({"message_id": "new"}), encoding="utf-8")
+        temporary.replace(directory / "new.json")
+        finish_startup.set()
+        starter.join(5)
+        assert not starter.is_alive()
+        assert subsequent_scan.wait(5)
+        assert queue.claim(10**12)[:3] == ("request:new", "reprocess", "new")
+    finally:
+        finish_startup.set()
+        starter.join()
+        for observer in observers:
+            observer.stop()
+            observer.join()
+
+
+def test_reprocess_watcher_cleans_up_and_reports_startup_failure(monkeypatch, tmp_path):
+    stopped = []
+    observer = SimpleNamespace(
+        schedule=lambda *args, **kwargs: None,
+        start=lambda: (_ for _ in ()).throw(OSError("watch failed")),
+        stop=lambda: stopped.append(True),
+        is_alive=lambda: False,
+    )
+    monkeypatch.setattr("buzz.gmail_pubsub.Observer", lambda: observer)
+
+    with pytest.raises(OSError, match="watch failed"):
+        watch_reprocess_requests(object(), tmp_path / "requests", object())
+    assert stopped == [True]
+
+
+def test_reprocess_watcher_retains_failed_request_until_another_file_event(
+    monkeypatch, tmp_path, caplog,
+):
+    directory = tmp_path / "requests"
+    directory.mkdir()
+    request = directory / "failed.json"
+    request.write_text(json.dumps({"message_id": "old"}), encoding="utf-8")
+    queue = GmailJobQueue(tmp_path / "jobs.sqlite3")
+    enqueue = queue.enqueue
+    monkeypatch.setattr(
+        queue, "enqueue",
+        lambda *args, **kwargs: (_ for _ in ()).throw(sqlite3.OperationalError("disk")),
+    )
+    observer = watch_reprocess_requests(object(), directory, queue)
+    try:
+        assert request.exists()
+        assert "Could not process Gmail reprocess request" in caplog.text
+        processed = threading.Event()
+
+        def enqueue_and_signal(*args, **kwargs):
+            enqueue(*args, **kwargs)
+            if args[1] == "new":
+                processed.set()
+
+        monkeypatch.setattr(queue, "enqueue", enqueue_and_signal)
+        temporary = directory / "new.tmp"
+        temporary.write_text(json.dumps({"message_id": "new"}), encoding="utf-8")
+        temporary.replace(directory / "new.json")
+        assert processed.wait(3)
+        assert queue.claim(10**12)[:3] == ("request:failed", "reprocess", "old")
+        assert queue.claim(10**12)[:3] == ("request:new", "reprocess", "new")
+    finally:
+        observer.stop()
+        observer.join()
+
+
+@pytest.mark.parametrize("observer_alive,emitter_alive", [(False, True), (True, False)])
+def test_pubsub_listener_reports_stopped_reprocess_watcher(observer_alive, emitter_alive):
+    cancelled = []
+    future = SimpleNamespace(cancel=lambda: cancelled.append(True))
+    subscriber = SimpleNamespace(subscribe=lambda *args, **kwargs: future)
+    worker = SimpleNamespace(is_alive=lambda: True)
+    observer = SimpleNamespace(
+        is_alive=lambda: observer_alive,
+        emitters=[SimpleNamespace(is_alive=lambda: emitter_alive)],
+    )
+
+    with pytest.raises(RuntimeError, match="reprocess request watcher stopped"):
+        listen_to_gmail_pubsub(
+            subscriber, "subscription", object(), worker=worker, request_observer=observer,
+        )
+    assert cancelled == [True]
 
 
 def test_older_history_job_does_not_move_checkpoint_backwards(tmp_path, monkeypatch):

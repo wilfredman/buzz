@@ -389,8 +389,11 @@ are for a source checkout.
 
 Gmail notifications and reprocess requests are saved in
 `.gmail-history.jobs.sqlite3` in the transcript folder before they are
-acknowledged or removed. Individual message-resolution jobs are saved before
-advancing the Gmail history checkpoint. New notifications take priority over
+acknowledged or removed. The listener watches for reprocess requests immediately
+and recovers requests left while it was stopped at startup, without polling the
+request folder. If a request cannot be saved, it remains in the folder for
+another request-file change or a listener restart. Individual message-resolution
+jobs are saved before advancing the Gmail history checkpoint. New notifications take priority over
 recovery; recovery resolves one candidate at a time, with regular opportunities
 for both recovery and transcription even when new work keeps arriving.
 The worker starts queued jobs as soon as it is notified of new work. Failed jobs

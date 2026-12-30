@@ -18,6 +18,9 @@ from google.cloud import pubsub_v1
 from google.api_core.exceptions import AlreadyExists
 from google.api_core.exceptions import GoogleAPICallError
 from platformdirs import user_data_dir
+from watchdog.events import FileSystemEvent, FileSystemEventHandler
+from watchdog.observers import Observer
+from watchdog.observers.api import BaseObserver
 
 from buzz.gmail import (
     GmailError,
@@ -500,6 +503,7 @@ def listen_to_gmail_pubsub(
     queue: GmailJobQueue | None = None,
     worker: threading.Thread | None = None,
     watch_status: GmailWatchStatus | None = None,
+    request_observer: BaseObserver | None = None,
 ) -> None:
     def callback(message) -> None:
         try:
@@ -541,6 +545,13 @@ def listen_to_gmail_pubsub(
                 if not worker.is_alive():
                     streaming_pull_future.cancel()
                     raise RuntimeError("Gmail job worker stopped unexpectedly")
+                if request_observer is not None and (
+                    not request_observer.is_alive()
+                    or not request_observer.emitters
+                    or any(not emitter.is_alive() for emitter in request_observer.emitters)
+                ):
+                    streaming_pull_future.cancel()
+                    raise RuntimeError("Gmail reprocess request watcher stopped unexpectedly")
                 try:
                     streaming_pull_future.result(timeout=5)
                     break
@@ -578,14 +589,47 @@ def process_reprocess_requests(
             logging.exception("Could not process Gmail reprocess request")
 
 
+class ReprocessRequestHandler(FileSystemEventHandler):
+    def __init__(
+        self, processor: GmailHistoryProcessor, request_directory: Path, queue: GmailJobQueue
+    ) -> None:
+        self.processor = processor
+        self.request_directory = request_directory
+        self.queue = queue
+        self.lock = threading.Lock()
+
+    def process_requests(self) -> None:
+        with self.lock:
+            process_reprocess_requests(self.processor, self.request_directory, self.queue)
+
+    def on_any_event(self, event: FileSystemEvent) -> None:
+        if event.is_directory or event.event_type not in {"created", "modified", "moved"}:
+            return
+        path = event.dest_path if event.event_type == "moved" else event.src_path
+        if path and Path(os.fsdecode(path)).suffix == ".json":
+            self.process_requests()
+
+
 def watch_reprocess_requests(
     processor: GmailHistoryProcessor,
     request_directory: Path,
-    stop_event: threading.Event,
-    queue: GmailJobQueue | None = None,
-) -> None:
-    while not stop_event.wait(2):
-        process_reprocess_requests(processor, request_directory, queue)
+    queue: GmailJobQueue,
+) -> BaseObserver:
+    request_directory.mkdir(parents=True, exist_ok=True)
+    handler = ReprocessRequestHandler(processor, request_directory, queue)
+    observer = Observer()
+    observer.schedule(handler, str(request_directory), recursive=False)
+    ready = False
+    try:
+        observer.start()
+        handler.process_requests()
+        ready = True
+        return observer
+    finally:
+        if not ready:
+            observer.stop()
+            if observer.is_alive():
+                observer.join()
 
 
 def renew_gmail_watch(
@@ -770,11 +814,6 @@ def run_gmail_listener(argv: list[str]) -> int:
             daemon=True,
         )
         request_directory = Path(args.output_directory) / ".gmail-reprocess-requests"
-        request_thread = threading.Thread(
-            target=watch_reprocess_requests,
-            args=(processor, request_directory, stop_event, queue),
-            daemon=True,
-        )
         renewal_thread = threading.Thread(
             target=renew_gmail_watch,
             args=(
@@ -788,21 +827,26 @@ def run_gmail_listener(argv: list[str]) -> int:
             ),
             daemon=True,
         )
-        worker.start()
-        request_thread.start()
-        renewal_thread.start()
-
+        request_observer = None
         try:
+            request_observer = watch_reprocess_requests(processor, request_directory, queue)
+            worker.start()
+            renewal_thread.start()
             listen_to_gmail_pubsub(
-                subscriber, subscription_path, processor, queue, worker, watch_status
+                subscriber, subscription_path, processor, queue, worker, watch_status,
+                request_observer,
             )
         finally:
+            if request_observer is not None:
+                request_observer.stop()
+                request_observer.join()
             processor.stop()
             stop_event.set()
             queue.wake()
-            request_thread.join(timeout=5)
-            renewal_thread.join(timeout=5)
-            worker.join(timeout=5)
+            if renewal_thread.is_alive():
+                renewal_thread.join(timeout=5)
+            if worker.is_alive():
+                worker.join(timeout=5)
             subscriber.close()
     except (
         GmailError,
