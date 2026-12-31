@@ -36,5 +36,13 @@
       can represent one call. Database size is the SQLite CDR database file, not transcript or
       audio storage.</p>
   </section>
+  <section>
+    <h2>Live message updates</h2>
+    <dl>
+      <dt>Connections</dt><dd>{{ live_connections }} of {{ live_connection_limit }}</dd>
+    </dl>
+    <p class="notice">Counted when this page loads. Recently closed connections may still be
+      counted until the server detects they have disconnected. Refresh this page to update the count.</p>
+  </section>
 </body>
 </html>

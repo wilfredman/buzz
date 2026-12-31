@@ -1726,6 +1726,8 @@ def create_app(
             back_url=url_for("index", **_calendar_query_args()),
             total=total,
             database_size=f"{size / (1024 * 1024):,.2f} MiB ({size:,} bytes)",
+            live_connections=transcript_events.connection_count(),
+            live_connection_limit=transcript_events.max_clients,
         )
 
     @app.get("/reports")

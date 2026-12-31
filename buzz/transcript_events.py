@@ -65,6 +65,10 @@ class TranscriptEvents(FileSystemEventHandler):
         with self.condition:
             self.clients.discard(client)
 
+    def connection_count(self) -> int:
+        with self.condition:
+            return len(self.clients)
+
     def publish(self) -> None:
         with self.condition:
             self.revision += 1

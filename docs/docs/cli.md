@@ -498,7 +498,10 @@ records may appear twice. Imported calls and business lines are stored in
 `.buzz-call-history.sqlite3` in the transcript folder. Back up or move this
 database with the transcripts, stopping the web app first for a consistent
 copy, and protect it like the transcripts.
-Use **Metrics** to see total CDR records and the SQLite CDR database file size.
+Use **Metrics** to see total CDR records, the SQLite CDR database file size,
+and the live message update connections currently counted against the limit.
+The connection count is a snapshot; refresh Metrics to update it. Recently
+closed connections may remain counted until the server detects the disconnect.
 CDR counts include records combined into possible transfers, and multiple
 records can represent one call. The database size does not include transcript
 or audio files.

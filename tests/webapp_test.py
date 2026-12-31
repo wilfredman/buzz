@@ -93,7 +93,9 @@ def test_storage_metrics_counts_records_and_preserves_navigation(tmp_path):
         return match.group(1)
 
     empty = client.get(metrics_url).get_data(as_text=True)
-    assert re.findall(r"<dt>([^<]+)</dt>", empty) == ["Total CDR records", "CDR database size"]
+    assert re.findall(r"<dt>([^<]+)</dt>", empty) == [
+        "Total CDR records", "CDR database size", "Connections",
+    ]
     assert metric(empty, "Total CDR records") == "0"
     back = re.search(r'href="([^"]+)">← Back to messages</a>', empty)
     assert back is not None
@@ -111,10 +113,40 @@ def test_storage_metrics_counts_records_and_preserves_navigation(tmp_path):
     store.import_csv(contents)
     store.import_csv(contents)
     result = client.get(metrics_url).get_data(as_text=True)
-    assert re.findall(r"<dt>([^<]+)</dt>", result) == ["Total CDR records", "CDR database size"]
+    assert re.findall(r"<dt>([^<]+)</dt>", result) == [
+        "Total CDR records", "CDR database size", "Connections",
+    ]
     assert metric(result, "Total CDR records") == "3"
     assert f"{store.path.stat().st_size:,} bytes" in result
     assert "combined into possible transfers" in result
+
+
+def test_metrics_counts_live_message_connections(tmp_path):
+    app = create_app(str(tmp_path), "admin", "secret", max_live_pages=2)
+    client = _logged_in(app)
+    responses = []
+    try:
+        def count():
+            page = client.get("/metrics").get_data(as_text=True)
+            match = re.search(r"<dt>Connections</dt>\s*<dd>([^<]+)</dd>", page)
+            assert match is not None
+            return match.group(1)
+
+        assert count() == "0 of 2"
+        responses.append(client.get("/api/message-events", buffered=False))
+        assert responses[-1].status_code == 200
+        assert count() == "1 of 2"
+        responses.append(client.get("/api/message-events", buffered=False))
+        assert responses[-1].status_code == 200
+        assert count() == "2 of 2"
+        assert client.get("/api/message-events").status_code == 503
+        assert count() == "2 of 2"
+        responses.pop().close()
+        assert count() == "1 of 2"
+    finally:
+        for response in responses:
+            response.close()
+        app.extensions["transcript_events"].close()
 
 
 def test_insights_counts_transcripts_before_activation(tmp_path):
