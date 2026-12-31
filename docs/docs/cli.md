@@ -500,8 +500,10 @@ database with the transcripts, stopping the web app first for a consistent
 copy, and protect it like the transcripts.
 Use **Metrics** to see total CDR records, the SQLite CDR database file size,
 and the live message update connections currently counted against the limit.
-The connection count is a snapshot; refresh Metrics to update it. Recently
-closed connections may remain counted until the server detects the disconnect.
+Each connection shows its peer IP address, start time, and browser information;
+the peer IP may identify a reverse proxy instead of the browser. The connection
+list is a snapshot; refresh Metrics to update it. Recently closed connections
+may remain counted until the server detects the disconnect.
 CDR counts include records combined into possible transfers, and multiple
 records can represent one call. The database size does not include transcript
 or audio files.

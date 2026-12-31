@@ -1,5 +1,7 @@
+import datetime
 import os
 import threading
+from dataclasses import dataclass
 from pathlib import Path
 
 from watchdog.events import FileSystemEvent, FileSystemEventHandler
@@ -7,6 +9,13 @@ from watchdog.observers import Observer
 from watchdog.observers.api import BaseObserver
 
 from buzz.transcript_text import REPROCESS_STAGING_PREFIX
+
+
+@dataclass(frozen=True)
+class ConnectionInfo:
+    peer_ip: str | None
+    started_at: str
+    user_agent: str
 
 
 class TranscriptEvents(FileSystemEventHandler):
@@ -17,7 +26,7 @@ class TranscriptEvents(FileSystemEventHandler):
         self.max_clients = max_clients
         self.condition = threading.Condition()
         self.start_lock = threading.Lock()
-        self.clients: set[object] = set()
+        self.clients: dict[object, ConnectionInfo] = {}
         self.revision = 0
         self.observer: BaseObserver | None = None
         self.pending_paths: set[Path] = set()
@@ -49,7 +58,7 @@ class TranscriptEvents(FileSystemEventHandler):
             with self.condition:
                 self.observer = observer
 
-    def subscribe(self) -> tuple[object, int] | None:
+    def subscribe(self, peer_ip: str | None, user_agent: str) -> tuple[object, int] | None:
         with self.condition:
             if len(self.clients) >= self.max_clients:
                 return None
@@ -58,16 +67,20 @@ class TranscriptEvents(FileSystemEventHandler):
             if len(self.clients) >= self.max_clients:
                 return None
             client = object()
-            self.clients.add(client)
+            self.clients[client] = ConnectionInfo(
+                peer_ip=peer_ip,
+                started_at=datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+                user_agent=user_agent,
+            )
             return client, self.revision
 
     def unsubscribe(self, client: object) -> None:
         with self.condition:
-            self.clients.discard(client)
+            self.clients.pop(client, None)
 
-    def connection_count(self) -> int:
+    def connections(self) -> tuple[ConnectionInfo, ...]:
         with self.condition:
-            return len(self.clients)
+            return tuple(self.clients.values())
 
     def publish(self) -> None:
         with self.condition:

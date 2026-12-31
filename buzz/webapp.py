@@ -1511,7 +1511,9 @@ def create_app(
 
     @app.get("/api/message-events")
     def message_events():
-        subscription = transcript_events.subscribe()
+        subscription = transcript_events.subscribe(
+            request.remote_addr, request.headers.get("User-Agent", "")
+        )
         if subscription is None:
             return Response("Too many live message pages", status=503)
         client, revision = subscription
@@ -1522,7 +1524,8 @@ def create_app(
             try:
                 yield "data: changed\n\n"
                 while True:
-                    next_revision = transcript_events.wait(revision, 15)
+                    # Keepalives also let the server detect closed connections promptly.
+                    next_revision = transcript_events.wait(revision, 1)
                     with auth_lock:
                         if active_sessions.get(token, 0) <= time.monotonic():
                             return
@@ -1726,7 +1729,7 @@ def create_app(
             back_url=url_for("index", **_calendar_query_args()),
             total=total,
             database_size=f"{size / (1024 * 1024):,.2f} MiB ({size:,} bytes)",
-            live_connections=transcript_events.connection_count(),
+            live_connections=transcript_events.connections(),
             live_connection_limit=transcript_events.max_clients,
         )
 

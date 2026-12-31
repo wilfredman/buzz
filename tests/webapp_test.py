@@ -7,13 +7,17 @@ import json
 import os
 import re
 import shutil
+import socket
 import sqlite3
+import threading
+import time
 import wave
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from waitress.server import create_server
 
 from buzz import backup as backup_module, webapp
 from buzz.backup import BackupLocations, create_backup, restore_backup
@@ -143,6 +147,45 @@ def test_metrics_counts_live_message_connections(tmp_path):
         assert count() == "2 of 2"
         responses.pop().close()
         assert count() == "1 of 2"
+    finally:
+        for response in responses:
+            response.close()
+        app.extensions["transcript_events"].close()
+
+
+def test_metrics_lists_live_connection_details(tmp_path):
+    app = create_app(str(tmp_path), "admin", "secret", max_live_pages=2)
+    client = _logged_in(app)
+    responses = []
+    try:
+        assert "No live message connections are currently counted." in (
+            client.get("/metrics").get_data(as_text=True)
+        )
+        responses.append(client.get(
+            "/api/message-events", buffered=False,
+            environ_overrides={"REMOTE_ADDR": "192.0.2.1"},
+            headers={"User-Agent": "Browser <one>", "X-Forwarded-For": "192.0.2.99"},
+        ))
+        responses.append(client.get(
+            "/api/message-events", buffered=False,
+            environ_overrides={"REMOTE_ADDR": "192.0.2.2"},
+            headers={"User-Agent": "Browser two"},
+        ))
+        assert all(response.status_code == 200 for response in responses)
+        page = client.get("/metrics").get_data(as_text=True)
+        rows = re.findall(r"<tr>\s*<td>(.*?)</td>\s*<td><time datetime=\"([^\"]+)\">"
+                          r"[^<]+</time></td>\s*<td>(.*?)</td>\s*</tr>", page)
+        assert len(rows) == 2
+        assert [(row[0], row[2]) for row in rows] == [
+            ("192.0.2.1", "Browser &lt;one&gt;"),
+            ("192.0.2.2", "Browser two"),
+        ]
+        assert all(datetime.datetime.fromisoformat(row[1]).tzinfo is not None for row in rows)
+        assert "192.0.2.99" not in page
+        responses.pop(0).close()
+        page = client.get("/metrics").get_data(as_text=True)
+        assert "192.0.2.1" not in page
+        assert "192.0.2.2" in page
     finally:
         for response in responses:
             response.close()
@@ -5611,6 +5654,42 @@ def test_live_message_events_require_auth_and_limit_connections(tmp_path):
         for response in responses:
             response.close()
         events.close()
+
+
+def test_live_message_connection_released_promptly_on_disconnect(tmp_path):
+    app = create_app(str(tmp_path), "admin", "secret", max_live_pages=1)
+    client = _logged_in(app)
+    cookie = client.get_cookie(app.config["SESSION_COOKIE_NAME"])
+    assert cookie is not None
+    events = app.extensions["transcript_events"]
+    server = create_server(app, host="127.0.0.1", port=0, threads=2, asyncore_loop_timeout=0.1)
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    try:
+        for _ in range(3):
+            with socket.create_connection(
+                ("127.0.0.1", int(server.effective_port)), timeout=5
+            ) as connection:
+                connection.sendall(
+                    b"GET /api/message-events HTTP/1.1\r\nHost: localhost\r\nCookie: "
+                    + f"{cookie.key}={cookie.value}".encode()
+                    + b"\r\n\r\n"
+                )
+                assert b"200 OK" in connection.recv(4096)
+                assert len(events.connections()) == 1
+                connection.shutdown(socket.SHUT_RDWR)
+
+            deadline = time.monotonic() + 4
+            while events.connections() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert len(events.connections()) == 0
+    finally:
+        events.publish()
+        server.task_dispatcher.shutdown()
+        server.close()
+        thread.join(timeout=5)
+        events.close()
+        app.extensions["transcript_index"].close()
 
 
 def test_live_message_events_end_after_logout(tmp_path):

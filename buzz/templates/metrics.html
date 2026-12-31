@@ -17,6 +17,10 @@
     dl { display: grid; grid-template-columns: max-content 1fr; gap: .75rem 1.5rem; }
     dt { font-weight: bold; }
     dd { margin: 0; }
+    .connection-table { overflow-x: auto; }
+    table { border-collapse: collapse; width: 100%; }
+    th, td { padding: .5rem; border-bottom: 1px solid #b9cdcf; text-align: left; vertical-align: top; }
+    td { overflow-wrap: anywhere; }
     .notice { color: #385467; }
     html[data-theme="dark"] { color-scheme: dark; background: #101b26; color: #dce8ed; }
     html[data-theme="dark"] a { color: #75d1c9; }
@@ -39,10 +43,29 @@
   <section>
     <h2>Live message updates</h2>
     <dl>
-      <dt>Connections</dt><dd>{{ live_connections }} of {{ live_connection_limit }}</dd>
+      <dt>Connections</dt><dd>{{ live_connections|length }} of {{ live_connection_limit }}</dd>
     </dl>
+    {% if live_connections %}
+    <div class="connection-table">
+      <table>
+        <thead><tr><th scope="col">Peer IP address</th><th scope="col">Started</th><th scope="col">Browser information</th></tr></thead>
+        <tbody>
+          {% for connection in live_connections %}
+          <tr>
+            <td>{{ connection.peer_ip or "Unknown" }}</td>
+            <td><time datetime="{{ connection.started_at }}">{{ connection.started_at }}</time></td>
+            <td>{{ connection.user_agent or "Unknown" }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p>No live message connections are currently counted.</p>
+    {% endif %}
     <p class="notice">Counted when this page loads. Recently closed connections may still be
-      counted until the server detects they have disconnected. Refresh this page to update the count.</p>
+      counted until the server detects they have disconnected. The peer IP may be a proxy address.
+      Refresh this page to update the count.</p>
   </section>
 </body>
 </html>
