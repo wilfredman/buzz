@@ -90,12 +90,15 @@
         <label>Transcript text
           <input type="search" name="report_text" maxlength="1000" value="{{ report_filters.report_text }}" placeholder="Search transcript text">
         </label>
+        <label>Phone number
+          <input type="search" name="report_phone" maxlength="1000" value="{{ report_filters.report_phone }}" placeholder="Search phone number">
+        </label>
         <div class="report-date-fields">
           <label>From date<input type="date" name="report_date_from" value="{{ report_filters.report_date_from }}"></label>
           <label>To date<input type="date" name="report_date_to" value="{{ report_filters.report_date_to }}"></label>
         </div>
         <label>Front Desk: later reception calls
-          <select name="report_contacts">
+          <select name="report_contacts" onchange="this.form.requestSubmit()">
             <option value="exclude" {% if report_filters.report_contacts == 'exclude' %}selected{% endif %}>Exclude matching messages</option>
             <option value="include" {% if report_filters.report_contacts == 'include' %}selected{% endif %}>Include matching messages</option>
           </select>
@@ -162,7 +165,7 @@
       {% if report_filters.report_contacts == 'exclude' and not reception_calls_imported %}<p class="description">No call records have been imported; no messages can be excluded by reception calls.</p>{% endif %}
       {% endif %}
       {% set priority_labels = dict(priority_values) %}
-      <p class="description">Priority: {% for value in report_filters.report_priority %}{% if not loop.first %}, {% endif %}{{ 'Priority messages' if value == 'high' else 'Not provided' if value == 'missing' else priority_labels[value[6:]] }}{% else %}All priorities{% endfor %} · Follow-up: {% if key == 'technician' %}Technician Required{% else %}{% for value in report_filters.report_followup %}{% if not loop.first %}, {% endif %}{{ followup_labels[value] }}{% else %}All statuses{% endfor %}{% endif %} · Dates: {{ report_filters.report_date_from or 'Any' }} to {{ report_filters.report_date_to or 'Any' }}{% if report_filters.report_text %} · Transcript contains: {{ report_filters.report_text }}{% endif %}</p>
+      <p class="description">Priority: {% for value in report_filters.report_priority %}{% if not loop.first %}, {% endif %}{{ 'Priority messages' if value == 'high' else 'Not provided' if value == 'missing' else priority_labels[value[6:]] }}{% else %}All priorities{% endfor %} · Follow-up: {% if key == 'technician' %}Technician Required{% else %}{% for value in report_filters.report_followup %}{% if not loop.first %}, {% endif %}{{ followup_labels[value] }}{% else %}All statuses{% endfor %}{% endif %} · Dates: {{ report_filters.report_date_from or 'Any' }} to {{ report_filters.report_date_to or 'Any' }}{% if report_filters.report_text %} · Transcript contains: {{ report_filters.report_text }}{% endif %}{% if report_filters.report_phone %} · Phone contains: {{ report_filters.report_phone }}{% endif %}</p>
       {% for record in records %}
       <article class="message" id="message-{{ record.record_id }}">
         <p><a href="{{ url_for('transcript_detail', record_id=record.record_id, **report_return_args) }}" data-nav-record="{{ record.record_id }}">{{ record.filename }}</a></p>

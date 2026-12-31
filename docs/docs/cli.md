@@ -675,15 +675,16 @@ New for Doctor and Front Desk Actions, and Technician Required for Technician
 Actions. Doctor Actions also requires the transcript
 to contain "Rx" or "prescription" as a case-insensitive substring, including
 within longer words. A message can appear in more than one report.
-Filter these lists by priority, follow-up status, transcript text, and an inclusive
-date range. Transcript text is a case-insensitive substring match against the
-transcript itself, not its metadata.
+Filter these lists by priority, follow-up status, transcript text, phone number,
+and an inclusive date range. Phone search matches digits in caller ID, detected
+phone numbers, transcript text, and source filenames. Transcript text is a
+case-insensitive substring match against the transcript itself, not its metadata.
 The initial priority selection includes all priorities. Select multiple priorities and follow-up statuses
 to match any selected value within each group; leave a group unchecked to include
 all values. Applying a follow-up filter replaces the default status rule for
 Doctor and Front Desk Actions. Technician Actions requires Technician Required
 regardless of the follow-up selection, and still applies the priority, transcript
-text, and date filters. The follow-up selection is retained for the other reports.
+text, phone, and date filters. The follow-up selection is retained for the other reports.
 Use **Clear filters** to restore the selected report's default filters.
 Name the current report and choose **Save report** to keep its selected tab and
 filters. Multiple named reports can be opened or deleted under **Load existing reports**;
@@ -709,7 +710,8 @@ positive-duration call between the voicemail's caller ID and reception,
 including calls transferred from the autoattendant. Configure the receptionist
 and autoattendant lines in call history and import the relevant records. Choose
 **Include matching messages** to show these messages subject to the other
-filters. This does not change follow-up status, but existing automatic call
+filters. Changing this selection immediately applies all current report filters.
+This does not change follow-up status, but existing automatic call
 tracking may mark outgoing calls Called Patient; select All statuses to include
 them. Missing caller IDs, timestamps, or uncertain call outcomes do not cause
 exclusion; calls in the voicemail's

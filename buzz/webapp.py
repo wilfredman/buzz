@@ -1754,23 +1754,27 @@ def create_app(
         report_text = request.args.get("report_text", "").strip()
         if len(report_text) > 1000:
             return Response("Transcript text filter is too long.", status=400)
+        report_phone = request.args.get("report_phone", "").strip()
+        if len(report_phone) > 1000:
+            return Response("Phone filter is too long.", status=400)
         report_filters = {
             "report_priority": priority, "report_date_from": date_from,
             "report_date_to": date_to, "report_followup": followup_status or "",
-            "report_contacts": report_contacts, "report_text": report_text,
+            "report_contacts": report_contacts, "report_text": report_text, "report_phone": report_phone,
         }
         report_navigation_filters = {
             key: value for key, value in report_filters.items()
             if key != "report_followup" or explicit_followup
             if key != "report_contacts" or key in request.args
             if key != "report_text" or value
+            if key != "report_phone" or value
         }
         saved_report_name = request.args.get("saved_report_name", "").strip()
         if saved_report_name:
             report_navigation_filters["saved_report_name"] = saved_report_name
         records = sorted(
             transcript_index.search(
-                "", "", "",
+                "", "", report_phone,
                 date_from=date_from, date_to=date_to,
                 followup_status=(
                     [*followup_status, "technician_required"]
@@ -1868,11 +1872,13 @@ def create_app(
             return Response(str(exc), status=400)
         contacts = request.form.get("report_contacts", "exclude")
         text = request.form.get("report_text", "").strip()
-        if contacts not in ("exclude", "include") or len(text) > 1000:
+        phone = request.form.get("report_phone", "").strip()
+        if contacts not in ("exclude", "include") or len(text) > 1000 or len(phone) > 1000:
             return Response("Invalid report filters.", status=400)
         filters = {
             "report_priority": priority, "report_date_from": date_from, "report_date_to": date_to,
             "report_followup": followup or "", "report_contacts": contacts, "report_text": text,
+            "report_phone": phone,
         }
         transcript_index.save_report(name, report, filters)
         flash("Report saved.")
@@ -2809,7 +2815,7 @@ def _report_return_args() -> dict[str, str | list[str]]:
 
 REPORT_FILTER_KEYS = (
     "report_priority", "report_date_from", "report_date_to", "report_followup", "report_contacts",
-    "report_text", "saved_report_name",
+    "report_text", "report_phone", "saved_report_name",
 )
 
 

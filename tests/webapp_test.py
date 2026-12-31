@@ -1571,6 +1571,62 @@ def test_report_context_survives_view_callers_messages(tmp_path, via_calendar):
     assert f'id="message-{record.record_id}"' in returned
 
 
+def test_report_phone_filter_and_saved_preset(tmp_path):
+    app = create_app(str(tmp_path), "admin", "secret")
+    client = _logged_in(app)
+    for name, metadata in (
+        ("caller", "Caller ID: +1 (416) 555-0101"),
+        ("extracted", "Extracted phone: 4165550101"),
+        ("other", "Caller ID: 4165550199"),
+        ("technician", "Caller ID: 4165550101"),
+    ):
+        (tmp_path / f"{name}.txt").write_text(
+            f"{metadata}\n\nTranscript:\nRx renewal.", encoding="utf-8",
+        )
+    record_id = parse_transcript(tmp_path / "technician.txt").record_id
+    assert client.post(f"/transcript/{record_id}/followup", data={
+        "status": "technician_required",
+        "followup_token": webapp._action_token(app, record_id, "followup"),
+    }).status_code == 302
+    filters = {
+        "report": "doctor", "report_phone": "(416) 555-0101",
+        "report_text": "renewal", "report_contacts": "include",
+    }
+    page = client.get("/reports", query_string=filters).get_data(as_text=True)
+    assert {name for name in ("caller", "extracted") if f">{name}.txt</a>" in page} == {
+        "caller", "extracted",
+    }
+    assert ">other.txt</a>" not in page and ">technician.txt</a>" not in page
+    assert 'name="report_phone" maxlength="1000" value="(416) 555-0101"' in page
+    assert '<select name="report_contacts" onchange="this.form.requestSubmit()">' in page
+    tab = html.unescape(re.search(r'href="([^"]+)"[^>]*>Technician Actions', page).group(1))
+    technician = client.get(tab).get_data(as_text=True)
+    assert ">technician.txt</a>" in technician and ">other.txt</a>" not in technician
+    assert parse_qs(urlsplit(tab).query)["report_phone"] == [filters["report_phone"]]
+    detail = html.unescape(re.search(r'href="([^"]+)"[^>]*>caller.txt</a>', page).group(1))
+    detail_page = client.get(detail).get_data(as_text=True)
+    back = html.unescape(re.search(r'href="([^"]+)">← Back to reports</a>', detail_page).group(1))
+    assert parse_qs(urlsplit(back).query)["report_phone"] == [filters["report_phone"]]
+    assert client.post("/reports/save", data={
+        **filters, "saved_report_name": "Phone",
+        "csrf_token": webapp._action_token(app, "global", "save-report"),
+    }).status_code == 302
+    restarted = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+    page = restarted.get("/reports").get_data(as_text=True)
+    saved_url = html.unescape(re.search(r'href="([^"]+)">Phone</a>', page).group(1))
+    saved = restarted.get(saved_url, follow_redirects=True)
+    assert parse_qs(urlsplit(saved.request.url).query)["report_phone"] == [filters["report_phone"]]
+    assert b">caller.txt</a>" in saved.data and b">other.txt</a>" not in saved.data
+    assert b"No messages match this report." in client.get(
+        "/reports", query_string={"report_phone": "no digits"}
+    ).data
+    assert client.get("/reports", query_string={"report_phone": "1" * 1001}).status_code == 400
+    assert client.post("/reports/save", data={
+        **filters, "report_phone": "1" * 1001, "saved_report_name": "Phone",
+        "csrf_token": webapp._action_token(app, "global", "save-report"),
+    }).status_code == 400
+
+
 def test_report_filters_compose_and_preserve_context(tmp_path):
     app = create_app(str(tmp_path), "admin", "secret")
     client = _logged_in(app)
