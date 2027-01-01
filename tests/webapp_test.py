@@ -3247,7 +3247,7 @@ def test_call_history_combines_autoattendant_transfer_legs(tmp_path):
         assert "4165550101" in table.group()
         assert "9055550101" in table.group()
         assert "00:01:25" in table.group()
-        assert "Possible transfer via autoattendant" in table.group()
+        assert "Possible transfer via autoattendant" not in table.group()
 
 
 def test_call_history_does_not_infer_ambiguous_or_mismatched_transfers(tmp_path):
