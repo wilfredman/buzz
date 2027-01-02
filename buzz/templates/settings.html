@@ -135,6 +135,8 @@
     <section class="settings-card" aria-labelledby="settings-title">
       <p class="eyebrow">Preferences</p>
       <h1 id="settings-title">Settings</h1>
+      <p class="intro">Buzz version: {{ version }}</p>
+      <p class="intro">Build: {{ build_version }}</p>
       <p class="intro">Choose the appearance for this browser and manage backup locations.</p>
       {% for message in get_flashed_messages() %}<p role="status">{{ message }}</p>{% endfor %}
       <form id="appearance-form">

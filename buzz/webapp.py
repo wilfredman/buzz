@@ -34,7 +34,9 @@ from platformdirs import user_cache_dir
 from waitress import serve
 from werkzeug.datastructures import MultiDict
 
+from buzz.__version__ import VERSION
 from buzz.backup import BackupLocations
+from buzz.build_info import get_build_version
 from buzz.call_history import (
     BUSINESS_LINE_LABELS, CallHistory, DailyCallMetrics, call_timestamp, phone_number,
 )
@@ -1618,6 +1620,8 @@ def create_app(
             transcript_directory=transcript_directory,
             backup_paths=backup_paths,
             backup_paths_token=_action_token(app, "global", "backup-paths"),
+            version=VERSION,
+            build_version=get_build_version(),
         )
 
     @app.route("/filter-values", methods=["GET", "POST"])

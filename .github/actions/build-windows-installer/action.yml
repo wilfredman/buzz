@@ -97,6 +97,12 @@ runs:
           throw "Application bundle is missing a matching libssl/libcrypto DLL pair"
         }
 
+    - name: Stamp current build information
+      shell: pwsh
+      run: |
+        uv run --no-project python -m buzz.build_info dist/Buzz
+        if ($LASTEXITCODE -ne 0) { throw 'Could not write build information' }
+
     - name: Install Inno Setup
       uses: crazy-max/ghaction-chocolatey@v4
       with:

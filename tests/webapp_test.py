@@ -6240,6 +6240,18 @@ def test_settings_page_is_protected_and_preserves_calendar_context(tmp_path):
     assert b"buzz-web-theme" in response.data
 
 
+def test_settings_displays_app_version(tmp_path, monkeypatch):
+    monkeypatch.setattr(webapp, "VERSION", "9.8.7-test")
+    monkeypatch.setattr(webapp, "get_build_version", lambda: "42.2 (run 987)")
+    client = _logged_in(create_app(str(tmp_path), "admin", "secret"))
+
+    response = client.get("/settings")
+
+    assert response.status_code == 200
+    assert b"Buzz version: 9.8.7-test" in response.data
+    assert b"Build: 42.2 (run 987)" in response.data
+
+
 def test_settings_saves_defaults_and_displays_recorded_backup_locations(tmp_path):
     app = create_app(str(tmp_path), "admin", "secret")
     client = _logged_in(app)

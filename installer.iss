@@ -58,6 +58,7 @@ Source: "{#CaddySourceDir}\LICENSE"; DestDir: "{app}"; DestName: "Caddy-LICENSE.
 [InstallDelete]
 Type: files; Name: "{autoprograms}\{#AppName}.lnk"
 Type: files; Name: "{autodesktop}\{#AppName}.lnk"
+Type: files; Name: "{app}\buzz-build.json"
 
 [Registry]
 Root: HKCU; Subkey: "{#AppRegKey}"

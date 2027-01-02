@@ -237,7 +237,11 @@ voicemail services**, choose the restored folder, and leave **Restore Buzz data*
 blank. The ZIP does not include credentials; it and the encrypted drive remain
 sensitive after restore.
 
-In the transcript website's **Settings**, the backup and restore section shows
+The transcript website's **Settings** shows the Buzz version and build identifier.
+GitHub Actions installers show the workflow run number and attempt, plus the
+unique run ID; source checkouts show `Development`. Installers built without
+GitHub Actions build information show `Unavailable`.
+Its backup and restore section shows
 the current transcript folder and the most recent successful backup ZIP,
 restore ZIP, and restore folder recorded on this computer. Earlier operations
 may not be recorded. Set optional absolute default backup and restore folders
