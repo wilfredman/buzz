@@ -17,6 +17,25 @@ from buzz.gmail_job_queue import GmailJobQueue
 from buzz.service_supervisor import ManagedService, ServiceConfig, _check_health
 
 
+@pytest.mark.parametrize("configured", [False, True])
+def test_services_resolves_installed_or_explicit_config(monkeypatch, tmp_path, configured):
+    default_dir = tmp_path / "user-data"
+    explicit = tmp_path / "explicit.json"
+    monkeypatch.setattr(service_supervisor, "user_data_dir", lambda name: str(default_dir))
+    monkeypatch.setattr(service_supervisor, "QApplication", MagicMock())
+    critical = MagicMock()
+    monkeypatch.setattr(service_supervisor.QMessageBox, "critical", critical)
+    load = MagicMock(side_effect=ValueError("test config"))
+    monkeypatch.setattr(ServiceConfig, "load", load)
+
+    args = ["--config", str(explicit)] if configured else []
+    assert service_supervisor.run_services(args) == 1
+    load.assert_called_once_with(
+        explicit if configured else default_dir / "service-supervisor.json"
+    )
+    critical.assert_called_once()
+
+
 def test_service_restarts_after_backoff(monkeypatch, tmp_path):
     processes = []
 

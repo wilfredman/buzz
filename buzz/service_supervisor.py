@@ -929,7 +929,9 @@ class ServiceTray:
 
 def run_services(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="buzz services")
-    parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument(
+        "--config", type=Path, default=Path(user_data_dir("Buzz")) / "service-supervisor.json"
+    )
     args = parser.parse_args(argv)
     app = QApplication([sys.argv[0]])
     app.setQuitOnLastWindowClosed(False)

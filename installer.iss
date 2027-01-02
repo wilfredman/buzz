@@ -62,6 +62,9 @@ Type: files; Name: "{autodesktop}\{#AppName}.lnk"
 [Registry]
 Root: HKCU; Subkey: "{#AppRegKey}"
 
+[Icons]
+Name: "{autoprograms}\Buzz Voicemail Services"; Filename: "{app}\{#AppExeName}"; Parameters: "services"; WorkingDir: "{app}"
+
 [Code]
 var
   CredentialPage: TInputFileWizardPage;

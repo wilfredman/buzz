@@ -161,6 +161,8 @@ Manager to another computer:
    website password comes from the backup. The Gmail watch, Pub/Sub topic, and
    subscription must already exist; the installer does not create them.
    The services start after setup and run while this Windows user is signed in.
+   The installer adds a **Buzz Voicemail Services** Start menu shortcut. It can
+   start services manually after they have been configured for the current user.
 
 The Windows installer bundles Caddy for 64-bit Intel/AMD Windows and configures
 `https://localhost:8443`. Caddy may need permission to trust its local root
