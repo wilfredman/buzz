@@ -609,6 +609,75 @@ def test_backup_tray_actions_choose_paths(monkeypatch, reconnect_tray, tmp_path)
     assert choose_folder.call_args.args[2] == str(restored)
 
 
+def test_backup_tray_confirms_existing_archive_before_overwrite(
+    monkeypatch, reconnect_tray, tmp_path,
+):
+    tray = reconnect_tray
+    tray.config = SimpleNamespace(output_directory=str(tmp_path / "source"))
+    tray._start_backup = MagicMock()
+    archive = tmp_path / "backup.zip"
+    archive.write_bytes(b"existing")
+    save = MagicMock(return_value=(str(archive), ""))
+    monkeypatch.setattr(service_supervisor.QFileDialog, "getSaveFileName", save)
+
+    service_supervisor.QMessageBox.question.return_value = (
+        service_supervisor.QMessageBox.StandardButton.No
+    )
+    tray.backup_data()
+    tray._start_backup.assert_not_called()
+
+    service_supervisor.QMessageBox.question.return_value = (
+        service_supervisor.QMessageBox.StandardButton.Yes
+    )
+    tray.backup_data()
+    tray._start_backup.assert_called_once_with(
+        "backup", archive, tmp_path / "source", overwrite=True
+    )
+
+
+def test_backup_tray_overwrites_confirmed_archive(
+    monkeypatch, reconnect_tray, tmp_path,
+):
+    from concurrent.futures import Future
+    from buzz.backup import restore_backup
+
+    tray = reconnect_tray
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "message.txt").write_text("new backup", encoding="utf-8")
+    archive = tmp_path / "backup.zip"
+    archive.write_bytes(b"old backup")
+    tray.config = SimpleNamespace(output_directory=str(source))
+    tray.backup_future = None
+    tray.backup_action = MagicMock()
+    tray.restore_action = MagicMock()
+    tray.icon = MagicMock()
+
+    def submit(operation, *args, **kwargs):
+        future = Future()
+        future.set_result(operation(*args, **kwargs))
+        return future
+
+    tray.executor = MagicMock()
+    tray.executor.submit.side_effect = submit
+    monkeypatch.setattr(
+        service_supervisor.QFileDialog, "getSaveFileName",
+        MagicMock(return_value=(str(archive), "")),
+    )
+    service_supervisor.QMessageBox.question.return_value = (
+        service_supervisor.QMessageBox.StandardButton.Yes
+    )
+    monkeypatch.setattr(service_supervisor.QMessageBox, "information", MagicMock())
+
+    tray.backup_data()
+    tray._finish_backup()
+
+    restored = tmp_path / "restored"
+    restore_backup(archive, restored)
+    assert (restored / "message.txt").read_text(encoding="utf-8") == "new backup"
+    assert tray.backup_locations.read().last_backup == str(archive)
+
+
 def test_missing_default_folder_is_reported(reconnect_tray, tmp_path, monkeypatch):
     tray = reconnect_tray
     tray.backup_locations.set_defaults(str(tmp_path / "missing"), "")

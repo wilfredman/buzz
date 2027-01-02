@@ -213,8 +213,10 @@ computer after restoring to a different folder.
 1. Unlock an encrypted drive. The ZIP is not encrypted by Buzz and contains
    sensitive information; do not save it to an unencrypted location.
 2. Stop any other programs or computers that write to the transcript folder.
-   In the Buzz tray menu, choose **Back up data**, select a new ZIP on the
-   encrypted drive, and confirm. The listener and website pause during backup;
+   In the Buzz tray menu, choose **Back up data**, select a ZIP on the
+   encrypted drive, and confirm. To replace an existing ZIP, confirm the
+   replacement; the existing backup is kept if creating the new one fails.
+   The listener and website pause during backup;
    an active transcription may be interrupted. Wait for the completion message.
 3. On the new computer, unlock the drive and run the Buzz installer. Restore
    credentials as described above, select **Configure voicemail services**, and
@@ -241,7 +243,7 @@ there to choose where the tray dialogs start; the backup folder is also used
 when selecting a ZIP to restore. A disconnected default folder must be reconnected
 or changed before using its dialog. Defaults and recorded paths are local to
 the computer and do not include credentials. Restore still requires an empty
-folder and backup ZIPs cannot overwrite existing files.
+folder. The command-line backup export does not overwrite existing files.
 
 ### `gmail`
 

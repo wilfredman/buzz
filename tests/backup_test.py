@@ -53,6 +53,43 @@ def test_backup_refuses_overwrite_or_destination_inside_source(tmp_path):
     assert not (source / "backup.zip").exists()
 
 
+def test_backup_replaces_existing_archive_only_after_success(tmp_path, monkeypatch):
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "message.txt").write_text("new backup", encoding="utf-8")
+    archive = tmp_path / "existing.zip"
+    archive.write_bytes(b"old backup")
+    monkeypatch.setattr(backup_module, "MAX_MANIFEST_SIZE", 1)
+
+    with pytest.raises(ValueError, match="Too many"):
+        create_backup(source, archive, overwrite=True)
+    assert archive.read_bytes() == b"old backup"
+
+    monkeypatch.undo()
+    create_backup(source, archive, overwrite=True)
+    restored = tmp_path / "restored"
+    restore_backup(archive, restored)
+    assert (restored / "message.txt").read_text(encoding="utf-8") == "new backup"
+
+
+def test_backup_does_not_replace_archive_changed_during_backup(tmp_path, monkeypatch):
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "message.txt").write_text("message", encoding="utf-8")
+    archive = tmp_path / "existing.zip"
+    archive.write_bytes(b"old backup")
+    original_write = zipfile.ZipFile.write
+
+    def replace_archive(backup, *args, **kwargs):
+        original_write(backup, *args, **kwargs)
+        archive.write_bytes(b"changed backup")
+
+    monkeypatch.setattr(zipfile.ZipFile, "write", replace_archive)
+    with pytest.raises(ValueError, match="changed during backup"):
+        create_backup(source, archive, overwrite=True)
+    assert archive.read_bytes() == b"changed backup"
+
+
 def test_restore_refuses_nonempty_folder_without_changing_it(tmp_path):
     source = tmp_path / "source"
     source.mkdir()

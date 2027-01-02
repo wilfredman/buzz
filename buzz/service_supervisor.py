@@ -734,10 +734,25 @@ class ServiceTray:
             return
         initial = str(Path(paths.backup_folder) / "buzz-backup.zip") if paths.backup_folder else "buzz-backup.zip"
         archive = QFileDialog.getSaveFileName(
-            None, _("Save Buzz backup"), initial, _("ZIP files (*.zip)")
+            None, _("Save Buzz backup"), initial, _("ZIP files (*.zip)"),
+            options=QFileDialog.Option.DontConfirmOverwrite,
         )[0]
         if archive:
-            self._start_backup("backup", Path(archive), Path(self.config.output_directory))
+            destination = Path(archive)
+            if destination.exists():
+                answer = QMessageBox.question(
+                    None, _("Buzz backup"),
+                    _("The selected backup already exists. Replace it?"),
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No,
+                )
+                if answer != QMessageBox.StandardButton.Yes:
+                    return
+                self._start_backup(
+                    "backup", destination, Path(self.config.output_directory), overwrite=True,
+                )
+            else:
+                self._start_backup("backup", destination, Path(self.config.output_directory))
 
     def restore_data(self) -> None:
         if self.auth_paused:
@@ -759,7 +774,9 @@ class ServiceTray:
         if directory:
             self._start_backup("restore", Path(archive), Path(directory))
 
-    def _start_backup(self, kind: str, archive: Path, directory: Path) -> None:
+    def _start_backup(
+        self, kind: str, archive: Path, directory: Path, *, overwrite: bool = False,
+    ) -> None:
         if self.auth_paused:
             return
         if kind == "restore":
@@ -803,7 +820,10 @@ class ServiceTray:
         try:
             operation = create_backup if kind == "backup" else restore_backup
             arguments = (directory, archive) if kind == "backup" else (archive, directory)
-            self.backup_future = self.executor.submit(operation, *arguments)
+            if kind == "backup" and overwrite:
+                self.backup_future = self.executor.submit(operation, *arguments, overwrite=True)
+            else:
+                self.backup_future = self.executor.submit(operation, *arguments)
         except RuntimeError as exc:
             logging.exception("Could not start backup or restore")
             self._resume_after_gmail_sign_in()

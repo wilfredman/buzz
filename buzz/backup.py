@@ -117,13 +117,25 @@ def _walk_error(error: OSError) -> None:
     raise error
 
 
-def create_backup(directory: Path, archive: Path) -> None:
+def create_backup(directory: Path, archive: Path, *, overwrite: bool = False) -> None:
     source = directory.resolve(strict=True)
     if not source.is_dir():
         raise ValueError("Transcript folder is not a directory")
     destination = archive.absolute()
     if destination.resolve().is_relative_to(source):
         raise ValueError("Save the backup outside the transcript folder")
+
+    if overwrite:
+        if _is_link(destination) or not destination.is_file():
+            raise ValueError("Backup destination must be an existing regular file")
+        original = _signature(destination)
+        with tempfile.TemporaryDirectory(prefix=".buzz-backup-", dir=destination.parent) as temp:
+            staged = Path(temp) / "backup.zip"
+            create_backup(source, staged)
+            if _is_link(destination) or not destination.is_file() or _signature(destination) != original:
+                raise ValueError("Backup destination changed during backup")
+            os.replace(staged, destination)
+        return
 
     directories = []
     files = []
